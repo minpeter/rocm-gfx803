@@ -1,0 +1,35 @@
+diff --git a/examples/server/server-common.cpp b/examples/server/server-common.cpp
+index 7be1a69..81feaa5 100644
+--- a/examples/server/server-common.cpp
++++ b/examples/server/server-common.cpp
+@@ -1141,7 +1141,7 @@ token_probabilities get_token_probabilities(llama_context* ctx, int idx, llama_t
+             sampled_token_found = true;
+         }
+     }
+-    for (int i = n_sorted; i < n_vocab; ++i) cum_sum += expf(sorted[i].first - max_l);
++    // (tail already accumulated in the loop above; upstream double-counted it here)
+ 
+     float inv_cum_sum = 1 / cum_sum;
+     for (int i = 0; i < n_sorted; ++i) cur[i].p *= inv_cum_sum;
+diff --git a/examples/server/server-context.cpp b/examples/server/server-context.cpp
+index 22e1296..2fa7843 100644
+--- a/examples/server/server-context.cpp
++++ b/examples/server/server-context.cpp
+@@ -2556,7 +2556,7 @@ void server_context::send_partial_response(server_slot& slot, completion_token_o
+     // populate res->probs_output
+     if (slot.sparams.n_probs > 0) {
+         res->probs_output = { tkn }; // copy the token probs
+-        res->data["completion_probabilities"] = probs_vector_to_json(ctx, res->probs_output);
++        res->data["completion_probabilities"] = completion_token_output::probs_vector_to_json(res->probs_output, slot.params.post_sampling_probs) /* mainline format: id/logprob/top_logprobs */;
+     }
+ 
+     if (slot.oaicompat) {
+@@ -2626,7 +2626,7 @@ void server_context::send_final_response(server_slot& slot) {
+         res->probs_output = std::vector<completion_token_output>(
+             slot.generated_token_probs.begin(),
+             slot.generated_token_probs.end());
+-        res->data["completion_probabilities"] = probs_vector_to_json(ctx, res->probs_output);
++        res->data["completion_probabilities"] = completion_token_output::probs_vector_to_json(res->probs_output, slot.params.post_sampling_probs) /* mainline format: id/logprob/top_logprobs */;
+     }
+ 
+     if (slot.oaicompat) {

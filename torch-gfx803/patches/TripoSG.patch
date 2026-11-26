@@ -1,0 +1,174 @@
+diff --git a/scripts/image_process.py b/scripts/image_process.py
+index fde03b4..4b5880d 100755
+--- a/scripts/image_process.py
++++ b/scripts/image_process.py
+@@ -17,7 +17,7 @@ def find_bounding_box(gray_image):
+     x, y, w, h = cv2.boundingRect(max_contour)
+     return x, y, w, h
+ 
+-def load_image(img_path, bg_color=None, rmbg_net=None, padding_ratio=0.1):
++def load_image(img_path, bg_color=None, rmbg_net=None, padding_ratio=0.1, device="cuda"):
+     img = cv2.imread(img_path, cv2.IMREAD_UNCHANGED)
+     if img is None:
+         return f"invalid image path {img_path}"
+@@ -68,17 +68,17 @@ def load_image(img_path, bg_color=None, rmbg_net=None, padding_ratio=0.1):
+         if not is_valid_alpha(alpha):
+             alpha = None
+         else:
+-            alpha_gpu = torch.from_numpy(alpha).unsqueeze(0).cuda().float() / 255.
++            alpha_gpu = torch.from_numpy(alpha).unsqueeze(0).to(device).float() / 255.
+     else:
+         return f"invalid image: channels {num_channels}"
+     
+-    rgb_image_gpu = torch.from_numpy(rgb_image).cuda().float().permute(2, 0, 1) / 255.
++    rgb_image_gpu = torch.from_numpy(rgb_image).to(device).float().permute(2, 0, 1) / 255.
+     if alpha is None:
+         resize_transform = transforms.Resize((384, 384), antialias=True)
+         rgb_image_resized = resize_transform(rgb_image_gpu)
+         normalize_image = rgb_image_resized * 2 - 1
+ 
+-        mean_color = torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1).cuda()
++        mean_color = torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1).to(device)
+         resize_transform = transforms.Resize((1024, 1024), antialias=True)
+         rgb_image_resized = resize_transform(rgb_image_gpu)
+         max_value = rgb_image_resized.flatten().max()
+@@ -105,7 +105,7 @@ def load_image(img_path, bg_color=None, rmbg_net=None, padding_ratio=0.1):
+         cleaned_alpha = remove_small_objects(labeled_alpha, min_size=200)
+         cleaned_alpha = (cleaned_alpha > 0).astype(np.uint8)
+         alpha = cleaned_alpha * 255
+-        alpha_gpu = torch.from_numpy(cleaned_alpha).cuda().float().unsqueeze(0)
++        alpha_gpu = torch.from_numpy(cleaned_alpha).to(device).float().unsqueeze(0)
+         x, y, w, h = find_bounding_box(alpha)
+ 
+     # If alpha is provided, the bounds of all foreground are used
+@@ -125,7 +125,7 @@ def load_image(img_path, bg_color=None, rmbg_net=None, padding_ratio=0.1):
+         raise ValueError(f"input image too small")
+     
+     bg_gray = bg_color[0]
+-    bg_color = torch.from_numpy(bg_color).float().cuda().repeat(alpha_gpu.shape[1], alpha_gpu.shape[2], 1).permute(2, 0, 1)
++    bg_color = torch.from_numpy(bg_color).float().to(device).repeat(alpha_gpu.shape[1], alpha_gpu.shape[2], 1).permute(2, 0, 1)
+     rgb_image_gpu = rgb_image_gpu * alpha_gpu + bg_color * (1 - alpha_gpu)
+     padding_size = [0] * 6
+     if w > h:
+@@ -140,9 +140,9 @@ def load_image(img_path, bg_color=None, rmbg_net=None, padding_ratio=0.1):
+ 
+     return padded_tensor
+ 
+-def prepare_image(image_path, bg_color, rmbg_net=None):
++def prepare_image(image_path, bg_color, rmbg_net=None, device="cuda"):
+     if os.path.isfile(image_path):
+-        img_tensor = load_image(image_path, bg_color=bg_color, rmbg_net=rmbg_net)
++        img_tensor = load_image(image_path, bg_color=bg_color, rmbg_net=rmbg_net, device=device)
+         img_np = img_tensor.permute(1,2,0).cpu().numpy()
+         img_pil = Image.fromarray((img_np*255).astype(np.uint8))
+         
+diff --git a/triposg/inference_utils.py b/triposg/inference_utils.py
+index 6ce292b..1739bc0 100755
+--- a/triposg/inference_utils.py
++++ b/triposg/inference_utils.py
+@@ -4,7 +4,6 @@ import torch.nn as nn
+ import scipy.ndimage
+ from skimage import measure
+ from einops import repeat
+-from diso import DiffDMC
+ import torch.nn.functional as F
+ 
+ from triposg.utils.typing import *
+@@ -98,7 +97,7 @@ def find_candidates_band(occupancy_grid: torch.Tensor, band_threshold: float, n_
+     return core_mesh_coords 
+ 
+ def expand_edge_region_fast(edge_coords, grid_size):
+-    expanded_tensor = torch.zeros(grid_size, grid_size, grid_size, device='cuda', dtype=torch.float16, requires_grad=False)
++    expanded_tensor = torch.zeros(grid_size, grid_size, grid_size, device=edge_coords.device, dtype=torch.float16, requires_grad=False)
+     expanded_tensor[edge_coords[:, 0], edge_coords[:, 1], edge_coords[:, 2]] = 1
+     if grid_size < 512:
+         kernel_size = 5
+@@ -256,7 +255,7 @@ def extract_near_surface_volume_fn(input_tensor: torch.Tensor, alpha: float):
+ 
+         # Apply slicing and restore dimensions
+         padded = padded.squeeze(0).squeeze(0)
+-        sliced = padded[slice_dims]
++        sliced = padded[tuple(slice_dims)]  # gfx803 port: list indexing is deprecated (torch 2.14 warns)
+         return sliced
+ 
+     # Get neighbors in all directions
+@@ -325,6 +324,7 @@ def flash_extract_geometry(
+     octree_depth: int = 9,
+     min_resolution: int = 63,
+     mini_grid_num: int = 4,
++    dmc=None,
+     **kwargs,
+ ):
+     geo_decoder = vae.decoder
+@@ -358,8 +358,18 @@ def flash_extract_geometry(
+         indexing="ij"
+     )
+ 
+-    dilate = nn.Conv3d(1, 1, 3, padding=1, bias=False, device=device, dtype=dtype)
+-    dilate.weight = torch.nn.Parameter(torch.ones(dilate.weight.shape, dtype=dtype, device=device))
++    # gfx803 port: a 3x3x3 ones-convolution over the 505^3 grid asks MIOpen for a 6.5 GB workspace. Only "> 0" of
++    # its output is used, which a 3x3x3 max marks identically. max_pool3d would also allocate int64 indices (1 GB at
++    # 505^3), so take the max as three 1-D passes of shifted maxima, in place.
++    def dilate(volume):
++        for axis in range(1, volume.dim()):
++            n = volume.shape[axis]
++            out = volume.clone()
++            head, tail = out.narrow(axis, 0, n - 1), out.narrow(axis, 1, n - 1)
++            torch.maximum(tail, volume.narrow(axis, 0, n - 1), out=tail)
++            torch.maximum(head, volume.narrow(axis, 1, n - 1), out=head)
++            volume = out
++        return volume
+ 
+     grid_size = np.array(grid_size)
+ 
+@@ -458,12 +468,16 @@ def flash_extract_geometry(
+         grid_logits = next_logits.unsqueeze(0)
+     
+     grid_logits[grid_logits == -10000.] = float('nan')
++    # gfx803 port: free the last level's index tensors (~70 B per queried point) before marching cubes.
++    del next_index, next_logits, nidx, next_points, vol_queries_index, index, unique_values, logits_grid_list, logits_grid
+     torch.cuda.empty_cache()
+     mesh_v_f = []
+     grid_logits = grid_logits[0]
+     try:
+         print("final grids shape = ", grid_logits.shape)
+-        dmc = DiffDMC(dtype=torch.float32).to(grid_logits.device)
++        if dmc is None:
++            from diso import DiffDMC
++            dmc = DiffDMC(dtype=torch.float32).to(grid_logits.device)
+         sdf = -grid_logits / octree_resolution
+         sdf = sdf.to(torch.float32).contiguous()
+         vertices, faces = dmc(sdf, deform=None, return_quads=False, normalize=False)
+@@ -471,6 +485,8 @@ def flash_extract_geometry(
+         faces = faces.detach().cpu().numpy()[:, ::-1]        
+         vertices = vertices / (2 ** octree_depth) * bbox_size + bbox_min
+         mesh_v_f = (vertices.astype(np.float32), np.ascontiguousarray(faces))
++    except torch.OutOfMemoryError:
++        raise  # gfx803 port: let the caller retry with another decoder
+     except Exception as e:
+         print(e)
+         torch.cuda.empty_cache()
+diff --git a/triposg/pipelines/pipeline_triposg.py b/triposg/pipelines/pipeline_triposg.py
+index 4d113dd..21efec4 100755
+--- a/triposg/pipelines/pipeline_triposg.py
++++ b/triposg/pipelines/pipeline_triposg.py
+@@ -194,6 +194,7 @@ class TripoSGPipeline(DiffusionPipeline, TransformerDiffusionMixin):
+         flash_octree_depth: int = 9,
+         use_flash_decoder: bool = True,
+         return_dict: bool = True,
++        output_type: str = "mesh",
+     ):
+         # 1. Define call parameters
+         self._guidance_scale = guidance_scale
+@@ -294,6 +295,11 @@ class TripoSGPipeline(DiffusionPipeline, TransformerDiffusionMixin):
+                     progress_bar.update()
+ 
+ 
++        # gfx803 port: output_type="latent" stops before the mesh decode, so the caller can free the DiT and pick a
++        # decoder that fits in VRAM.
++        if output_type == "latent":
++            return latents
++
+         # 7. decoder mesh
+         if not use_flash_decoder:
+             geometric_func = lambda x: self.vae.decode(latents, sampled_points=x).sample

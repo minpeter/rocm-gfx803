@@ -1,0 +1,18 @@
+=== src10 (ROCm/rocm-systems) ===
+origin	https://github.com/ROCm/rocm-systems.git (fetch) [blob:none]
+origin	https://github.com/ROCm/rocm-systems.git (push)
+7da43026e4f2ef7600433c38c820732f7a205d22
+7da43026e4 Disable hrr capture by default (#12277)
+542ad1fe64 Cherry-pick for 10.1 release - fix(rocJPEG): use BT.601 for YUV-to-RGB color conversion (#12073)
+=== src6 (ROCm/ROCR-Runtime) ===
+origin	https://github.com/ROCm/ROCR-Runtime.git (fetch) [blob:none]
+origin	https://github.com/ROCm/ROCR-Runtime.git (push)
+044c4226baf27401483b2903400647eae96e6f44
+044c4226 libhsakmt: optimize big system buffer allocation
+94b07acd libhsakmt: add big system buffer allocation support
+=== fork (Schaka/rocm-gfx803) ===
+origin	https://github.com/Schaka/rocm-gfx803 (fetch) [blob:none]
+origin	https://github.com/Schaka/rocm-gfx803 (push)
+8fdcf7b1305d0cfc6fc8c1fc7b1bfb5f73494e78
+8fdcf7b [Docs] Record the 10.1 image validation, fix imgvalidate.sh on SELinux hosts
+d553502 [Build] Move to ROCm 10.1

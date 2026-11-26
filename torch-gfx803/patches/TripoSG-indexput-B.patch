@@ -1,0 +1,34 @@
+--- a/triposg/inference_utils.py
++++ b/triposg/inference_utils.py
+@@ -124,6 +124,18 @@
+     return result.squeeze(0).squeeze(0)
+ 
+ 
++# gfx803 port: hierarchical_extract_geometry writes the refined logits in chunks of this many points, each with
++# device int64 indices (24 MiB per chunk), instead of one index_put whose CPU int32 indices are copied back to the
++# device inside index_put. Rows keep their order, so a later chunk overwrites an earlier one.
++INDEX_PUT_CHUNK = 1 << 20
++
++
++def index_put_chunked(grid, coords, values):
++    for start in range(0, coords.shape[0], INDEX_PUT_CHUNK):
++        idx = coords[start:start + INDEX_PUT_CHUNK].to(device=grid.device, dtype=torch.long)
++        grid[idx[:, 0], idx[:, 1], idx[:, 2]] = values[start:start + INDEX_PUT_CHUNK]
++
++
+ @torch.no_grad()
+ def hierarchical_extract_geometry(geometric_func: Callable,
+                      device: torch.device,
+@@ -180,10 +192,10 @@
+ 
+         indices = all_logits[..., :3]
+         indices = indices * (normalize_offset / abs(bounds[0]))  + normalize_offset
+-        indices = indices.type(torch.IntTensor)
+         values = all_logits[:, 3]
+         # breakpoint()
+-        high_res_occupancy[indices[:, 0], indices[:, 1], indices[:, 2]] = values
++        index_put_chunked(high_res_occupancy, indices, values)  # gfx803 port: was .type(torch.IntTensor) + one index_put
++        del indices  # gfx803 port: release the fp16 coordinates here, as the replaced line did
+         grid_logits = high_res_occupancy
+         torch.cuda.empty_cache()
+     mesh_v_f = []

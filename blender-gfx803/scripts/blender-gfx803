@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Run Blender with the gfx803 HIP shim: Cycles then lists the Polaris GPU as a HIP device and compiles its kernels
+# for gfx803 with ROCm's hipcc on first use (cached in ~/.cache/cycles/kernels).
+here="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+ROCM="${ROCM_PATH:-/opt/rocm}"
+BLENDER="${BLENDER:-$HOME/.local/opt/blender-5.2/blender}"
+export LD_LIBRARY_PATH="$here/shim:$ROCM/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export PATH="$ROCM/bin:$PATH"
+export HIP_PATH="$ROCM"
+# gfx803 + ROCm 6.4: kernels built as code object v5 (hipcc default) fault in Cycles' shade_surface (null address);
+# v4 renders correctly (identical to the CPU render). Appended so callers can still add their own flags.
+export CYCLES_HIP_EXTRA_CFLAGS="-mcode-object-version=4${CYCLES_HIP_EXTRA_CFLAGS:+ $CYCLES_HIP_EXTRA_CFLAGS}"
+# Adaptive compilation: kernels are built with only the features the scene uses (smaller shade_surface, less
+# scratch). room-wp26 9846: path tracing 61.8 s -> 44.5 s; the first render of a new feature set compiles ~1 min.
+# Blender turns it on when the variable exists at all (getenv() != nullptr, any value including 0), so it is only
+# exported for 1: CYCLES_HIP_ADAPTIVE_COMPILE=0 really builds the full kernel (every feature, like official builds).
+if [ "${CYCLES_HIP_ADAPTIVE_COMPILE:-1}" = 1 ]; then
+  export CYCLES_HIP_ADAPTIVE_COMPILE=1
+else
+  unset CYCLES_HIP_ADAPTIVE_COMPILE
+fi
+# Keep scratch memory allocated between kernels. Cycles alternates shade_surface (7.1 KB scratch per lane) with
+# kernels that need far less, and ROCr otherwise shrinks and regrows the queue's scratch around them (gaps between
+# kernels in the trace). room-wp26 path tracing: 9846 19.80 -> 19.31 s, 9319 20.78 -> 19.96 s, 0161 6.04 -> 5.72 s,
+# identical images. Cost: the scratch for shade_surface (up to ~0.6 GB of VRAM) stays reserved for the whole render.
+export HSA_NO_SCRATCH_RECLAIM="${HSA_NO_SCRATCH_RECLAIM:-1}"
+# Tuned kernel source (scripts/tune_kernels.py): a copy of Cycles' kernels where the BVH traversal, integrate_surface
+# and shader_setup_from_ray are inlined into their kernels instead of being called (a call saves every live register
+# to scratch and pins the kernel to the callee's register budget). room-wp26 9846 path tracing 21.7 s -> 19.9 s,
+# same image. CYCLES_GFX803_TUNED=0 uses the stock source with only the compile fixes of scripts/kernel_compat.py
+# (which tune_kernels.py applies too; e.g. Blender 5.0 does not compile adaptively without them).
+# Each Blender install gets its own copy (~/.cache/cycles-gfx803-src/<tuned|stock>-<version>-<path hash>), rebuilt
+# when the scripts change, so two Blender versions used in turn (e.g. 5.2 renders and the 5.0 Open Data benchmark)
+# do not rebuild each other's copy; flock keeps concurrent starts from rebuilding the same copy at once.
+if [ -z "${CYCLES_KERNEL_PATH:-}" ]; then
+  src=$(ls -d "$(dirname "$(readlink -f "$BLENDER")")"/[0-9]*/scripts/addons_core/cycles/source 2>/dev/null | tail -1)
+  if [ -n "$src" ]; then
+    if [ "${CYCLES_GFX803_TUNED:-1}" = 1 ]; then kind=tuned; prep=tune_kernels.py; else kind=stock; prep=kernel_compat.py; fi
+    ver=$(basename "$(dirname "$(dirname "$(dirname "$(dirname "$src")")")")")
+    out="${XDG_CACHE_HOME:-$HOME/.cache}/cycles-gfx803-src/$kind-$ver-$(printf %s "$src" | sha256sum | cut -c1-8)"
+    stamp="$(cat "$here/scripts/tune_kernels.py" "$here/scripts/kernel_compat.py" | sha256sum | cut -c1-16) $src"
+    mkdir -p "$(dirname "$out")"
+    (
+      flock 9
+      if [ "$(cat "$out/.stamp" 2>/dev/null)" != "$stamp" ]; then
+        python3 "$here/scripts/$prep" "$src" "$out" >&2 && echo "$stamp" > "$out/.stamp"
+      fi
+    ) 9>"$out.lock"
+    if [ "$(cat "$out/.stamp" 2>/dev/null)" = "$stamp" ]; then
+      export CYCLES_KERNEL_PATH="$out"
+      [ "$kind" = tuned ] && export CYCLES_HIP_EXTRA_CFLAGS="$CYCLES_HIP_EXTRA_CFLAGS -DGPU_INLINE_bvh_traversal -DGPU_INLINE_integrator_surface -DGPU_INLINE_geom_shader_data"
+    else
+      echo "blender-gfx803: preparing $kind kernel source failed, using Blender's own" >&2
+    fi
+  fi
+fi
+# Compiler: kernels are built by ROCm 10.1's hipcc (LLVM 24, from the Schaka/rocm-gfx803 rootfs via
+# scripts/rocm10-chroot). Measured on room-wp26 9846 with the 6.4.4 runtime: path tracing 20.65 -> 19.62 s. The
+# define keeps the two compilers' kernels apart in Cycles' cache (its key does not include the compiler).
+# CYCLES_GFX803_HIPCC=rocm6 or a missing rootfs keeps ROCm 6.4.4's hipcc.
+# (/opt/rocm/bin in the rootfs is an absolute symlink that resolves into the host when seen from outside: check
+# the real core-<version>/bin/hipcc.)
+r10=$(ls "${ROCM10_ROOT:-$HOME/rocm10/rootfs}"/opt/rocm/core-*/bin/hipcc 2>/dev/null | tail -1)
+if [ "${CYCLES_GFX803_HIPCC:-rocm10}" = rocm10 ] && [ -n "$r10" ]; then
+  export PATH="$here/scripts/rocm10-bin:$PATH"
+  export CYCLES_HIP_EXTRA_CFLAGS="$CYCLES_HIP_EXTRA_CFLAGS -DGFX803_HIPCC_ROCM10"
+fi
+# Runtime: CYCLES_GFX803_RUNTIME=rocm10 runs Blender inside the ROCm 10.1 rootfs on the fork's HIP runtime with a
+# rebuilt ROCr that has gfx8 image support back (scripts/build-rocr10.sh) and the shim built against HIP 7
+# (shim/hip7). HSA_DISABLE_FRAGMENT_ALLOCATOR=0 undoes the fork's default (small allocations otherwise lose their
+# 2 MB GPU page fragments: Cycles kernels +18%). See README "ROCm 10.1 런타임".
+# `blender-gfx803 --exec <command> [args]` runs <command> instead of Blender with the same environment, for tools
+# that start Blender themselves (scripts/opendata-bench.sh runs the Open Data benchmark launcher this way; set
+# BLENDER to the Blender that tool starts, so the kernel source copy matches it).
+if [ "${1:-}" = --exec ]; then
+  shift
+  cmd=("$@")
+else
+  cmd=("$BLENDER" "$@")
+fi
+if [ "${CYCLES_GFX803_RUNTIME:-rocm6}" = rocm10 ]; then
+  rocr="${ROCR10_PREFIX:-$HOME/rocm10/rocr-gfx803}/lib"
+  [ -e "$rocr/libhsa-runtime64.so.1" ] || { echo "no rebuilt ROCr at $rocr: run scripts/build-rocr10.sh" >&2; exit 1; }
+  [ -e "$here/shim/hip7/libamdhip64.so" ] || { echo "no HIP 7 shim: see README (shim/hip7)" >&2; exit 1; }
+  # Cycles only checks whether these exist (an empty CYCLES_KERNEL_PATH or CYCLES_HIP_ADAPTIVE_COMPILE still counts),
+  # so they are passed only when set.
+  opt=()
+  [ -n "${CYCLES_HIP_ADAPTIVE_COMPILE:-}" ] && opt+=(CYCLES_HIP_ADAPTIVE_COMPILE="$CYCLES_HIP_ADAPTIVE_COMPILE")
+  [ -n "${CYCLES_KERNEL_PATH:-}" ] && opt+=(CYCLES_KERNEL_PATH="$CYCLES_KERNEL_PATH")
+  [ -n "${CYCLES_CONCURRENT_STATES_FACTOR:-}" ] && opt+=(CYCLES_CONCURRENT_STATES_FACTOR="$CYCLES_CONCURRENT_STATES_FACTOR")
+  exec "$here/scripts/rocm10-chroot" env LD_LIBRARY_PATH="$here/shim/hip7:$rocr:/opt/rocm/lib" \
+    HSA_OVERRIDE_GFX_VERSION=8.0.3 ROC_ENABLE_PRE_VEGA=1 HIP_PATH=/opt/rocm \
+    HSA_NO_SCRATCH_RECLAIM="$HSA_NO_SCRATCH_RECLAIM" HSA_DISABLE_FRAGMENT_ALLOCATOR="${HSA_DISABLE_FRAGMENT_ALLOCATOR:-0}" \
+    "${opt[@]}" CYCLES_HIP_EXTRA_CFLAGS="$CYCLES_HIP_EXTRA_CFLAGS" "${cmd[@]}"
+fi
+exec "${cmd[@]}"

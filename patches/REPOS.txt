@@ -1,0 +1,21 @@
+=== /home/<USER>/ik_llama.cpp ===
+origin	https://github.com/ikawrakow/ik_llama.cpp (fetch)
+d4fbf59 iqk: do not use the float GEMM kernels when K is below one SIMD step (#2669)
+=== /home/<USER>/llama.cpp ===
+origin	https://github.com/ggml-org/llama.cpp (fetch)
+1a50e18 Add non-contiguous concat tests
+=== /home/<USER>/llama.cpp-dg ===
+origin	https://github.com/danielhanchen/llama.cpp (fetch)
+6a7388a Fix merge conflicts
+=== /home/<USER>/llama.cpp-decision2 ===
+origin	https://github.com/Xunzhuo/llama.cpp (fetch) [blob:none]
+c9f597487 decision2: add GGUF conversion and candidate-head inference
+=== /home/<USER>/decision-index ===
+origin	https://github.com/apolinario/decision-index.git (fetch)
+f5a6e4f Merge pull request #164 from apolinario/vision-thread-clients
+=== /home/<USER>/S1MB ===
+origin	https://github.com/hotchpotch/S1MB (fetch)
+9ad06fe Merge pull request #62 from hotchpotch/feat/vision-index-remaining-20261019
+=== /home/<USER>/umr ===
+origin	https://gitlab.freedesktop.org/tomstdenis/umr.git (fetch)
+ac8a7ce add new MES v11/v12 fields

@@ -1,0 +1,18 @@
+diff --git a/decision_index/suite/build/rebuild.py b/decision_index/suite/build/rebuild.py
+index 8477e21..e3fa1da 100644
+--- a/decision_index/suite/build/rebuild.py
++++ b/decision_index/suite/build/rebuild.py
+@@ -65,10 +65,9 @@ def main_v2(work, only, skip_download, skip_normalize, reference, log, exclusion
+     if not only or base:
+         v1 = main_v1(work, base or None, skip_download, skip_normalize, None, log)
+         result["release_v1"] = v1
+-        if v1["byte_identical"]:
+-            v1_rows = Path(v1["out"]) / "selected-rows.jsonl"
+-        else:
+-            log(json.dumps({"event": "release_v2_skipped", "reason": "release-v1 rows are not byte-identical, so the v2 cut would not be either"}))
++        v1_rows = Path(v1["out"]) / "selected-rows.jsonl"
++        if not v1["byte_identical"]:
++            log(json.dumps({"event": "release_v1_not_identical", "note": "LOCAL PATCH: cutting v2 anyway (HLE omitted, no HF token)"}))
+     layout = Layout(work)
+     v2 = release_v2.main(layout, v1_rows, exclusions or hub_file("0.2", C.SUITE_EXCLUSIONS_FILE), added=added if only else None, skip_download=skip_download, log=log)
+     result.update(v2)
