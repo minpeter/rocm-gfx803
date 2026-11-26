@@ -1,0 +1,89 @@
+diff --git a/sf3d/models/image_estimator/clip_based_estimator.py b/sf3d/models/image_estimator/clip_based_estimator.py
+index e267c7c..81e8d3a 100644
+--- a/sf3d/models/image_estimator/clip_based_estimator.py
++++ b/sf3d/models/image_estimator/clip_based_estimator.py
+@@ -42,7 +42,8 @@ class ClipBasedHeadEstimator(BaseModule):
+ 
+     def configure(self):
+         self.model, _, self.preprocess = open_clip.create_model_and_transforms(
+-            self.cfg.model, pretrained=self.cfg.pretrain
++            # The CLIP weights are part of SF3D's model.safetensors: an empty pretrain skips the download.
++            self.cfg.model, pretrained=self.cfg.pretrain or None
+         )
+         self.model.eval()
+ 
+diff --git a/sf3d/models/tokenizers/image.py b/sf3d/models/tokenizers/image.py
+index 73dff31..1590fc1 100644
+--- a/sf3d/models/tokenizers/image.py
++++ b/sf3d/models/tokenizers/image.py
+@@ -7,7 +7,7 @@ from einops import rearrange
+ from jaxtyping import Float
+ from torch import Tensor
+ 
+-from sf3d.models.tokenizers.dinov2 import Dinov2Model
++from sf3d.models.tokenizers.dinov2 import Dinov2Config, Dinov2Model
+ from sf3d.models.transformers.attention import Modulation
+ from sf3d.models.utils import BaseModule
+ 
+@@ -23,7 +23,10 @@ class DINOV2SingleImageTokenizer(BaseModule):
+     cfg: Config
+ 
+     def configure(self) -> None:
+-        self.model = Dinov2Model.from_pretrained(self.cfg.pretrained_model_name_or_path)
++        # The DINOv2 weights are part of SF3D's model.safetensors: build from the config only (no weight download).
++        self.model = Dinov2Model(
++            Dinov2Config.from_pretrained(self.cfg.pretrained_model_name_or_path)
++        )
+ 
+         for p in self.model.parameters():
+             p.requires_grad_(False)
+diff --git a/sf3d/system.py b/sf3d/system.py
+index 1ed146c..1873ef1 100644
+--- a/sf3d/system.py
++++ b/sf3d/system.py
+@@ -338,6 +338,10 @@ class SF3D(BaseModule):
+         if self.global_estimator is not None and estimate_illumination:
+             global_dict.update(self.global_estimator(non_postprocessed_codes))
+ 
++        # gfx803 port: the mesh stage (marching tetrahedra, UV unwrap, texture bake) runs on the decoder's device,
++        # which run_sf3d.py keeps on the CPU, so only the image encoder and the backbone use the GPU.
++        scene_codes = scene_codes.float().to(next(self.decoder.parameters()).device)
++
+         device = get_device()
+         with torch.no_grad():
+             with torch.autocast(
+diff --git a/sf3d/utils.py b/sf3d/utils.py
+index 0571682..ee7f418 100644
+--- a/sf3d/utils.py
++++ b/sf3d/utils.py
+@@ -2,7 +2,6 @@ import os
+ from typing import Any, Union
+ 
+ import numpy as np
+-import rembg
+ import torch
+ import torchvision.transforms.functional as torchvision_F
+ from PIL import Image
+@@ -60,6 +59,8 @@ def remove_background(
+         do_remove = False
+     do_remove = do_remove or force
+     if do_remove:
++        import rembg  # only when a background is actually removed (RGBA inputs skip it)
++
+         image = rembg.remove(image, session=rembg_session, **rembg_kwargs)
+     return image
+ 
+diff --git a/texture_baker/setup.py b/texture_baker/setup.py
+index d0fbf09..32cae49 100644
+--- a/texture_baker/setup.py
++++ b/texture_baker/setup.py
+@@ -16,7 +16,8 @@ library_name = "texture_baker"
+ 
+ def get_extensions():
+     debug_mode = os.getenv("DEBUG", "0") == "1"
+-    use_cuda = os.getenv("USE_CUDA", "1" if torch.cuda.is_available() else "0") == "1"
++    # Probe the GPU only when USE_CUDA is unset (USE_CUDA=0 builds the CPU kernels without initialising HIP).
++    use_cuda = os.getenv("USE_CUDA") == "1" if "USE_CUDA" in os.environ else torch.cuda.is_available()
+     use_metal = (
+         os.getenv("USE_METAL", "1" if torch.backends.mps.is_available() else "0") == "1"
+     )

@@ -1,0 +1,97 @@
+diff --git a/spar3d/models/image_estimator/clip_based_estimator.py b/spar3d/models/image_estimator/clip_based_estimator.py
+index c4e3caa..780389a 100644
+--- a/spar3d/models/image_estimator/clip_based_estimator.py
++++ b/spar3d/models/image_estimator/clip_based_estimator.py
+@@ -1,8 +1,8 @@
+-import os
+ from dataclasses import dataclass, field
+ from typing import Any, List, Optional
+ 
+ import alpha_clip
++import alpha_clip.model
+ import torch
+ import torch.nn as nn
+ from jaxtyping import Float
+@@ -15,6 +15,10 @@ from spar3d.utils import get_device
+ 
+ OPENAI_DATASET_MEAN = (0.48145466, 0.4578275, 0.40821073)
+ OPENAI_DATASET_STD = (0.26862954, 0.26130258, 0.27577711)
++# alpha_clip.model.CLIP arguments; the shapes match the image_estimator.model.* tensors of model.safetensors.
++CLIP_ARCHITECTURES = {
++    "ViT-L/14@336px": (768, 336, 24, 1024, 14, 77, 49408, 768, 12, 12),
++}
+ 
+ 
+ @dataclass
+@@ -46,9 +50,9 @@ class ClipBasedHeadEstimator(BaseModule):
+     cfg: Config
+ 
+     def configure(self):
+-        self.model, _ = alpha_clip.load(
+-            self.cfg.model, download_root=os.environ.get("ALPHA_CLIP_PATH", None)
+-        )  # change to your own ckpt path
++        # The CLIP weights are part of SPAR3D's model.safetensors: build the architecture only (fp32, CPU) instead of
++        # alpha_clip.load, which downloads the 891 MB OpenAI checkpoint and probes the GPU.
++        self.model = alpha_clip.model.CLIP(*CLIP_ARCHITECTURES[self.cfg.model])
+         self.model.eval()
+ 
+         if not hasattr(self.model.visual, "input_resolution"):
+diff --git a/spar3d/models/tokenizers/image.py b/spar3d/models/tokenizers/image.py
+index dd1a296..77e0b85 100644
+--- a/spar3d/models/tokenizers/image.py
++++ b/spar3d/models/tokenizers/image.py
+@@ -7,7 +7,7 @@ from einops import rearrange
+ from jaxtyping import Float
+ from torch import Tensor
+ 
+-from spar3d.models.tokenizers.dinov2 import Dinov2Model
++from spar3d.models.tokenizers.dinov2 import Dinov2Config, Dinov2Model
+ from spar3d.models.transformers.attention import Modulation
+ from spar3d.models.utils import BaseModule
+ 
+@@ -23,7 +23,10 @@ class DINOV2SingleImageTokenizer(BaseModule):
+     cfg: Config
+ 
+     def configure(self) -> None:
+-        self.model = Dinov2Model.from_pretrained(self.cfg.pretrained_model_name_or_path)
++        # The DINOv2 weights are part of SPAR3D's model.safetensors: build from the config only (no weight download).
++        self.model = Dinov2Model(
++            Dinov2Config.from_pretrained(self.cfg.pretrained_model_name_or_path)
++        )
+ 
+         for p in self.model.parameters():
+             p.requires_grad_(False)
+diff --git a/spar3d/utils.py b/spar3d/utils.py
+index 03b2537..1a339d9 100644
+--- a/spar3d/utils.py
++++ b/spar3d/utils.py
+@@ -4,7 +4,6 @@ import numpy as np
+ import torch
+ import torchvision.transforms.functional as torchvision_F
+ from PIL import Image
+-from transparent_background import Remover
+ 
+ import spar3d.models.utils as spar3d_utils
+ 
+@@ -90,7 +89,7 @@ def normalize_pc_bbox(pc, scale=1.0):
+ 
+ def remove_background(
+     image: Image,
+-    bg_remover: Remover = None,
++    bg_remover=None,
+     force: bool = False,
+     **transparent_background_kwargs,
+ ) -> Image:
+diff --git a/texture_baker/setup.py b/texture_baker/setup.py
+index d0fbf09..4ddcae2 100644
+--- a/texture_baker/setup.py
++++ b/texture_baker/setup.py
+@@ -16,7 +16,7 @@ library_name = "texture_baker"
+ 
+ def get_extensions():
+     debug_mode = os.getenv("DEBUG", "0") == "1"
+-    use_cuda = os.getenv("USE_CUDA", "1" if torch.cuda.is_available() else "0") == "1"
++    use_cuda = os.getenv("USE_CUDA") == "1" if "USE_CUDA" in os.environ else torch.cuda.is_available()
+     use_metal = (
+         os.getenv("USE_METAL", "1" if torch.backends.mps.is_available() else "0") == "1"
+     )
