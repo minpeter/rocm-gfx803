@@ -1,0 +1,24 @@
+Hunyuan3D-2.1 hy3dshape: build HierarchicalVolumeDecoding's refinement queries in float32
+
+Against hy3dshape/hy3dshape/models/autoencoders/volume_decoders.py with sha256 95ffab6bd0a11034bc2b7415fef1379e27c4d2238638f831a0456019d90484eb.
+torch.where returns int64 indices, and upstream builds the query coordinates with torch.tensor(step, dtype=<that int64>),
+so the grid step (2.02 / 192 = 0.0105 at octree 384) truncates to 0 and the box corner to -1: every query after the first
+level is (-1, -1, -1), outside the object, and the next level gets an empty point set (torch.cat of nothing at r385).
+FlashVDMVolumeDecoding in the same file builds the same expression with dtype=torch.float32; this does the same.
+Not gfx803-specific: the same arithmetic on the CPU gives the same single query point. The applied copy lives beside this
+file (volume_decoders.py) and scripts/run_hunyuan.py loads it for HUNYUAN_VOLUME=hierarchical only; the shared upstream
+file is not modified.
+
+--- a/hy3dshape/hy3dshape/models/autoencoders/volume_decoders.py
++++ b/hy3dshape/hy3dshape/models/autoencoders/volume_decoders.py
+@@ -260,8 +260,8 @@
+             nidx = torch.where(next_index > 0)
+ 
+             next_points = torch.stack(nidx, dim=1)
+-            next_points = (next_points * torch.tensor(resolution, dtype=next_points.dtype, device=device) +
+-                           torch.tensor(bbox_min, dtype=next_points.dtype, device=device))
++            next_points = (next_points * torch.tensor(resolution, dtype=torch.float32, device=device) +
++                           torch.tensor(bbox_min, dtype=torch.float32, device=device))
+             batch_logits = []
+             for start in tqdm(range(0, next_points.shape[0], num_chunks),
+                               desc=f"Hierarchical Volume Decoding [r{octree_depth_now + 1}]"):

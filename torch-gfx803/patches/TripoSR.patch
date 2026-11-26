@@ -1,0 +1,110 @@
+diff --git a/tsr/models/isosurface.py b/tsr/models/isosurface.py
+index 076321b..2170a7e 100644
+--- a/tsr/models/isosurface.py
++++ b/tsr/models/isosurface.py
+@@ -1,9 +1,16 @@
+ from typing import Callable, Optional, Tuple
+ 
++import mcubes
+ import numpy as np
+ import torch
+ import torch.nn as nn
+-from torchmcubes import marching_cubes
++
++
++def marching_cubes(level: torch.Tensor, threshold: float) -> Tuple[torch.Tensor, torch.Tensor]:
++    """PyMCubes on CPU in place of torchmcubes (a CUDA extension). Vertices come back in array index order (i, j, k),
++    which is what torchmcubes' output is permuted into by the caller."""
++    vertices, triangles = mcubes.marching_cubes(level.detach().float().cpu().numpy(), threshold)
++    return torch.from_numpy(vertices.astype(np.float32)), torch.from_numpy(triangles.astype(np.int64))
+ 
+ 
+ class IsosurfaceHelper(nn.Module):
+@@ -42,11 +49,6 @@ class MarchingCubeHelper(IsosurfaceHelper):
+         level: torch.FloatTensor,
+     ) -> Tuple[torch.FloatTensor, torch.LongTensor]:
+         level = -level.view(self.resolution, self.resolution, self.resolution)
+-        try:
+-            v_pos, t_pos_idx = self.mc_func(level.detach(), 0.0)
+-        except AttributeError:
+-            print("torchmcubes was not compiled with CUDA support, use CPU version instead.")
+-            v_pos, t_pos_idx = self.mc_func(level.detach().cpu(), 0.0)
+-        v_pos = v_pos[..., [2, 1, 0]]
++        v_pos, t_pos_idx = self.mc_func(level, 0.0)
+         v_pos = v_pos / (self.resolution - 1.0)
+         return v_pos.to(level.device), t_pos_idx.to(level.device)
+diff --git a/tsr/system.py b/tsr/system.py
+index bcdb69b..009e36a 100644
+--- a/tsr/system.py
++++ b/tsr/system.py
+@@ -1,5 +1,6 @@
+ import math
+ import os
++import re
+ from dataclasses import dataclass, field
+ from typing import List, Union
+ 
+@@ -22,6 +23,33 @@ from .utils import (
+     scale_tensor,
+ )
+ 
++# The checkpoint was saved with transformers 4.35's ViT module names; transformers 5 renamed them.
++VIT_RENAMES = [
++    (r"encoder\.layer\.(\d+)\.attention\.attention\.query\.", r"layers.\1.attention.q_proj."),
++    (r"encoder\.layer\.(\d+)\.attention\.attention\.key\.", r"layers.\1.attention.k_proj."),
++    (r"encoder\.layer\.(\d+)\.attention\.attention\.value\.", r"layers.\1.attention.v_proj."),
++    (r"encoder\.layer\.(\d+)\.attention\.output\.dense\.", r"layers.\1.attention.o_proj."),
++    (r"encoder\.layer\.(\d+)\.intermediate\.dense\.", r"layers.\1.mlp.fc1."),
++    (r"encoder\.layer\.(\d+)\.output\.dense\.", r"layers.\1.mlp.fc2."),
++    (r"encoder\.layer\.(\d+)\.", r"layers.\1."),
++]
++
++
++def rename_vit_keys(state_dict, expected_keys):
++    expected = set(expected_keys)
++    if set(state_dict) == expected:
++        return state_dict
++    renamed = {}
++    for key, value in state_dict.items():
++        new_key = key
++        if key not in expected:
++            for pattern, replacement in VIT_RENAMES:
++                new_key, count = re.subn(pattern, replacement, key)
++                if count:
++                    break
++        renamed[new_key] = value
++    return renamed
++
+ 
+ class TSR(BaseModule):
+     @dataclass
+@@ -67,7 +95,7 @@ class TSR(BaseModule):
+         OmegaConf.resolve(cfg)
+         model = cls(cfg)
+         ckpt = torch.load(weight_path, map_location="cpu")
+-        model.load_state_dict(ckpt)
++        model.load_state_dict(rename_vit_keys(ckpt, model.state_dict().keys()))
+         return model
+ 
+     def configure(self):
+diff --git a/tsr/utils.py b/tsr/utils.py
+index 9758f2e..822dcb1 100644
+--- a/tsr/utils.py
++++ b/tsr/utils.py
+@@ -7,7 +7,6 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+ import imageio
+ import numpy as np
+ import PIL.Image
+-import rembg
+ import torch
+ import torch.nn as nn
+ import torch.nn.functional as F
+@@ -410,6 +409,8 @@ def remove_background(
+         do_remove = False
+     do_remove = do_remove or force
+     if do_remove:
++        import rembg
++
+         image = rembg.remove(image, session=rembg_session, **rembg_kwargs)
+     return image
+ 

@@ -1,0 +1,144 @@
+diff --git a/idol/conditioning.py b/idol/conditioning.py
+index be723dd..2025b22 100644
+--- a/idol/conditioning.py
++++ b/idol/conditioning.py
+@@ -1,3 +1,5 @@
++from typing import Optional
++
+ import torch
+ import torch.nn.functional as F
+ from tensordict import TensorDict
+@@ -51,17 +53,32 @@ def require_encoder_access(repos):
+ 
+ class ImageEncoder:
+     def __init__(self, dinov3_repo: str, flux2_vae_repo: str,
+-                 dinov3_dtype: str = 'bf16', device: str = 'cuda'):
++                 dinov3_dtype: str = 'bf16', device: str = 'cuda', vae_subfolder: Optional[str] = 'vae',
++                 vae_dtype: str = 'bf16'):
+         from diffusers.models import AutoencoderKLFlux2
+         from transformers import AutoModel
+ 
+         self.device = torch.device(device)
++        self.compute_device = None
+         self.dinov3 = AutoModel.from_pretrained(dinov3_repo, torch_dtype=DTYPES[dinov3_dtype])
+         self.dinov3 = self.dinov3.eval().requires_grad_(False).to(self.device)
+-        self.flux2_vae = AutoencoderKLFlux2.from_pretrained(flux2_vae_repo, subfolder='vae',
+-                                                            torch_dtype=torch.bfloat16)
++        self.vae_dtype = DTYPES[vae_dtype]
++        self.flux2_vae = AutoencoderKLFlux2.from_pretrained(flux2_vae_repo, subfolder=vae_subfolder or None,
++                                                            torch_dtype=self.vae_dtype)
+         self.flux2_vae = self.flux2_vae.eval().requires_grad_(False).to(self.device)
+ 
++    def _on(self, model, images, encode):
++        """Run one encoder on ``self.compute_device`` when it differs from where the weights live (moved there for
++        this pass only, so the two never share the GPU), else in place."""
++        compute = self.compute_device
++        if compute is None or compute == self.device:
++            return encode(images.to(self.device))
++        model.to(compute)
++        try:
++            return encode(images.to(compute))
++        finally:
++            model.to(self.device)
++
+     def _dinov3_tokens(self, images):
+         mean = torch.tensor(IMAGENET_MEAN, device=images.device).view(1, 3, 1, 1)
+         std = torch.tensor(IMAGENET_STD, device=images.device).view(1, 3, 1, 1)
+@@ -72,7 +89,7 @@ class ImageEncoder:
+ 
+     def _flux2_tokens(self, images):
+         vae = self.flux2_vae
+-        latents = vae.encode(images.to(torch.bfloat16) * 2 - 1).latent_dist.sample()
++        latents = vae.encode(images.to(self.vae_dtype) * 2 - 1).latent_dist.sample()
+         batch, channels, height, width = latents.shape
+         latents = latents.view(batch, channels, height // 2, 2, width // 2, 2).permute(0, 1, 3, 5, 2, 4)
+         latents = latents.reshape(batch, channels * 4, height // 2, width // 2)
+@@ -85,7 +102,6 @@ class ImageEncoder:
+     @torch.no_grad()
+     def __call__(self, images: torch.Tensor) -> TensorDict:
+         """images: [B, 3, 1024, 1024] in [0, 1] -> TensorDict(feature1=DINOv3 tokens, feature2=FLUX.2 VAE tokens)."""
+-        images = images.to(self.device)
+-        feature1 = self._dinov3_tokens(images)
+-        feature2 = self._flux2_tokens(images)
++        feature1 = self._on(self.dinov3, images, self._dinov3_tokens)
++        feature2 = self._on(self.flux2_vae, images, self._flux2_tokens)
+         return TensorDict({'feature1': feature1, 'feature2': feature2}, batch_size=feature1.shape[0])
+diff --git a/idol/pipeline.py b/idol/pipeline.py
+index 677789c..8127d81 100644
+--- a/idol/pipeline.py
++++ b/idol/pipeline.py
+@@ -50,27 +50,42 @@ class IdolPipeline:
+     (torch.compile), conditional and unconditional passes batched together, cuDNN attention and TF32 matmuls while
+     sampling. The first generation in a process compiles first. optimize=False runs everything eagerly."""
+     def __init__(self, weights_dir: str, device: Optional[str] = None, dinov3_dtype: str = 'bf16',
+-                 optimize: bool = True):
++                 optimize: bool = True, encoder_device: Optional[str] = None, dinov3_repo: Optional[str] = None,
++                 flux2_vae_repo: Optional[str] = None, flux2_vae_subfolder: Optional[str] = 'vae',
++                 encoder_dtype: Optional[str] = None, encoder_offload: bool = False):
++        """ROCm (torch.version.hip): torch.compile, cuDNN attention and TF32 are CUDA-only and stay off; optimize keeps
++        only the batched guidance. encoder_device / encoder_dtype place the image encoders separately (gfx803 has no
++        bf16 hardware: run them in 'fp32'); encoder_offload keeps them on the CPU and swaps them with the other models
++        on ``device`` only to encode (8 GB cards); dinov3_repo / flux2_vae_repo replace the gated encoder repos."""
+         self.device = torch.device(device or ('cuda' if torch.cuda.is_available() else 'cpu'))
+         with open(os.path.join(weights_dir, 'config.json')) as f:
+             self.config = json.load(f)
+-        encoders = self.config['image_encoders']
+-        require_encoder_access([encoders['dinov3'], encoders['flux2_vae']])
++        encoders = dict(self.config['image_encoders'])
++        encoders['dinov3'] = dinov3_repo or encoders['dinov3']
++        encoders['flux2_vae'] = flux2_vae_repo or encoders['flux2_vae']
++        require_encoder_access([repo for repo in (encoders['dinov3'], encoders['flux2_vae'])
++                                if not os.path.isdir(repo)])
+ 
+         def load(model, name):
+             model.load_state_dict(load_file(os.path.join(weights_dir, f'{name}.safetensors')), strict=True)
+             return model.eval().requires_grad_(False).to(self.device)
+ 
++        # Encoders first: diffusers calls torch.cuda.empty_cache() while loading the VAE, and on the gfx803 ROCm 10.1
++        # runtime hipFree of the cached blocks left by the GPU models below never returns (spins in sched_yield).
++        self.image_encoder = ImageEncoder(encoders['dinov3'], encoders['flux2_vae'], dinov3_dtype=dinov3_dtype,
++                                          device='cpu' if encoder_offload else (encoder_device or self.device),
++                                          vae_subfolder=flux2_vae_subfolder,
++                                          vae_dtype=encoder_dtype or 'bf16')
+         self.denoiser = load(LatentSeqMMFlowModel(**self.config['denoiser']['args']), 'denoiser')
+         self.decoder = load(OctreeProbabilityFixedlenDecoder(**self.config['decoder']['args']), 'decoder')
+         self.decoder_gs = load(GaussianFixedlenDecoder(**self.config['decoder_gs']['args']), 'decoder_gs')
+         self.background_remover = load(BiRefNet(), 'birefnet')
+         if self.device.type == 'cuda':
+             self.background_remover.half()
+-        self.image_encoder = ImageEncoder(encoders['dinov3'], encoders['flux2_vae'], dinov3_dtype=dinov3_dtype,
+-                                          device=self.device)
++        self.encoder_offload = encoder_offload
+         self.optimize = optimize and self.device.type == 'cuda'
+-        if self.optimize:
++        self.cuda_only_optimizations = self.optimize and torch.version.hip is None
++        if self.cuda_only_optimizations:
+             compile_for_sampling(self.denoiser)
+ 
+     @classmethod
+@@ -115,7 +130,15 @@ class IdolPipeline:
+         pixels = torch.from_numpy(np.array(prepared)).permute(2, 0, 1).float().div(255.0)[None].to(self.device)
+ 
+         torch.manual_seed(seed)
+-        cond = self.image_encoder(pixels)
++        resident = (self.denoiser, self.decoder, self.decoder_gs, self.background_remover)
++        if self.encoder_offload:
++            for model in resident:
++                model.to('cpu')
++            self.image_encoder.compute_device = self.device
++        cond = self.image_encoder(pixels).to(self.device)
++        if self.encoder_offload:
++            for model in resident:
++                model.to(self.device)
+         noise = TensorDict({
+             'latent': torch.randn(1, self.denoiser.q_token_length, self.denoiser.in_channels, device=self.device),
+             'camera': torch.randn(1, 1, self.denoiser.cam_channels, device=self.device),
+@@ -130,7 +153,7 @@ class IdolPipeline:
+     @contextmanager
+     def _sampling_settings(self):
+         """optimize=True: cuDNN attention and TF32 matmuls for the denoiser only (cuDNN is slower in the decoders)."""
+-        if not self.optimize:
++        if not self.cuda_only_optimizations:
+             yield
+             return
+         backend, tf32 = layers.ATTN_BACKEND, torch.backends.cuda.matmul.allow_tf32

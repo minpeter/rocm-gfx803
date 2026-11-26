@@ -1,0 +1,14 @@
+diff --git a/examples/diffusion/CMakeLists.txt b/examples/diffusion/CMakeLists.txt
+index 42a84b2..ff1e146 100644
+--- a/examples/diffusion/CMakeLists.txt
++++ b/examples/diffusion/CMakeLists.txt
+@@ -8,3 +8,9 @@ add_executable(${TARGET} diffusion-cli.cpp)
+ install(TARGETS ${TARGET} RUNTIME)
+ target_link_libraries(${TARGET} PRIVATE llama-diffusion llama llama-common ${CMAKE_THREAD_LIBS_INIT})
+ target_compile_features(${TARGET} PRIVATE cxx_std_17)
++
++set(TARGET dg-readout)
++add_executable(${TARGET} dg-readout.cpp)
++target_include_directories(${TARGET} PRIVATE ${CMAKE_SOURCE_DIR}/vendor)
++target_link_libraries(${TARGET} PRIVATE llama llama-common ${CMAKE_THREAD_LIBS_INIT})
++target_compile_features(${TARGET} PRIVATE cxx_std_17)

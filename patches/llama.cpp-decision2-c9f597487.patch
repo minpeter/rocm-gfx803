@@ -1,0 +1,1684 @@
+From c9f5974870fc7982ab2f424bc0840af256189719 Mon Sep 17 00:00:00 2001
+From: Xunzhuo Liu <xunzhuo.liu@amd.com>
+Date: Thu, 8 Oct 2026 13:12:24 +0000
+Subject: [PATCH] decision2: add GGUF conversion and candidate-head inference
+
+Convert Decision 2.0 packages, preserve FP32 heads and merge pinned LoRA weights. Serve choice, noul and score questions through the systemone API with calibrated score offsets.
+
+Assisted-by: Codex
+---
+ common/common.cpp                         |   3 +-
+ common/common.h                           |   1 +
+ conversion/__init__.py                    |   3 +
+ conversion/decision2.py                   | 234 ++++++++++++++++
+ gguf-py/gguf/constants.py                 |  31 +++
+ gguf-py/gguf/gguf_writer.py               |   6 +
+ gguf-py/gguf/tensor_mapping.py            |   8 +
+ src/llama-arch.cpp                        |  16 ++
+ src/llama-arch.h                          |   9 +
+ src/llama-graph.cpp                       |  85 ++++++
+ src/llama-graph.h                         |  16 ++
+ src/llama-hparams.h                       |   1 +
+ src/llama-model.cpp                       |  40 +++
+ src/llama-model.h                         |  16 ++
+ src/llama-quant.cpp                       |   3 +
+ src/models/qwen3.cpp                      |  12 +
+ src/models/qwen35.cpp                     |  12 +
+ tests/test-conversion-decision2.py        | 167 +++++++++++
+ tools/server/server-context.cpp           |  16 ++
+ tools/server/server-decision.cpp          | 323 ++++++++++++++++++----
+ tools/server/server-decision.h            |   5 +-
+ tools/server/server-task.h                |   4 +-
+ tools/server/tests/unit/test_systemone.py | 140 ++++++++++
+ 23 files changed, 1087 insertions(+), 64 deletions(-)
+ create mode 100644 conversion/decision2.py
+ create mode 100644 tests/test-conversion-decision2.py
+
+diff --git a/common/common.cpp b/common/common.cpp
+index 48caa80c1..8189f3ffa 100644
+--- a/common/common.cpp
++++ b/common/common.cpp
+@@ -1169,6 +1169,7 @@ static const std::map<common_decision_type, std::string> COMMON_DECISION_TYPE_NA
+     { COMMON_DECISION_TYPE_NIMBLE,         "nimble"        },
+     { COMMON_DECISION_TYPE_LAYA,           "laya"          },
+     { COMMON_DECISION_TYPE_CLEF,           "clef"          },
++    { COMMON_DECISION_TYPE_DECISION2,      "decision2"     },
+     { COMMON_DECISION_TYPE_PPLX_DECIDER,   "pplx-decider"  },
+     { COMMON_DECISION_TYPE_LFM2_D1,        "lfm2-d1"       },
+     { COMMON_DECISION_TYPE_LFM2_D1_OMNI,   "lfm2-d1-omni"  },
+@@ -1286,7 +1287,7 @@ common_init_result::common_init_result(common_params & params, bool model_only)
+     // TODO: maybe improve this in the future
+     const auto decision_type = common_get_decision_type(model);
+     if (decision_type == COMMON_DECISION_TYPE_LAYA || decision_type == COMMON_DECISION_TYPE_KEV || decision_type == COMMON_DECISION_TYPE_CLEF ||
+-        decision_type == COMMON_DECISION_TYPE_LFM2_D1_OMNI) {
++        decision_type == COMMON_DECISION_TYPE_LFM2_D1_OMNI || decision_type == COMMON_DECISION_TYPE_DECISION2) {
+         params.embedding    = true;
+         params.pooling_type = LLAMA_POOLING_TYPE_NONE;
+ 
+diff --git a/common/common.h b/common/common.h
+index ef062bb84..768a66882 100644
+--- a/common/common.h
++++ b/common/common.h
+@@ -961,6 +961,7 @@ enum common_decision_type {
+     COMMON_DECISION_TYPE_KEV,     // dot product of the hidden states of the last token and of one end token per option
+     COMMON_DECISION_TYPE_NIMBLE,  // same as openjev, the prompt lists all the questions of the request
+     COMMON_DECISION_TYPE_LAYA,    // score of one marker token per option, read from the embeddings output
++    COMMON_DECISION_TYPE_DECISION2, // endpoint bilinear and MLP head, one question per prompt
+     COMMON_DECISION_TYPE_CLEF,    // all questions in one prompt, score of option i read from the embeddings output at row i
+     COMMON_DECISION_TYPE_PPLX_DECIDER, // same as openjev, label codes of 1 or 2 letters
+     COMMON_DECISION_TYPE_LFM2_D1, // same as openjev, the labels depend on the question type
+diff --git a/conversion/__init__.py b/conversion/__init__.py
+index 5bf472889..078c266b7 100644
+--- a/conversion/__init__.py
++++ b/conversion/__init__.py
+@@ -50,6 +50,9 @@ TEXT_MODEL_MAP: dict[str, str] = {
+     "CohereForCausalLM": "command_r",
+     "DbrxForCausalLM": "dbrx",
+     "DeciLMForCausalLM": "deci",
++    "Decision2Model": "decision2",
++    "Decision2Qwen3Model": "decision2",
++    "Decision2Qwen35Model": "decision2",
+     "PplxDeciderModel": "pplx_decider",
+     "DeepseekForCausalLM": "deepseek",
+     "DeepseekOCRForCausalLM": "deepseek",
+diff --git a/conversion/decision2.py b/conversion/decision2.py
+new file mode 100644
+index 000000000..c7dda25de
+--- /dev/null
++++ b/conversion/decision2.py
+@@ -0,0 +1,234 @@
++from __future__ import annotations
++
++import hashlib
++import json
++import math
++from pathlib import Path
++from typing import Any, Callable, Iterable, TYPE_CHECKING
++
++import torch
++
++if TYPE_CHECKING:
++    from torch import Tensor
++
++from .base import LazyTorchTensor, ModelBase, gguf, logger
++from .qwen import Qwen3Model, Qwen3_5TextModel
++
++
++def _read_json(path: Path) -> dict[str, Any]:
++    with path.open(encoding="utf-8") as stream:
++        return json.load(stream)
++
++
++def _package_file(root: Path, name: str) -> Path:
++    path = Path(name)
++    if path.is_absolute() or ".." in path.parts:
++        raise ValueError(f"Invalid Decision 2.0 package path: {name}")
++    return root / path
++
++
++def _is_decision2_checkpoint(dir_model: Path) -> bool:
++    config = dir_model / "config.json"
++    return config.is_file() and _read_json(config).get("model_type") == "decision2"
++
++
++def _decision2_base(dir_model: Path, config: dict[str, Any]) -> tuple[str, str]:
++    manifest = _read_json(_package_file(dir_model, config["manifest"]))
++    base = manifest.get("base") or {}
++    backbone = config["backbone"]
++    if base.get("repo_id") != backbone.get("repository") or base.get("revision") != backbone.get("revision"):
++        raise ValueError("Decision 2.0 base differs from the pinned manifest")
++    revision = base.get("revision", "")
++    if len(revision) != 40 or any(c not in "0123456789abcdef" for c in revision):
++        raise ValueError("Decision 2.0 requires a pinned base commit")
++    return base["repo_id"], revision
++
++
++@ModelBase.register_hparams_loader(_is_decision2_checkpoint)
++def _load_decision2_hparams(dir_model: Path) -> dict[str, Any]:
++    config = _read_json(dir_model / "config.json")
++    if "config" in config["backbone"]:
++        hparams = _read_json(_package_file(dir_model, config["backbone"]["config"]))
++    else:
++        from huggingface_hub import hf_hub_download
++        repo_id, revision = _decision2_base(dir_model, config)
++        path = Path(hf_hub_download(repo_id, "config.json", revision=revision))
++        manifest = _read_json(_package_file(dir_model, config["manifest"]))
++        if hashlib.sha256(path.read_bytes()).hexdigest() != manifest["base"]["files_sha256"]["config.json"]:
++            raise ValueError("Decision 2.0 base config differs from the pinned manifest")
++        hparams = _read_json(path)
++    text = hparams.get("text_config", hparams)
++    if text["model_type"] == "qwen3":
++        arch = "Decision2Qwen3Model"
++    elif text["model_type"] in ("qwen3_5", "qwen3_5_text"):
++        arch = "Decision2Qwen35Model"
++    else:
++        raise ValueError(f"Unsupported Decision 2.0 backbone: {text['model_type']}")
++    hparams["architectures"] = [arch]
++    text["architectures"] = [arch]
++    text["max_position_embeddings"] = min(text["max_position_embeddings"], config["max_input_tokens"])
++    return hparams
++
++
++class _Decision2Mixin:
++    no_mtp = True
++
++    def __init__(self, dir_model: Path, *args, **kwargs):
++        from safetensors.torch import load_file
++
++        config = _read_json(dir_model / "config.json")
++        self.decision_config = _read_json(_package_file(dir_model, config["model_config"]))
++        if self.decision_config.get("prompt_version") != "decision2-segmented-options-global-query-v1":
++            raise ValueError("Unsupported Decision 2.0 prompt version")
++        if self.decision_config.get("head_variant", "shared") != "shared":
++            raise ValueError("Only the shared Decision 2.0 candidate head is supported")
++        if config.get("calibration") is not None:
++            raise ValueError("Decision 2.0 calibration is not supported")
++        self.head_dim = int(self.decision_config["head_dim"])
++        if self.head_dim <= 0 or self.decision_config["max_options"] != 255:
++            raise ValueError("Invalid Decision 2.0 head configuration")
++        self.head = load_file(_package_file(dir_model, config["decision_weights"]["decision_head"]))
++        self.score_bias = self._load_score_bias(dir_model)
++        self.lora: dict[str, dict[str, gguf.utility.LocalTensor]] = {}
++        self.lora_merged: set[str] = set()
++        self.lora_scale = 1.0
++        self.lora_rank = 0
++
++        hparams = kwargs.pop("hparams", None)
++        if hparams is None:
++            hparams = _load_decision2_hparams(dir_model)
++        if "adapter" in config:
++            from huggingface_hub import snapshot_download
++            repo_id, revision = _decision2_base(dir_model, config)
++            logger.info(f"gguf: downloading Decision 2.0 base {repo_id} at {revision}")
++            dir_backbone = Path(snapshot_download(repo_id, revision=revision, allow_patterns=["config.json", "model*.safetensors", "model.safetensors.index.json"]))
++            self._load_adapter(dir_model, config["adapter"])
++        else:
++            dir_backbone = _package_file(dir_model, config["backbone"]["config"]).parent
++        super().__init__(dir_backbone, *args, hparams=hparams, **kwargs)  # ty: ignore[too-many-positional-arguments]
++        self.dir_model = dir_model
++        self.dir_model_card = dir_model
++        self._validate_head()
++
++    def _validate_head(self):
++        hidden = self.hparams["hidden_size"]
++        shapes = {
++            "candidate_norm.weight": (hidden,),
++            "candidate_norm.bias": (hidden,),
++            "query_norm.weight": (hidden,),
++            "query_norm.bias": (hidden,),
++            "key.weight": (self.head_dim, hidden),
++            "query.weight": (self.head_dim, hidden),
++            "candidate_mlp.weight": (self.head_dim, hidden),
++            "candidate_mlp.bias": (self.head_dim,),
++            "query_mlp.weight": (self.head_dim, hidden),
++            "scalar.weight": (1, self.head_dim),
++        }
++        if set(self.head) != set(shapes):
++            raise ValueError("Unexpected Decision 2.0 head tensors")
++        for name, shape in shapes.items():
++            if tuple(self.head[name].shape) != shape or not torch.isfinite(self.head[name]).all():
++                raise ValueError(f"Invalid Decision 2.0 head tensor: {name}")
++
++    @staticmethod
++    def _load_score_bias(dir_model: Path) -> dict[int, list[float]]:
++        path = dir_model / "score_bias.json"
++        if not path.is_file():
++            return {}
++        report = _read_json(path)
++        if report.get("format") != "dev2-score-bias-v1":
++            raise ValueError("Unknown Decision 2.0 score bias format")
++        offsets = {}
++        for key, values in report["offsets"].items():
++            if not key.isdigit() or str(int(key)) != key or not 2 <= int(key) <= 255:
++                raise ValueError("Invalid Decision 2.0 score level count")
++            if len(values) != int(key) or any(type(value) not in (int, float) or not math.isfinite(value) for value in values):
++                raise ValueError("Invalid Decision 2.0 score offsets")
++            offsets[int(key)] = values
++        return offsets
++
++    def _load_adapter(self, dir_model: Path, adapter: dict[str, Any]):
++        config = _read_json(_package_file(dir_model, adapter["config"]))
++        unsupported = ("use_dora", "use_rslora", "lora_bias", "rank_pattern", "alpha_pattern", "modules_to_save", "fan_in_fan_out", "layer_replication")
++        if config["peft_type"] != "LORA" or config.get("bias", "none") != "none" or any(config.get(key) for key in unsupported):
++            raise ValueError("Only plain Decision 2.0 LoRA adapters can be merged")
++        self.lora_rank = int(config["r"])
++        if self.lora_rank <= 0:
++            raise ValueError("Invalid Decision 2.0 LoRA rank")
++        self.lora_scale = float(config["lora_alpha"]) / self.lora_rank
++        if not math.isfinite(self.lora_scale):
++            raise ValueError("Invalid Decision 2.0 LoRA scale")
++        for path in adapter["weights"]:
++            with gguf.utility.SafetensorsLocal(_package_file(dir_model, path)) as tensors:
++                for name in tensors.keys():
++                    if "layers." not in name:
++                        raise ValueError(f"Unexpected Decision 2.0 LoRA tensor: {name}")
++                    base_name, _, part = name[name.index("layers."):].partition(".lora_")
++                    if part not in ("A.weight", "B.weight"):
++                        raise ValueError(f"Unexpected Decision 2.0 LoRA tensor: {name}")
++                    pair = self.lora.setdefault(base_name + ".weight", {})
++                    if part[0] in pair:
++                        raise ValueError(f"Duplicate Decision 2.0 LoRA tensor: {name}")
++                    pair[part[0]] = tensors[name]
++        if not self.lora or any(set(pair) != {"A", "B"} for pair in self.lora.values()):
++            raise ValueError("Incomplete Decision 2.0 LoRA adapter")
++
++    @classmethod
++    def filter_tensors(cls, item: tuple[str, Callable[[], Tensor]]) -> tuple[str, Callable[[], Tensor]] | None:
++        if item[0] == "lm_head.weight":
++            return None
++        return super().filter_tensors(item)  # ty: ignore[unresolved-attribute]
++
++    def generate_extra_tensors(self) -> Iterable[tuple[str, Tensor]]:
++        yield from super().generate_extra_tensors()  # ty: ignore[unresolved-attribute]
++        for name, tensor in self.head.items():
++            yield "decision2." + name, tensor.float()
++
++    def modify_tensors(self, data_torch: Tensor, name: str, bid: int | None) -> Iterable[tuple[str, Tensor]]:
++        if name.startswith("decision2."):
++            yield self.map_tensor_name(name), data_torch.float()
++            return
++        key = name[name.index("layers."):] if "layers." in name else name
++        if pair := self.lora.get(key):
++            a = LazyTorchTensor.from_local_tensor(pair["A"]).float()
++            b = LazyTorchTensor.from_local_tensor(pair["B"]).float()
++            if a.shape[0] != self.lora_rank or b.shape[1] != self.lora_rank or data_torch.shape != (b.shape[0], a.shape[1]):
++                raise ValueError(f"Decision 2.0 LoRA shape mismatch: {name}")
++            if not isinstance(data_torch, LazyTorchTensor):
++                data_torch = LazyTorchTensor.from_eager(data_torch)
++            data_torch = data_torch.float() + self.lora_scale * (b @ a)
++            self.lora_merged.add(key)
++        yield from super().modify_tensors(data_torch, name, bid)  # ty: ignore[unresolved-attribute]
++
++    def tensor_force_quant(self, name: str, new_name: str, bid: int | None, n_dims: int) -> gguf.GGMLQuantizationType | bool:
++        if new_name.startswith("decision2."):
++            return gguf.GGMLQuantizationType.F32
++        return super().tensor_force_quant(name, new_name, bid, n_dims)  # ty: ignore[unresolved-attribute]
++
++    def prepare_tensors(self):
++        super().prepare_tensors()  # ty: ignore[unresolved-attribute]
++        if self.lora_merged != set(self.lora):
++            raise ValueError(f"Unmerged Decision 2.0 LoRA tensors: {sorted(set(self.lora) - self.lora_merged)}")
++
++    def set_gguf_parameters(self):
++        super().set_gguf_parameters()  # ty: ignore[unresolved-attribute]
++        self.gguf_writer.add_decision_type(gguf.DecisionType.DECISION2)
++        self.gguf_writer.add_decision_head_dim(self.head_dim)
++        self.gguf_writer.add_layer_norm_eps(1e-5)
++        self.gguf_writer.add_embedding_length_out(1)
++        self.gguf_writer.add_pooling_type(gguf.PoolingType.NONE)
++        for levels, offsets in self.score_bias.items():
++            for index, value in enumerate(offsets):
++                self.gguf_writer.add_decision_score_bias(levels, index, value)
++
++
++@ModelBase.register("Decision2Qwen3Model")
++@ModelBase.example("vllm-sr/Decision-2.0-Kai-0.6B")
++class Decision2Qwen3Model(_Decision2Mixin, Qwen3Model):
++    model_arch = gguf.MODEL_ARCH.QWEN3
++
++
++@ModelBase.register("Decision2Model", "Decision2Qwen35Model")
++@ModelBase.example("vllm-sr/Decision-2.0-Eos-0.8B")
++class Decision2Qwen35Model(_Decision2Mixin, Qwen3_5TextModel):
++    model_arch = gguf.MODEL_ARCH.QWEN35
+diff --git a/gguf-py/gguf/constants.py b/gguf-py/gguf/constants.py
+index c003ed2b6..579e7e4b1 100644
+--- a/gguf-py/gguf/constants.py
++++ b/gguf-py/gguf/constants.py
+@@ -329,6 +329,8 @@ class Keys:
+         BLOCK_COUNT        = "{arch}.decision.block_count"
+         ROUTING_BLOCK_COUNT = "{arch}.decision.routing_block_count"
+         HEAD_COUNT         = "{arch}.decision.head_count"
++        HEAD_DIM           = "{arch}.decision.head_dim"
++        SCORE_BIAS         = "{arch}.decision.score_bias.{n_levels}.{index}"
+         MAX_HEAD_TOKENS    = "{arch}.decision.max_head_tokens"
+         TEMPERATURE        = "{arch}.decision.temperature.{name}"  # name: "<type>" or "<type>.<n_opt bucket>"
+ 
+@@ -908,6 +910,13 @@ class MODEL_TENSOR(IntEnum):
+     DECISION_SCALES               = auto()
+     DECISION_SCORER               = auto()
+     DECISION_SCORER_OUT           = auto()
++    DECISION2_CANDIDATE_NORM       = auto()
++    DECISION2_QUERY_NORM           = auto()
++    DECISION2_KEY                  = auto()
++    DECISION2_QUERY                = auto()
++    DECISION2_CANDIDATE_MLP        = auto()
++    DECISION2_QUERY_MLP            = auto()
++    DECISION2_SCALAR               = auto()
+     CONV1D               = auto()
+     CONVNEXT_DW          = auto()
+     CONVNEXT_NORM        = auto()
+@@ -1690,6 +1699,13 @@ TENSOR_NAMES: dict[MODEL_TENSOR, str] = {
+     MODEL_TENSOR.DECISION_SCALES:               "decision.scales",
+     MODEL_TENSOR.DECISION_SCORER:               "decision.scorer",
+     MODEL_TENSOR.DECISION_SCORER_OUT:           "decision.scorer_out",
++    MODEL_TENSOR.DECISION2_CANDIDATE_NORM: "decision2.candidate_norm",
++    MODEL_TENSOR.DECISION2_QUERY_NORM: "decision2.query_norm",
++    MODEL_TENSOR.DECISION2_KEY: "decision2.key",
++    MODEL_TENSOR.DECISION2_QUERY: "decision2.query",
++    MODEL_TENSOR.DECISION2_CANDIDATE_MLP: "decision2.candidate_mlp",
++    MODEL_TENSOR.DECISION2_QUERY_MLP: "decision2.query_mlp",
++    MODEL_TENSOR.DECISION2_SCALAR: "decision2.scalar",
+     MODEL_TENSOR.CONV1D:                    "conv1d",
+     MODEL_TENSOR.CONVNEXT_DW:               "convnext.{bid}.dw",
+     MODEL_TENSOR.CONVNEXT_NORM:             "convnext.{bid}.norm",
+@@ -2808,6 +2824,13 @@ MODEL_TENSORS: dict[MODEL_ARCH, list[MODEL_TENSOR]] = {
+         MODEL_TENSOR.FFN_UP_SHEXP,
+     ],
+     MODEL_ARCH.QWEN3: [
++        MODEL_TENSOR.DECISION2_CANDIDATE_NORM,
++        MODEL_TENSOR.DECISION2_QUERY_NORM,
++        MODEL_TENSOR.DECISION2_KEY,
++        MODEL_TENSOR.DECISION2_QUERY,
++        MODEL_TENSOR.DECISION2_CANDIDATE_MLP,
++        MODEL_TENSOR.DECISION2_QUERY_MLP,
++        MODEL_TENSOR.DECISION2_SCALAR,
+         MODEL_TENSOR.TOKEN_EMBD,
+         MODEL_TENSOR.OUTPUT_NORM,
+         MODEL_TENSOR.OUTPUT,
+@@ -2930,6 +2953,13 @@ MODEL_TENSORS: dict[MODEL_ARCH, list[MODEL_TENSOR]] = {
+         MODEL_TENSOR.FFN_UP_EXP,
+     ],
+     MODEL_ARCH.QWEN35: [
++        MODEL_TENSOR.DECISION2_CANDIDATE_NORM,
++        MODEL_TENSOR.DECISION2_QUERY_NORM,
++        MODEL_TENSOR.DECISION2_KEY,
++        MODEL_TENSOR.DECISION2_QUERY,
++        MODEL_TENSOR.DECISION2_CANDIDATE_MLP,
++        MODEL_TENSOR.DECISION2_QUERY_MLP,
++        MODEL_TENSOR.DECISION2_SCALAR,
+         MODEL_TENSOR.TOKEN_EMBD,
+         MODEL_TENSOR.OUTPUT_NORM,
+         MODEL_TENSOR.OUTPUT,
+@@ -6069,6 +6099,7 @@ class GGUFValueType(IntEnum):
+ 
+ 
+ class DecisionType:
++    DECISION2 = "decision2"  # candidate endpoints and a final query, bilinear plus MLP head
+     LAYA    = "laya"     # head blocks + scorer on the hidden state of one marker token per option
+     OPENJEV = "openjev"  # logits of one label token per option
+     LEV     = "lev"      # same as openjev, noul is read from a rating scale
+diff --git a/gguf-py/gguf/gguf_writer.py b/gguf-py/gguf/gguf_writer.py
+index 3d063bb3a..48889bcaa 100644
+--- a/gguf-py/gguf/gguf_writer.py
++++ b/gguf-py/gguf/gguf_writer.py
+@@ -1355,6 +1355,12 @@ class GGUFWriter:
+     def add_decision_head_count(self, value: int) -> None:
+         self.add_uint32(Keys.Decision.HEAD_COUNT.format(arch=self.arch), value)
+ 
++    def add_decision_head_dim(self, value: int) -> None:
++        self.add_uint32(Keys.Decision.HEAD_DIM.format(arch=self.arch), value)
++
++    def add_decision_score_bias(self, n_levels: int, index: int, value: float) -> None:
++        self.add_float32(Keys.Decision.SCORE_BIAS.format(arch=self.arch, n_levels=n_levels, index=index), value)
++
+     def add_decision_max_head_tokens(self, value: int) -> None:
+         self.add_uint32(Keys.Decision.MAX_HEAD_TOKENS.format(arch=self.arch), value)
+ 
+diff --git a/gguf-py/gguf/tensor_mapping.py b/gguf-py/gguf/tensor_mapping.py
+index 566b7348a..164cc1340 100644
+--- a/gguf-py/gguf/tensor_mapping.py
++++ b/gguf-py/gguf/tensor_mapping.py
+@@ -1291,6 +1291,14 @@ class TensorNameMap:
+             "joint_head.evidence_layers.{bid}.memory_norm",  # clef
+         ),
+ 
++        MODEL_TENSOR.DECISION2_CANDIDATE_NORM: ("decision2.candidate_norm",),
++        MODEL_TENSOR.DECISION2_QUERY_NORM: ("decision2.query_norm",),
++        MODEL_TENSOR.DECISION2_KEY: ("decision2.key",),
++        MODEL_TENSOR.DECISION2_QUERY: ("decision2.query",),
++        MODEL_TENSOR.DECISION2_CANDIDATE_MLP: ("decision2.candidate_mlp",),
++        MODEL_TENSOR.DECISION2_QUERY_MLP: ("decision2.query_mlp",),
++        MODEL_TENSOR.DECISION2_SCALAR: ("decision2.scalar",),
++
+         MODEL_TENSOR.DECISION_HIDDEN_NORM: (
+             "joint_head.hidden_norm",  # clef
+         ),
+diff --git a/src/llama-arch.cpp b/src/llama-arch.cpp
+index 821479064..fa8c9bc70 100644
+--- a/src/llama-arch.cpp
++++ b/src/llama-arch.cpp
+@@ -375,6 +375,8 @@ static const std::map<llm_kv, const char *> LLM_KV_NAMES = {
+     { LLM_KV_DECISION_BLOCK_COUNT,         "%s.decision.block_count"         },
+     { LLM_KV_DECISION_ROUTING_BLOCK_COUNT, "%s.decision.routing_block_count" },
+     { LLM_KV_DECISION_HEAD_COUNT,          "%s.decision.head_count"          },
++    { LLM_KV_DECISION_TYPE,                "%s.decision.type"                },
++    { LLM_KV_DECISION_HEAD_DIM,            "%s.decision.head_dim"            },
+ 
+     { LLM_KV_TARGET_LAYERS,         "%s.target_layers"        },
+     { LLM_KV_TARGET_HIDDEN_SIZE,    "%s.target_hidden_size"   },
+@@ -511,6 +513,13 @@ static const std::map<llm_tensor, const char *> LLM_TENSOR_NAMES = {
+     { LLM_TENSOR_DECISION_SCALES,                        "decision.scales" },
+     { LLM_TENSOR_DECISION_SCORER,                        "decision.scorer" },
+     { LLM_TENSOR_DECISION_SCORER_OUT,                    "decision.scorer_out" },
++    { LLM_TENSOR_DECISION2_CANDIDATE_NORM, "decision2.candidate_norm" },
++    { LLM_TENSOR_DECISION2_QUERY_NORM, "decision2.query_norm" },
++    { LLM_TENSOR_DECISION2_KEY, "decision2.key" },
++    { LLM_TENSOR_DECISION2_QUERY, "decision2.query" },
++    { LLM_TENSOR_DECISION2_CANDIDATE_MLP, "decision2.candidate_mlp" },
++    { LLM_TENSOR_DECISION2_QUERY_MLP, "decision2.query_mlp" },
++    { LLM_TENSOR_DECISION2_SCALAR, "decision2.scalar" },
+     { LLM_TENSOR_ENC_OUTPUT_NORM,                        "enc.output_norm" },
+     { LLM_TENSOR_FFN_GATE_INP_SHEXP,                     "blk.%d.ffn_gate_inp_shexp" },
+     { LLM_TENSOR_SSM_A_NOSCAN,                           "blk.%d.ssm_a" },
+@@ -776,6 +785,13 @@ static const std::map<llm_tensor, llm_tensor_info> LLM_TENSOR_INFOS = {
+     {LLM_TENSOR_DECISION_SCALES,            {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL}},
+     {LLM_TENSOR_DECISION_SCORER,            {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL_MAT}},
+     {LLM_TENSOR_DECISION_SCORER_OUT,        {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_DECISION2_CANDIDATE_NORM, {LLM_TENSOR_LAYER_OUTPUT, GGML_OP_MUL}},
++    {LLM_TENSOR_DECISION2_QUERY_NORM, {LLM_TENSOR_LAYER_OUTPUT, GGML_OP_MUL}},
++    {LLM_TENSOR_DECISION2_KEY, {LLM_TENSOR_LAYER_OUTPUT, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_DECISION2_QUERY, {LLM_TENSOR_LAYER_OUTPUT, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_DECISION2_CANDIDATE_MLP, {LLM_TENSOR_LAYER_OUTPUT, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_DECISION2_QUERY_MLP, {LLM_TENSOR_LAYER_OUTPUT, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_DECISION2_SCALAR, {LLM_TENSOR_LAYER_OUTPUT, GGML_OP_MUL_MAT}},
+     {LLM_TENSOR_DENSE_2_OUT,                {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL_MAT}}, // Dense layer output
+     {LLM_TENSOR_DENSE_3_OUT,                {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL_MAT}}, // Dense layer output
+     {LLM_TENSOR_OUTPUT_NORM,                {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL}},
+diff --git a/src/llama-arch.h b/src/llama-arch.h
+index 1bf4744ff..761529a7e 100644
+--- a/src/llama-arch.h
++++ b/src/llama-arch.h
+@@ -421,6 +421,8 @@ enum llm_kv {
+     LLM_KV_DECISION_BLOCK_COUNT,
+     LLM_KV_DECISION_ROUTING_BLOCK_COUNT,
+     LLM_KV_DECISION_HEAD_COUNT,
++    LLM_KV_DECISION_TYPE,
++    LLM_KV_DECISION_HEAD_DIM,
+ 
+     LLM_KV_TARGET_LAYERS,
+     LLM_KV_TARGET_HIDDEN_SIZE,
+@@ -682,6 +684,13 @@ enum llm_tensor {
+     LLM_TENSOR_DECISION_SCALES,
+     LLM_TENSOR_DECISION_SCORER,
+     LLM_TENSOR_DECISION_SCORER_OUT,
++    LLM_TENSOR_DECISION2_CANDIDATE_NORM,
++    LLM_TENSOR_DECISION2_QUERY_NORM,
++    LLM_TENSOR_DECISION2_KEY,
++    LLM_TENSOR_DECISION2_QUERY,
++    LLM_TENSOR_DECISION2_CANDIDATE_MLP,
++    LLM_TENSOR_DECISION2_QUERY_MLP,
++    LLM_TENSOR_DECISION2_SCALAR,
+     LLM_TENSOR_CONV1D,
+     LLM_TENSOR_CONVNEXT_DW,
+     LLM_TENSOR_CONVNEXT_NORM,
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 23e4c9091..9e1c5403c 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -1,5 +1,6 @@
+ #include "llama-graph.h"
+ 
++#include "llama-ext.h"
+ #include "llama-impl.h"
+ #include "llama-model.h"
+ #include "llama-moe-cache.h"
+@@ -67,6 +68,58 @@ static bool can_reuse_kq_mask(
+ 
+ // impl
+ 
++struct decision2_rows {
++    std::vector<int32_t> candidates;
++    int32_t query = 0;
++    bool valid = false;
++};
++
++static decision2_rows decision2_get_rows(const llama_ubatch & ubatch) {
++    decision2_rows rows;
++    int32_t output = 0;
++    int32_t queries = 0;
++    bool ok = ubatch.n_seqs_unq == 1 && ubatch.token != nullptr;
++    for (uint32_t i = 0; ok && i < ubatch.n_tokens; ++i) {
++        const int32_t order = ubatch.decision_order ? ubatch.decision_order[i] : LLAMA_DECISION_ORDER_NONE;
++        if (order != LLAMA_DECISION_ORDER_NONE) {
++            ok = ok && ubatch.output[i] && (!ubatch.type || ubatch.type[i] == 0);
++            if (order == LLAMA_DECISION_ORDER_OPTION) {
++                rows.candidates.push_back(output);
++                ok = ok && queries == 0 && rows.candidates.size() <= 255;
++            } else if (order >= LLAMA_DECISION_ORDER_QUESTION_NOUL && order <= LLAMA_DECISION_ORDER_QUESTION_SCORE) {
++                rows.query = output;
++                ++queries;
++                ok = ok && i + 1 == ubatch.n_tokens;
++            } else {
++                ok = false;
++            }
++        }
++        output += ubatch.output[i] != 0;
++    }
++    rows.valid = ok && queries == 1 && rows.candidates.size() >= 2 && rows.candidates.size() <= 255;
++    if (!rows.valid) {
++        rows.candidates.assign(1, 0);
++        rows.query = 0;
++    }
++    return rows;
++}
++
++llm_graph_input_decision2::llm_graph_input_decision2(const llama_ubatch & ubatch, int64_t n_outputs) :
++    n_candidates(decision2_get_rows(ubatch).candidates.size()), n_outputs(n_outputs) {}
++
++void llm_graph_input_decision2::set_input(const llama_ubatch * ubatch) {
++    const auto rows = decision2_get_rows(*ubatch);
++    GGML_ASSERT((int64_t) rows.candidates.size() == n_candidates);
++    const float valid = rows.valid || ubatch->decision_order == nullptr ? 0.0f : NAN;
++    ggml_backend_tensor_set(candidates, rows.candidates.data(), 0, ggml_nbytes(candidates));
++    ggml_backend_tensor_set(query, &rows.query, 0, ggml_nbytes(query));
++    ggml_backend_tensor_set(status, &valid, 0, ggml_nbytes(status));
++}
++
++bool llm_graph_input_decision2::can_reuse(const llm_graph_params & params) {
++    return params.n_outputs == n_outputs && (int64_t) decision2_get_rows(params.ubatch).candidates.size() == n_candidates;
++}
++
+ void llm_graph_input_embd::set_input(const llama_ubatch * ubatch) {
+     if (ubatch->token) {
+         const int64_t n_tokens = ubatch->n_tokens;
+@@ -2614,6 +2667,38 @@ ggml_tensor * llm_graph_context::build_inp_attn_scale() const {
+     return cur;
+ }
+ 
++llm_graph_input_decision2 * llm_graph_context::build_inp_decision2() const {
++    auto input = std::make_unique<llm_graph_input_decision2>(ubatch, n_outputs);
++    auto * inp = input.get();
++    inp->candidates = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, inp->n_candidates);
++    inp->query      = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, 1);
++    inp->status     = ggml_new_tensor_1d(ctx0, GGML_TYPE_F32, 1);
++    ggml_set_input(inp->candidates);
++    ggml_set_input(inp->query);
++    ggml_set_input(inp->status);
++    res->add_input(std::move(input));
++    return inp;
++}
++
++ggml_tensor * llm_graph_context::build_decision2_head(const llama_model & model, ggml_tensor * hidden, llm_graph_input_decision2 * inp) const {
++    const auto & head = model.decision2;
++    auto * candidates = ggml_get_rows(ctx0, hidden, inp->candidates);
++    auto * query = ggml_get_rows(ctx0, hidden, inp->query);
++    candidates = build_norm(candidates, head.candidate_norm_w, head.candidate_norm_b, LLM_NORM, -1);
++    query = build_norm(query, head.query_norm_w, head.query_norm_b, LLM_NORM, -1);
++    auto * key = build_lora_mm(head.key, candidates);
++    auto * query_key = build_lora_mm(head.query, query);
++    auto * bilinear = ggml_sum_rows(ctx0, ggml_mul(ctx0, key, query_key));
++    bilinear = ggml_scale(ctx0, bilinear, 1.0f / sqrtf((float) hparams.n_decision2_head));
++    auto * nonlinear = ggml_add(ctx0, build_lora_mm(head.candidate_mlp, candidates), head.candidate_mlp_b);
++    nonlinear = ggml_add(ctx0, nonlinear, build_lora_mm(head.query_mlp, query));
++    nonlinear = ggml_gelu_erf(ctx0, nonlinear);
++    nonlinear = build_lora_mm(head.scalar, nonlinear);
++    auto * scores = ggml_add(ctx0, bilinear, nonlinear);
++    scores = ggml_pad(ctx0, scores, 0, hidden->ne[1] - scores->ne[1], 0, 0);
++    return ggml_add(ctx0, scores, inp->status);
++}
++
+ ggml_tensor * llm_graph_context::build_inp_out_ids() const {
+     // note: when all tokens are output, we could skip this optimization to spare the ggml_get_rows() calls,
+     //       but this would make the graph topology depend on the number of output tokens, which can interfere with
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+index 79e8409ac..56fb05197 100644
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -127,6 +127,19 @@ protected:
+ 
+ using llm_graph_input_ptr = std::unique_ptr<llm_graph_input_i>;
+ 
++class llm_graph_input_decision2 : public llm_graph_input_i {
++public:
++    llm_graph_input_decision2(const llama_ubatch & ubatch, int64_t n_outputs);
++    void set_input(const llama_ubatch * ubatch) override;
++    bool can_reuse(const llm_graph_params & params) override;
++
++    ggml_tensor * candidates = nullptr;
++    ggml_tensor * query = nullptr;
++    ggml_tensor * status = nullptr;
++    int64_t n_candidates;
++    int64_t n_outputs;
++};
++
+ class llm_graph_input_embd : public llm_graph_input_i {
+ public:
+     llm_graph_input_embd(int64_t n_embd) : n_embd(n_embd) {}
+@@ -1202,6 +1215,9 @@ struct llm_graph_context {
+     ggml_tensor * build_inp_embd(ggml_tensor * tok_embd, float tok_scale = 1.0f) const;
+     ggml_tensor * build_inp_pos() const;
+     ggml_tensor * build_inp_attn_scale() const;
++    llm_graph_input_decision2 * build_inp_decision2() const;
++    ggml_tensor * build_decision2_head(const llama_model & model, ggml_tensor * hidden, llm_graph_input_decision2 * inp) const;
++
+     ggml_tensor * build_inp_out_ids() const;
+     ggml_tensor * build_inp_mean() const;
+     ggml_tensor * build_inp_cls() const;
+diff --git a/src/llama-hparams.h b/src/llama-hparams.h
+index 98afe8a62..dea41d04a 100644
+--- a/src/llama-hparams.h
++++ b/src/llama-hparams.h
+@@ -65,6 +65,7 @@ struct llama_hparams {
+     uint32_t n_embd;
+     uint32_t n_layer_all;
+     uint32_t n_layer_nextn = 0;
++    uint32_t n_decision2_head = 0;
+     uint32_t n_layer_decision = 0; // trailing blocks that form the decision head
+ 
+     // granite-switch: index of the single-head "router" KV layer that encodes
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index 2e86914bc..40bd70b54 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -3424,6 +3424,46 @@ ggml_tensor * llama_model_base::create_tensor(const LLM_TN_IMPL & tn, const std:
+     return create_tensor(*ml, tn, ne, flags);
+ }
+ 
++void llama_model_base::load_decision2_hparams(llama_model_loader & loader) {
++    std::string decision_type;
++    loader.get_key(LLM_KV_DECISION_TYPE, decision_type, false);
++    if (decision_type != "decision2") {
++        return;
++    }
++    loader.get_key(LLM_KV_DECISION_HEAD_DIM, hparams.n_decision2_head);
++    loader.get_key(LLM_KV_ATTENTION_LAYERNORM_EPS, hparams.f_norm_eps);
++    if (hparams.n_decision2_head == 0 || hparams.n_decision2_head > 4096 ||
++            !std::isfinite(hparams.f_norm_eps) || hparams.f_norm_eps <= 0.0f) {
++        throw std::runtime_error("invalid Decision2 head configuration");
++    }
++    hparams.n_embd_out_impl = 1;
++}
++
++void llama_model_base::load_decision2_tensors() {
++    if (!hparams.n_decision2_head) {
++        return;
++    }
++    const int64_t h = hparams.n_embd;
++    const int64_t d = hparams.n_decision2_head;
++    auto & head = decision2;
++    head.candidate_norm_w = create_tensor(tn(LLM_TENSOR_DECISION2_CANDIDATE_NORM, "weight"), {h}, 0);
++    head.candidate_norm_b = create_tensor(tn(LLM_TENSOR_DECISION2_CANDIDATE_NORM, "bias"),   {h}, 0);
++    head.query_norm_w     = create_tensor(tn(LLM_TENSOR_DECISION2_QUERY_NORM, "weight"),     {h}, 0);
++    head.query_norm_b     = create_tensor(tn(LLM_TENSOR_DECISION2_QUERY_NORM, "bias"),       {h}, 0);
++    head.key             = create_tensor(tn(LLM_TENSOR_DECISION2_KEY, "weight"),             {h, d}, 0);
++    head.query           = create_tensor(tn(LLM_TENSOR_DECISION2_QUERY, "weight"),           {h, d}, 0);
++    head.candidate_mlp   = create_tensor(tn(LLM_TENSOR_DECISION2_CANDIDATE_MLP, "weight"),   {h, d}, 0);
++    head.candidate_mlp_b = create_tensor(tn(LLM_TENSOR_DECISION2_CANDIDATE_MLP, "bias"),     {d}, 0);
++    head.query_mlp       = create_tensor(tn(LLM_TENSOR_DECISION2_QUERY_MLP, "weight"),       {h, d}, 0);
++    head.scalar          = create_tensor(tn(LLM_TENSOR_DECISION2_SCALAR, "weight"),          {d, 1}, 0);
++    for (const auto * tensor : {head.candidate_norm_w, head.candidate_norm_b, head.query_norm_w, head.query_norm_b,
++            head.key, head.query, head.candidate_mlp, head.candidate_mlp_b, head.query_mlp, head.scalar}) {
++        if (tensor->type != GGML_TYPE_F32) {
++            throw std::runtime_error("Decision2 head tensors must use F32");
++        }
++    }
++}
++
+ void llama_model_base::create_tensor_gate_up_exps(llama_layer & layer, int bid, int64_t n_embd_, int64_t n_ff_, int64_t n_expert_, int flags) {
+     if (flags & TENSOR_SKIP) {
+         const int skip = TENSOR_NOT_REQUIRED | TENSOR_SKIP;
+diff --git a/src/llama-model.h b/src/llama-model.h
+index 82124471f..c5f4fc999 100644
+--- a/src/llama-model.h
++++ b/src/llama-model.h
+@@ -732,6 +732,19 @@ struct llama_model {
+     struct ggml_tensor * dense_2_out_layers_b = nullptr;
+     struct ggml_tensor * dense_3_out_layers   = nullptr;
+ 
++    struct decision2_head {
++        ggml_tensor * candidate_norm_w = nullptr;
++        ggml_tensor * candidate_norm_b = nullptr;
++        ggml_tensor * query_norm_w = nullptr;
++        ggml_tensor * query_norm_b = nullptr;
++        ggml_tensor * key = nullptr;
++        ggml_tensor * query = nullptr;
++        ggml_tensor * candidate_mlp = nullptr;
++        ggml_tensor * candidate_mlp_b = nullptr;
++        ggml_tensor * query_mlp = nullptr;
++        ggml_tensor * scalar = nullptr;
++    } decision2;
++
+     // gguf metadata
+     std::unordered_map<std::string, std::string> gguf_kv;
+ 
+@@ -840,6 +853,9 @@ struct llama_model_base : public llama_model {
+     // convenience overload of create_tensor that doesn't require llama_model_loader
+     ggml_tensor * create_tensor(const LLM_TN_IMPL & tn, const std::initializer_list<int64_t> & ne, int flags);
+ 
++    void load_decision2_hparams(llama_model_loader & ml);
++    void load_decision2_tensors();
++
+     // helper: try merged gate_up_exps first, fall back to separate gate and up
+     void create_tensor_gate_up_exps(llama_layer & layer, int bid, int64_t n_embd_,
+                 int64_t n_ff_, int64_t n_expert_, int flags);
+diff --git a/src/llama-quant.cpp b/src/llama-quant.cpp
+index 821b4798c..c4384dfc9 100644
+--- a/src/llama-quant.cpp
++++ b/src/llama-quant.cpp
+@@ -292,6 +292,9 @@ static bool tensor_allows_quantization(const llama_model_quantize_params * param
+     if (ggml_n_dims(tensor) < 2) return false;
+ 
+     const std::string name = ggml_get_name(tensor);
++    if (name.compare(0, 10, "decision2.") == 0) {
++        return false; // the small bilinear and MLP head runs in F32
++    }
+ 
+     // This used to be a regex, but <regex> has an extreme cost to compile times.
+     bool quantize = name.rfind("weight") == name.size() - 6; // ends with 'weight'?
+diff --git a/src/models/qwen3.cpp b/src/models/qwen3.cpp
+index f4b2a2aeb..2b0f8d5a8 100644
+--- a/src/models/qwen3.cpp
++++ b/src/models/qwen3.cpp
+@@ -1,6 +1,7 @@
+ #include "models.h"
+ 
+ void llama_model_qwen3::load_arch_hparams(llama_model_loader & ml) {
++    load_decision2_hparams(ml);
+     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS, hparams.f_norm_rms_eps);
+ 
+     switch (hparams.n_layer()) {
+@@ -15,6 +16,8 @@ void llama_model_qwen3::load_arch_hparams(llama_model_loader & ml) {
+ void llama_model_qwen3::load_arch_tensors(llama_model_loader &) {
+     LLAMA_LOAD_LOCALS;
+ 
++    load_decision2_tensors();
++
+     tok_embd = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), {n_embd, n_vocab}, 0);
+ 
+     // output
+@@ -67,6 +70,7 @@ llama_model_qwen3::graph::graph(const llama_model & model, const llm_graph_param
+     auto * inp_attn = build_attn_inp_kv();
+ 
+     ggml_tensor * inp_out_ids = build_inp_out_ids();
++    auto * inp_decision2 = hparams.n_decision2_head && n_outputs > 0 ? build_inp_decision2() : nullptr;
+ 
+     for (int il = 0; il < n_layer; ++il) {
+         res->t_layer_inp[il] = inpL;
+@@ -149,6 +153,14 @@ llama_model_qwen3::graph::graph(const llama_model & model, const llm_graph_param
+     cb(cur, "result_norm", -1);
+     res->t_embd = cur;
+ 
++    if (hparams.n_decision2_head) {
++        cur = inp_decision2 ? build_decision2_head(model, cur, inp_decision2) : ggml_reshape_2d(ctx0, cur, 1, 0);
++        cb(cur, "result_decision", -1);
++        res->t_embd = cur;
++        ggml_build_forward_expand(gf, cur);
++        return;
++    }
++
+     // lm_head
+     cur = build_lora_mm(model.output, cur, model.output_s);
+ 
+diff --git a/src/models/qwen35.cpp b/src/models/qwen35.cpp
+index 350cea808..54ded4f73 100644
+--- a/src/models/qwen35.cpp
++++ b/src/models/qwen35.cpp
+@@ -2,6 +2,7 @@
+ #include "llama-memory-recurrent.h"
+ 
+ void llama_model_qwen35::load_arch_hparams(llama_model_loader & ml) {
++    load_decision2_hparams(ml);
+     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS,       hparams.f_norm_rms_eps);
+     ml.get_key_or_arr(LLM_KV_ROPE_DIMENSION_SECTIONS,    hparams.rope_sections, 4, true);
+ 
+@@ -33,6 +34,8 @@ void llama_model_qwen35::load_arch_hparams(llama_model_loader & ml) {
+ void llama_model_qwen35::load_arch_tensors(llama_model_loader & ml) {
+     LLAMA_LOAD_LOCALS;
+ 
++    load_decision2_tensors();
++
+     const auto nf = nextn_flags(ml);
+     const int trunk_flags = nf.trunk;
+     const int mtp_flags   = nf.mtp;
+@@ -154,6 +157,7 @@ llama_model_qwen35::graph::graph(const llama_model & model, const llm_graph_para
+ 
+     ggml_tensor * inp_pos     = build_inp_pos();
+     ggml_tensor * inp_out_ids = build_inp_out_ids();
++    auto * inp_decision2 = hparams.n_decision2_head && n_outputs > 0 ? build_inp_decision2() : nullptr;
+ 
+     // MTP/NextN layers are loaded as extra decoder blocks but not executed in the main pass.
+     for (int il = 0; il < n_layer; ++il) {
+@@ -219,6 +223,14 @@ llama_model_qwen35::graph::graph(const llama_model & model, const llm_graph_para
+     cb(cur, "result_norm", -1);
+     res->t_embd = cur;
+ 
++    if (hparams.n_decision2_head) {
++        cur = inp_decision2 ? build_decision2_head(model, cur, inp_decision2) : ggml_reshape_2d(ctx0, cur, 1, 0);
++        cb(cur, "result_decision", -1);
++        res->t_embd = cur;
++        ggml_build_forward_expand(gf, cur);
++        return;
++    }
++
+     if (model.cls_out) {
+         ggml_tensor * embd = build_lora_mm(model.cls_out, cur);
+         if (model.cls_out_b) {
+diff --git a/tests/test-conversion-decision2.py b/tests/test-conversion-decision2.py
+new file mode 100644
+index 000000000..151649bf3
+--- /dev/null
++++ b/tests/test-conversion-decision2.py
+@@ -0,0 +1,167 @@
++#!/usr/bin/env python3
++
++import hashlib
++import json
++from pathlib import Path
++import sys
++import tempfile
++import unittest
++from unittest.mock import patch
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "gguf-py"))
++
++import numpy as np
++import torch
++from safetensors.torch import save_file
++
++import gguf
++from conversion import get_model_class
++from conversion.base import LazyTorchTensor
++from conversion.decision2 import _Decision2Mixin, _decision2_base, _load_decision2_hparams
++
++
++class TestDecision2Conversion(unittest.TestCase):
++    def setUp(self):
++        self.temp = tempfile.TemporaryDirectory()
++        self.addCleanup(self.temp.cleanup)
++        self.root = Path(self.temp.name)
++        (self.root / "backbone").mkdir()
++        self.config = {
++            "model_type": "decision2", "architectures": ["Decision2Model"],
++            "backbone": {"config": "backbone/config.json"},
++            "decision_weights": {"decision_head": "decision_head.safetensors"},
++            "model_config": "decision_config.json", "max_input_tokens": 256,
++            "manifest": "MODEL_MANIFEST.json", "calibration": None,
++        }
++        self.hparams = {
++            "model_type": "qwen3", "architectures": ["Qwen3Model"],
++            "hidden_size": 4, "head_dim": 2, "num_hidden_layers": 1,
++            "num_attention_heads": 2, "num_key_value_heads": 1,
++            "intermediate_size": 8, "max_position_embeddings": 1024,
++            "vocab_size": 4, "rms_norm_eps": 1e-6,
++            "rope_parameters": {"rope_type": "default", "rope_theta": 10000.0},
++            "linear_conv_kernel_dim": 4, "linear_key_head_dim": 2,
++            "linear_value_head_dim": 2, "linear_num_key_heads": 1,
++            "linear_num_value_heads": 1, "full_attention_interval": 4,
++        }
++        self.write_json("config.json", self.config)
++        self.write_json("backbone/config.json", self.hparams)
++        self.write_json("decision_config.json", {
++            "prompt_version": "decision2-segmented-options-global-query-v1",
++            "head_dim": 2, "max_options": 255, "head_variant": "shared",
++        })
++        self.head = {}
++        for name in ("candidate_norm", "query_norm"):
++            self.head[name + ".weight"] = torch.full((4,), 1.25)
++            self.head[name + ".bias"] = torch.full((4,), -0.125)
++        for name in ("key", "query", "candidate_mlp", "query_mlp"):
++            self.head[name + ".weight"] = torch.arange(8, dtype=torch.float32).reshape(2, 4) / 7
++        self.head["candidate_mlp.bias"] = torch.tensor([0.125, -0.25])
++        self.head["scalar.weight"] = torch.tensor([[0.125, -0.25]])
++        save_file(self.head, self.root / "decision_head.safetensors")
++        save_file({"embed_tokens.weight": torch.ones(4, 4), "norm.weight": torch.ones(4)}, self.root / "backbone/model.safetensors")
++
++    def write_json(self, name, value):
++        (self.root / name).write_text(json.dumps(value), encoding="utf-8")
++
++    def model(self, model_type="qwen3"):
++        self.hparams["model_type"] = model_type
++        self.write_json("backbone/config.json", self.hparams)
++        hparams = _load_decision2_hparams(self.root)
++        cls = get_model_class(hparams["architectures"][0])
++        return cls(self.root, gguf.LlamaFileType.MOSTLY_BF16, self.root / "model.gguf", hparams=hparams)
++
++    def test_dispatch_and_package_context_limit(self):
++        for model_type, expected in (("qwen3", gguf.MODEL_ARCH.QWEN3), ("qwen3_5_text", gguf.MODEL_ARCH.QWEN35)):
++            model = self.model(model_type)
++            self.assertEqual(model.model_arch, expected)
++            self.assertEqual(model.hparams["max_position_embeddings"], 256)
++            self.assertEqual(model.dir_model, self.root)
++            self.assertEqual(set(model.model_tensors), {"embed_tokens.weight", "norm.weight"})
++
++    def test_head_is_not_offset_by_qwen35_norm_conversion(self):
++        model = self.model("qwen3_5_text")
++        name = "decision2.candidate_norm.weight"
++        converted = dict(model.modify_tensors(self.head["candidate_norm.weight"], name, None))
++        torch.testing.assert_close(converted[name], self.head["candidate_norm.weight"], rtol=0, atol=0)
++        backbone = dict(model.modify_tensors(torch.ones(4), "norm.weight", None))
++        torch.testing.assert_close(backbone["output_norm.weight"], torch.full((4,), 2.0))
++
++    def test_all_head_tensors_remain_f32_in_bf16_file(self):
++        model = self.model()
++        model.prepare_tensors()
++        model.set_gguf_parameters()
++        model.gguf_writer.write_header_to_file(path=model.fname_out)
++        model.gguf_writer.write_kv_data_to_file()
++        model.gguf_writer.write_tensors_to_file()
++        model.gguf_writer.close()
++        reader = gguf.GGUFReader(model.fname_out)
++        tensors = {tensor.name: tensor for tensor in reader.tensors}
++        for name, expected in self.head.items():
++            tensor = tensors["decision2." + name]
++            self.assertEqual(tensor.tensor_type, gguf.GGMLQuantizationType.F32)
++            np.testing.assert_array_equal(tensor.data.reshape(expected.shape), expected.numpy())
++        self.assertEqual(tensors["token_embd.weight"].tensor_type, gguf.GGMLQuantizationType.BF16)
++        self.assertEqual(reader.get_field("qwen3.decision.type").contents(), "decision2")
++        self.assertEqual(reader.get_field("qwen3.decision.head_dim").contents(), 2)
++
++    def test_malformed_head_is_rejected(self):
++        self.head["key.weight"] = torch.ones(3, 4)
++        save_file(self.head, self.root / "decision_head.safetensors")
++        with self.assertRaisesRegex(ValueError, "head tensor"):
++            self.model()
++
++    def test_score_bias_preserved_and_validated(self):
++        offsets = [0.039188, 0.203049, 0.079362, -0.15162, -0.169979]
++        self.write_json("score_bias.json", {"format": "dev2-score-bias-v1", "offsets": {"5": offsets}})
++        model = self.model()
++        self.assertEqual(model.score_bias, {5: offsets})
++        model.set_gguf_parameters()
++        for index, value in enumerate(offsets):
++            self.assertEqual(model.gguf_writer.kv_data[0][f"qwen3.decision.score_bias.5.{index}"].value, value)
++        self.write_json("score_bias.json", {"format": "dev2-score-bias-v1", "offsets": {"5": [float("nan")] * 5}})
++        with self.assertRaisesRegex(ValueError, "score offsets"):
++            _Decision2Mixin._load_score_bias(self.root)
++
++    def test_adapter_merge_is_fp32_and_checks_unmerged_weights(self):
++        model = self.model()
++        (self.root / "adapter").mkdir()
++        self.write_json("adapter/adapter_config.json", {"peft_type": "LORA", "r": 2, "lora_alpha": 4, "bias": "none"})
++        a = torch.tensor([[0.01, 0.03, 0.07, 0.11], [-0.02, 0.05, -0.13, 0.17]], dtype=torch.bfloat16)
++        b = torch.arange(16, dtype=torch.bfloat16).reshape(8, 2) / 9
++        save_file({"base_model.model.layers.0.mlp.gate_proj.lora_A.weight": a,
++                   "base_model.model.layers.0.mlp.gate_proj.lora_B.weight": b}, self.root / "adapter/adapter_model.safetensors")
++        model._load_adapter(self.root, {"config": "adapter/adapter_config.json", "weights": ["adapter/adapter_model.safetensors"]})
++        with self.assertRaisesRegex(ValueError, "Unmerged"):
++            model.prepare_tensors()
++        weight = torch.ones(8, 4, dtype=torch.bfloat16)
++        name, converted = next(iter(model.modify_tensors(weight, "model.layers.0.mlp.gate_proj.weight", 0)))
++        self.assertEqual(name, "blk.0.ffn_gate.weight")
++        converted = LazyTorchTensor.to_eager(converted)
++        self.assertEqual(converted.dtype, torch.float32)
++        torch.testing.assert_close(converted, weight.float() + 2 * (b.float() @ a.float()), rtol=0, atol=0)
++        self.assertEqual(model.lora_merged, {"layers.0.mlp.gate_proj.weight"})
++
++    def test_pinned_base_is_required(self):
++        self.config["backbone"] = {"repository": "example/base", "revision": "a" * 40}
++        self.write_json("MODEL_MANIFEST.json", {"base": {"repo_id": "example/base", "revision": "b" * 40}})
++        with self.assertRaisesRegex(ValueError, "pinned manifest"):
++            _decision2_base(self.root, self.config)
++        self.write_json("MODEL_MANIFEST.json", {"base": {"repo_id": "example/base", "revision": "a" * 40}})
++        self.assertEqual(_decision2_base(self.root, self.config), ("example/base", "a" * 40))
++
++    def test_pinned_base_config_download(self):
++        self.config["backbone"] = {"repository": "example/base", "revision": "a" * 40}
++        self.write_json("config.json", self.config)
++        path = self.root / "backbone/config.json"
++        self.write_json("MODEL_MANIFEST.json", {"base": {"repo_id": "example/base", "revision": "a" * 40,
++                         "files_sha256": {"config.json": hashlib.sha256(path.read_bytes()).hexdigest()}}})
++        with patch("huggingface_hub.hf_hub_download", return_value=str(path)) as download:
++            hparams = _load_decision2_hparams(self.root)
++        download.assert_called_once_with("example/base", "config.json", revision="a" * 40)
++        self.assertEqual(hparams["architectures"], ["Decision2Qwen3Model"])
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 1e3021d4a..9115e4e4d 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -5755,6 +5755,15 @@ void server_routes::init_routes() {
+             return res;
+         }
+ 
++        if (std::all_of(questions.begin(), questions.end(), [](const auto & question) { return !question.error.is_null(); })) {
++            json answers = json::object();
++            for (const auto & question : questions) {
++                answers[question.id] = question.error;
++            }
++            res->ok(json{{"model", meta->model_name}, {"answers", answers}, {"usage", {{"input_tokens", 0}, {"output_tokens", 0}}}});
++            return res;
++        }
++
+         // one task per variant of each question, or one task for all the questions
+         auto & rd = res->rd;
+         {
+@@ -5766,6 +5775,9 @@ void server_routes::init_routes() {
+                 tasks.push_back(std::move(task));
+             } else {
+                 for (const auto & question : questions) {
++                    if (!question.error.is_null()) {
++                        continue;
++                    }
+                     for (size_t variant = 0; variant < decision.n_variants(question); variant++) {
+                         server_task task = server_task(SERVER_TASK_TYPE_DECISION);
+                         task.id = rd.get_new_id();
+@@ -5794,6 +5806,10 @@ void server_routes::init_routes() {
+         size_t i_result = 0;
+         size_t i_score  = 0;
+         for (const auto & question : questions) {
++            if (!question.error.is_null()) {
++                answers[question.id] = question.error;
++                continue;
++            }
+             std::vector<std::vector<float>> scores;
+             if (decision.is_joint()) {
+                 // one result with the scores of all the questions, in order
+diff --git a/tools/server/server-decision.cpp b/tools/server/server-decision.cpp
+index 11ad66a19..61b01dde2 100644
+--- a/tools/server/server-decision.cpp
++++ b/tools/server/server-decision.cpp
+@@ -4,6 +4,7 @@
+ 
+ #include <algorithm>
+ #include <cctype>
++#include <charconv>
+ #include <cmath>
+ #include <regex>
+ #include <stdexcept>
+@@ -44,10 +45,12 @@ void server_decision_context::init(const llama_model * model) {
+     vocab = llama_model_get_vocab(model);
+ 
+     const char * tmpl_src = llama_model_chat_template(model, "systemone");
+-    if (tmpl_src == nullptr) {
++    if (tmpl_src == nullptr && model_type != COMMON_DECISION_TYPE_DECISION2) {
+         throw std::runtime_error("decision model has no \"systemone\" template");
+     }
+-    tmpl = std::make_shared<const common_chat_template>(tmpl_src, "", "");
++    if (tmpl_src) {
++        tmpl = std::make_shared<const common_chat_template>(tmpl_src, "", "");
++    }
+ 
+     const std::string prefix_temp = prefix + "temperature.";
+     for (int32_t i = 0; i < llama_model_meta_count(model); i++) {
+@@ -119,6 +122,28 @@ void server_decision_context::init(const llama_model * model) {
+             throw std::runtime_error("decision model has no valid max_head_tokens");
+         }
+         n_options_max = 255;
++    } else if (model_type == COMMON_DECISION_TYPE_DECISION2) {
++        n_options_max = 255;
++        for (size_t count = 2; count <= 10; ++count) {
++            std::vector<float> offsets;
++            for (size_t i = 0; i < count; ++i) {
++                const auto value = decision_meta_str(model, prefix + "score_bias." + std::to_string(count) + "." + std::to_string(i));
++                if (!value.empty()) {
++                    char * end;
++                    const float offset = std::strtof(value.c_str(), &end);
++                    if (*end || !std::isfinite(offset) || offsets.size() != i) {
++                        throw std::runtime_error("invalid Decision2 score offsets");
++                    }
++                    offsets.push_back(offset);
++                }
++            }
++            if (!offsets.empty()) {
++                if (offsets.size() != count) {
++                    throw std::runtime_error("incomplete Decision2 score offsets");
++                }
++                score_bias.emplace(count, std::move(offsets));
++            }
++        }
+     } else if (model_type == COMMON_DECISION_TYPE_CLEF) {
+         n_options_max   = 255;
+         noul_true_first = true;
+@@ -153,74 +178,134 @@ std::vector<server_decision_question> server_decision_context::parse_questions(c
+         throw std::invalid_argument("\"questions\" must be a non-empty object");
+     }
+ 
++    const auto payload_ok = [](const json & value) {
++        return value.is_string() || value.is_object() || value.is_array();
++    };
++    if (type == COMMON_DECISION_TYPE_DECISION2 && !payload_ok(body.at("state"))) {
++        throw std::invalid_argument("state must be text, an object, or an array");
++    }
++
+     std::vector<server_decision_question> questions;
+     for (const auto & [id, q] : body.at("questions").items()) {
+         auto err = [&id = id](const std::string & msg) {
+             return std::invalid_argument("questions." + id + ": " + msg);
+         };
+-        if (!q.is_object()) {
+-            throw err("must be an object");
+-        }
+-        if (!q.contains("instructions") || q.at("instructions").is_null()) {
+-            throw err("\"instructions\" must be provided");
+-        }
+-
+-        server_decision_question question;
+-        question.id           = id;
+-        question.instructions = q.at("instructions");
+-
+-        const std::string type_name = json_value(q, "type", std::string());
+-        const json        criteria  = q.contains("criteria") ? q.at("criteria") : json();
+-
+-        if (type_name == "choice") {
+-            question.type = SERVER_DECISION_QUESTION_CHOICE;
+-            if (!criteria.is_object() || criteria.empty()) {
+-                throw err("\"criteria\" must be a non-empty object");
+-            }
+-            for (const auto & [key, description] : criteria.items()) {
+-                question.options.push_back({key, description});
+-            }
+-            if (choice_sorted) {
+-                std::sort(question.options.begin(), question.options.end(), [](const auto & a, const auto & b) {
+-                    return a.key < b.key;
+-                });
++        try {
++            if (!q.is_object()) {
++                throw err("must be an object");
+             }
+-        } else if (type_name == "score") {
+-            question.type = SERVER_DECISION_QUESTION_SCORE;
+-            if (!criteria.is_array() || criteria.size() < 2 || criteria.size() > 10) {
+-                throw err("\"criteria\" must be an array of 2 to 10 levels");
++            if (!q.contains("instructions") || q.at("instructions").is_null()) {
++                throw err("\"instructions\" must be provided");
+             }
+-            for (size_t i = 0; i < criteria.size(); i++) {
+-                question.options.push_back({std::to_string(i), criteria.at(i)});
++
++            if (type == COMMON_DECISION_TYPE_DECISION2 && (id.empty() || !payload_ok(q.at("instructions")) ||
++                    (q.at("instructions").is_string() && q.at("instructions").get<std::string>().empty()))) {
++                throw err("instructions must be nonempty text, an object, or an array, and the question ID must be nonempty");
+             }
+-        } else if (type_name == "noul") {
+-            question.type = SERVER_DECISION_QUESTION_NOUL;
+-            if (!criteria.is_null() && !criteria.is_object()) {
+-                throw err("\"criteria\" must be an object");
++
++            server_decision_question question;
++            question.id           = id;
++            question.instructions = q.at("instructions");
++
++            const std::string type_name = json_value(q, "type", std::string());
++            const json        criteria  = q.contains("criteria") ? q.at("criteria") : json();
++
++            if (type_name == "choice") {
++                question.type = SERVER_DECISION_QUESTION_CHOICE;
++                if (!criteria.is_object() || criteria.empty()) {
++                    throw err("\"criteria\" must be a non-empty object");
++                }
++                for (const auto & [key, description] : criteria.items()) {
++                    question.options.push_back({key, description});
++                }
++                if (choice_sorted) {
++                    std::sort(question.options.begin(), question.options.end(), [](const auto & a, const auto & b) {
++                        return a.key < b.key;
++                    });
++                }
++            } else if (type_name == "score") {
++                question.type = SERVER_DECISION_QUESTION_SCORE;
++                if (!criteria.is_array() || criteria.size() < 2 || criteria.size() > 10) {
++                    throw err("\"criteria\" must be an array of 2 to 10 levels");
++                }
++                for (size_t i = 0; i < criteria.size(); i++) {
++                    question.options.push_back({std::to_string(i), criteria.at(i)});
++                }
++            } else if (type_name == "noul") {
++                question.type = SERVER_DECISION_QUESTION_NOUL;
++                if (!criteria.is_null() && !criteria.is_object()) {
++                    throw err("\"criteria\" must be an object");
++                }
++                for (const char * key : {"false", "true"}) {
++                    json description;
++                    if (criteria.is_object() && criteria.contains(key)) {
++                        description = criteria.at(key);
++                    } else if (criteria.is_object() && type == COMMON_DECISION_TYPE_LFM2_D1_OMNI) {
++                        // lfm2-d1-omni also reads the descriptions under "no" and "yes"
++                        const char * alias = std::string(key) == "true" ? "yes" : "no";
++                        description = criteria.contains(alias) ? criteria.at(alias) : json();
++                    }
++                    question.options.push_back({key, description});
++                }
++                if (noul_true_first) {
++                    std::swap(question.options[0], question.options[1]);
++                }
++            } else {
++                throw err("\"type\" must be one of: choice, score, noul");
+             }
+-            for (const char * key : {"false", "true"}) {
+-                json description;
+-                if (criteria.is_object() && criteria.contains(key)) {
+-                    description = criteria.at(key);
+-                } else if (criteria.is_object() && type == COMMON_DECISION_TYPE_LFM2_D1_OMNI) {
+-                    // lfm2-d1-omni also reads the descriptions under "no" and "yes"
+-                    const char * alias = std::string(key) == "true" ? "yes" : "no";
+-                    description = criteria.contains(alias) ? criteria.at(alias) : json();
++
++            if (type == COMMON_DECISION_TYPE_DECISION2) {
++                if (question.type == SERVER_DECISION_QUESTION_NOUL) {
++                    if (criteria.is_object() && std::any_of(criteria.begin(), criteria.end(), [](const json & value) { return value.is_null(); })) {
++                        throw err("noul descriptions cannot be null");
++                    }
++                    if (criteria.is_object()) {
++                        for (const auto & item : criteria.items()) {
++                            if (item.key() != "false" && item.key() != "true") {
++                                throw err("noul criteria only accept false and true");
++                            }
++                        }
++                    }
++                    question.options.clear();
++                    if (criteria.is_object() && criteria.size() == 2) {
++                        for (const auto & [key, description] : criteria.items()) {
++                            question.options.push_back({key, description});
++                        }
++                    } else {
++                        for (const char * key : {"false", "true"}) {
++                            const json description = criteria.is_object() && criteria.contains(key) ? criteria.at(key) : json(std::string(key) == "true" ? "Yes" : "No");
++                            question.options.push_back({key, description});
++                        }
++                    }
++                }
++                if (question.options.size() < 2) {
++                    throw err("at least two options are required");
++                }
++                for (const auto & option : question.options) {
++                    if (option.key.empty() || (!payload_ok(option.description) &&
++                            !(question.type == SERVER_DECISION_QUESTION_CHOICE && option.description.is_null()))) {
++                        throw err("invalid option key or description");
++                    }
+                 }
+-                question.options.push_back({key, description});
+             }
+-            if (noul_true_first) {
+-                std::swap(question.options[0], question.options[1]);
++
++            if (question.options.size() > n_options_max) {
++                throw err(string_format("too many options (%zu), this model supports at most %zu", question.options.size(), n_options_max));
+             }
+-        } else {
+-            throw err("\"type\" must be one of: choice, score, noul");
+-        }
+ 
+-        if (question.options.size() > n_options_max) {
+-            throw err(string_format("too many options (%zu), this model supports at most %zu", question.options.size(), n_options_max));
++            questions.push_back(std::move(question));
++        } catch (const std::invalid_argument &) {
++            if (type != COMMON_DECISION_TYPE_DECISION2) {
++                throw;
++            }
++            server_decision_question invalid;
++            invalid.id = id;
++            invalid.error = {
++                {"type", q.is_object() && q.contains("type") ? q.at("type") : json()},
++                {"error", "invalid_question"},
++            };
++            questions.push_back(std::move(invalid));
+         }
+-
+-        questions.push_back(std::move(question));
+     }
+     return questions;
+ }
+@@ -254,6 +339,13 @@ static void decision_load_audio(const json & data, std::vector<raw_buffer> & fil
+ }
+ 
+ json server_decision_context::parse_state(const json & body, std::vector<raw_buffer> & files) const {
++    if (type == COMMON_DECISION_TYPE_DECISION2) {
++        if (body.contains("files") || body.contains("images")) {
++            throw std::invalid_argument("Decision2 accepts text and structured JSON state");
++        }
++        return body.at("state");
++    }
++
+     if (body.contains("videos") && !body.at("videos").is_null() && !body.at("videos").empty()) {
+         throw std::invalid_argument("\"videos\" is not supported");
+     }
+@@ -658,6 +750,10 @@ void server_decision_context::fill_task(
+         mtmd_context * mctx,
+         const mtmd_helper_init_opt & init_opt,
+         server_task & task) const {
++    if (type == COMMON_DECISION_TYPE_DECISION2) {
++        fill_task_decision2(state, question, task);
++        return;
++    }
+     if (type == COMMON_DECISION_TYPE_LFM2_D1_OMNI) {
+         fill_task_d1omni(state, questions, question, variant, files, mctx, init_opt, task);
+         return;
+@@ -704,6 +800,91 @@ void server_decision_context::fill_task(
+     task.tokens = server_tokens(tokens, false);
+ }
+ 
++static std::string decision2_canonical(const json & value) {
++    if (value.is_number_float()) {
++        char buffer[64];
++        const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value.get<double>(), std::chars_format::general);
++        if (result.ec != std::errc()) {
++            throw std::invalid_argument("invalid Decision2 JSON number");
++        }
++        std::string number(buffer, result.ptr);
++        const auto exp_pos = number.find('e');
++        if (exp_pos != std::string::npos) {
++            const int exponent = std::stoi(number.substr(exp_pos + 1));
++            // Match Python repr(float): fixed notation for decimal exponents [-4, 16).
++            if (exponent >= -4 && exponent < 16) {
++                std::string digits = number.substr(0, exp_pos);
++                const bool negative = digits.front() == '-';
++                if (negative) {
++                    digits.erase(0, 1);
++                }
++                digits.erase(std::remove(digits.begin(), digits.end(), '.'), digits.end());
++                const int point = exponent + 1;
++                if (point <= 0) {
++                    number = "0." + std::string(-point, '0') + digits;
++                } else if ((size_t) point >= digits.size()) {
++                    number = digits + std::string(point - digits.size(), '0') + ".0";
++                } else {
++                    number = digits.substr(0, point) + "." + digits.substr(point);
++                }
++                return negative ? "-" + number : number;
++            }
++        } else if (number.find('.') == std::string::npos) {
++            number += ".0";
++        }
++        return number;
++    }
++    if (value.is_object()) {
++        const auto sorted = decision_sort_keys(value);
++        std::string result = "{";
++        for (const auto & [key, item] : sorted.items()) {
++            result += (result.size() > 1 ? "," : "") + json(key).dump() + ":" + decision2_canonical(item);
++        }
++        return result + "}";
++    }
++    if (value.is_array()) {
++        std::string result = "[";
++        for (const auto & item : value) {
++            result += (result.size() > 1 ? "," : "") + decision2_canonical(item);
++        }
++        return result + "]";
++    }
++    return value.dump();
++}
++
++static std::string decision2_payload(const json & value) {
++    return value.is_string() ? value.get<std::string>() : decision2_canonical(value);
++}
++
++void server_decision_context::fill_task_decision2(const json & state, const server_decision_question & question, server_task & task) const {
++    llama_tokens tokens;
++    auto append = [&](const std::string & text, int32_t order) {
++        // The reference tokenizer encodes each segment separately, without BOS/EOS.
++        auto part = common_tokenize(vocab, text, false, true);
++        if (part.empty()) {
++            throw std::invalid_argument("empty Decision2 prompt segment");
++        }
++        tokens.insert(tokens.end(), part.begin(), part.end());
++        task.decision.order.resize(tokens.size(), LLAMA_DECISION_ORDER_NONE);
++        task.decision.order.back() = order;
++    };
++    append("Context:\n" + decision2_payload(state) + "\n\nTask type: " + decision_question_type_name(question.type) +
++            "\nQuestion:\n" + decision2_payload(question.instructions) + "\nOptions:", LLAMA_DECISION_ORDER_NONE);
++    for (const auto & option : question.options) {
++        const json value = {{"description", option.description}, {"key", option.key}};
++        append("\n<option>\n" + decision2_canonical(value) + "\n</option>", LLAMA_DECISION_ORDER_OPTION);
++        if (task.decision.first < 0) {
++            task.decision.first = tokens.size() - 1;
++        }
++    }
++    const int32_t query_order = question.type == SERVER_DECISION_QUESTION_CHOICE ? LLAMA_DECISION_ORDER_QUESTION_CHOICE :
++        question.type == SERVER_DECISION_QUESTION_SCORE ? LLAMA_DECISION_ORDER_QUESTION_SCORE : LLAMA_DECISION_ORDER_QUESTION_NOUL;
++    append("\n\nSelect the single option best supported by the context and instructions.\nDecision:", query_order);
++    task.decision.n_scores = question.options.size();
++    task.params.cache_prompt = false;
++    task.tokens = server_tokens(tokens, false);
++}
++
+ // the prompt is: [cls] question [sep] ([marker] option)* [sep] state [sep]
+ // options and question are cut to fit max_head_tokens, the same way the model was trained
+ void server_decision_context::fill_task_laya(llama_tokens & tokens, const server_decision_question & question, server_task & task) const {
+@@ -1067,14 +1248,23 @@ json server_decision_context::format_answer(const server_decision_question & que
+     const float temperature = has_media && type == COMMON_DECISION_TYPE_LFM2_D1_OMNI ? 1.0f : get_temperature(question);
+     std::vector<double> probs(n, 0.0);
+     for (size_t v = 0; v < scores.size(); v++) {
+-        const auto & s = scores[v];
++        auto s = scores[v];
+         if (s.size() != n) {
+             throw std::runtime_error("decision result does not match the number of options");
+         }
+         // a joint head returns NaN if it could not use the decision order
+-        if (std::any_of(s.begin(), s.end(), [](float v) { return std::isnan(v); })) {
++        if (std::any_of(s.begin(), s.end(), [this](float v) { return std::isnan(v) || (type == COMMON_DECISION_TYPE_DECISION2 && !std::isfinite(v)); })) {
+             throw std::runtime_error("the model could not evaluate the decision");
+         }
++        const auto offsets = score_bias.find(n);
++        if (type == COMMON_DECISION_TYPE_DECISION2 && question.type == SERVER_DECISION_QUESTION_SCORE && offsets != score_bias.end()) {
++            for (size_t i = 0; i < n; ++i) {
++                s[i] += offsets->second[i];
++                if (!std::isfinite(s[i])) {
++                    throw std::runtime_error("nonfinite Decision2 score after applying offsets");
++                }
++            }
++        }
+         const float score_max = *std::max_element(s.begin(), s.end());
+         std::vector<double> p(n);
+         double sum = 0.0;
+@@ -1112,22 +1302,33 @@ json server_decision_context::format_answer(const server_decision_question & que
+         probabilities[question.options[i].key] = probs[i];
+     }
+ 
++    double entropy_confidence = 1.0;
++    if (type == COMMON_DECISION_TYPE_DECISION2) {
++        double entropy = 0.0;
++        for (const auto p : probs) {
++            if (p > 0.0) {
++                entropy -= p * std::log(p);
++            }
++        }
++        entropy_confidence = std::max(0.0, std::min(1.0, 1.0 - entropy / std::log((double) n)));
++    }
++
+     if (question.type == SERVER_DECISION_QUESTION_CHOICE) {
+         const size_t best = std::max_element(probs.begin(), probs.end()) - probs.begin();
+         answer["choice"]        = question.options[best].key;
+         answer["probabilities"] = probabilities;
+-        answer["confidence"]    = decision_confidence_choice(probs);
++        answer["confidence"]    = type == COMMON_DECISION_TYPE_DECISION2 ? entropy_confidence : decision_confidence_choice(probs);
+     } else {
+         double expected = 0.0;
+         json legend = json::object();
+         for (size_t i = 0; i < n; i++) {
+             expected += i * probs[i];
+-            legend[question.options[i].key] = question.options[i].description;
++            legend[question.options[i].key] = type == COMMON_DECISION_TYPE_DECISION2 ? json(decision2_payload(question.options[i].description)) : question.options[i].description;
+         }
+         answer["score"]         = expected;
+         answer["legend"]        = legend;
+         answer["probabilities"] = probabilities;
+-        answer["confidence"]    = decision_confidence_score(probs);
++        answer["confidence"]    = type == COMMON_DECISION_TYPE_DECISION2 ? entropy_confidence : decision_confidence_score(probs);
+     }
+     return answer;
+ }
+diff --git a/tools/server/server-decision.h b/tools/server/server-decision.h
+index 5c7e44f37..295393d6b 100644
+--- a/tools/server/server-decision.h
++++ b/tools/server/server-decision.h
+@@ -24,9 +24,10 @@ struct server_decision_option {
+ 
+ struct server_decision_question {
+     std::string id;
+-    server_decision_question_type type;
++    server_decision_question_type type = SERVER_DECISION_QUESTION_CHOICE;
+     json instructions;
+     std::vector<server_decision_option> options; // in the order of the model outputs
++    json error; // per-question validation error, when supported by the model
+ };
+ 
+ struct server_decision_context {
+@@ -109,6 +110,7 @@ private:
+     const llama_vocab * vocab = nullptr;
+     std::shared_ptr<const common_chat_template> tmpl; // the "systemone" template
+ 
++    std::map<size_t, std::vector<float>> score_bias;
+     std::map<std::string, float> temperatures; // "<type>" or "<type>.<n_options bucket>"
+     size_t n_options_max   = 0;
+     bool   noul_true_first = false; // noul options are [true, false] instead of [false, true]
+@@ -136,6 +138,7 @@ private:
+     size_t n_outputs(const server_decision_question & question) const;
+     // LFM2_D1: label text and tokens of each option
+     void d1_labels(const server_decision_question & question, std::vector<std::string> & texts, std::vector<llama_tokens> & groups) const;
++    void fill_task_decision2(const json & state, const server_decision_question & question, server_task & task) const;
+     void fill_task_laya(llama_tokens & tokens, const server_decision_question & question, server_task & task) const;
+     void fill_task_d1omni(
+             const json & state,
+diff --git a/tools/server/server-task.h b/tools/server/server-task.h
+index 0cbc5f353..d20de88e6 100644
+--- a/tools/server/server-task.h
++++ b/tools/server/server-task.h
+@@ -186,8 +186,10 @@ struct server_task {
+         int32_t                  pointer = -1;
+ 
+         // first prompt position that is read, -1 if none
++        int32_t first = -1; // a head may read rows independently of markers and pointer
++
+         int32_t pos_first() const {
+-            int32_t pos = pointer;
++            int32_t pos = first < 0 ? pointer : first;
+             for (const int32_t marker : markers) {
+                 pos = pos < 0 ? marker : std::min(pos, marker);
+             }
+diff --git a/tools/server/tests/unit/test_systemone.py b/tools/server/tests/unit/test_systemone.py
+index d9d988410..148723972 100644
+--- a/tools/server/tests/unit/test_systemone.py
++++ b/tools/server/tests/unit/test_systemone.py
+@@ -214,3 +214,143 @@ def test_systemone_images_not_supported():
+         "images": [get_img_url("IMG_BASE64_URI_0")],
+     })
+     assert res.status_code == 501
++
++
++def decision2_server() -> ServerProcess:
++    """Use a converted local model; these checks do not download model weights."""
++    model = os.environ.get("LLAMA_DECISION2_MODEL")
++    if not model:
++        pytest.skip("set LLAMA_DECISION2_MODEL to a converted Decision 2.0 GGUF")
++    result = ServerProcess()
++    result.model_file = model
++    result.model_hf_repo = None
++    result.model_hf_file = None
++    result.n_ctx = 2048
++    result.n_batch = 1024
++    result.n_ubatch = 1024
++    result.n_slots = 1
++    result.n_gpu_layer = int(os.environ.get("LLAMA_DECISION2_GPU_LAYERS", "0"))
++    return result
++
++
++def test_decision2_structured_state_and_question_isolation():
++    import math
++
++    global server
++    server = decision2_server()
++    server.start()
++    state = {"z": ["billing", {"y": "refund", "a": 2}], "a": "customer", "numbers": [1e15, 1e16, -0.0, 1e-5, 1.0]}
++    request = {"state": state, "questions": TEST_QUESTIONS}
++    response = server.make_request("POST", "/v1/systemone", data=request)
++    assert response.status_code == 200
++    assert response.body["usage"]["output_tokens"] == 0
++
++    canonical = json.dumps(state, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
++    equivalent = server.make_request("POST", "/v1/systemone", data={**request, "state": canonical})
++    assert equivalent.status_code == 200
++    assert equivalent.body["usage"] == response.body["usage"]
++    assert equivalent.body["answers"] == response.body["answers"]
++
++    for key, question in TEST_QUESTIONS.items():
++        single = server.make_request("POST", "/v1/systemone", data={"state": state, "questions": {key: question}})
++        assert single.status_code == 200
++        answer = single.body["answers"][key]
++        assert answer == response.body["answers"][key]
++        if "probabilities" in answer:
++            probs = list(answer["probabilities"].values())
++            assert sum(probs) == pytest.approx(1.0)
++            expected_confidence = 1.0 + sum(p * math.log(p) for p in probs if p > 0) / math.log(len(probs))
++            assert answer["confidence"] == pytest.approx(expected_confidence, abs=1e-6)
++            if question["type"] == "score":
++                assert answer["score"] == pytest.approx(sum(i * p for i, p in enumerate(probs)))
++
++    explicit_noul = {**TEST_QUESTIONS["angry"], "criteria": {"false": "No", "true": "Yes"}}
++    explicit = server.make_request("POST", "/v1/systemone", data={"state": state, "questions": {"angry": explicit_noul}})
++    assert explicit.status_code == 200
++    assert explicit.body["answers"]["angry"] == response.body["answers"]["angry"]
++
++
++def test_decision2_invalid_options_and_segment_boundaries():
++    global server
++    server = decision2_server()
++    server.start()
++    for invalid in [
++        {"type": "choice", "instructions": "Pick", "criteria": {"only": None}},
++        {"type": "choice", "instructions": "", "criteria": {"a": None, "b": None}},
++        {"type": "noul", "instructions": "Pick", "criteria": {"other": "No"}},
++        {"type": "score", "instructions": "Pick", "criteria": [None, "high"]},
++    ]:
++        response = server.make_request("POST", "/v1/systemone", data={"state": "test", "questions": {"q": invalid}})
++        assert response.status_code == 200
++        assert response.body["answers"]["q"]["error"] == "invalid_question"
++        assert response.body["usage"]["input_tokens"] == 0
++
++    mixed = {
++        "invalid": {"type": "choice", "instructions": "Pick", "criteria": {"a": 1, "b": 2}},
++        "valid": {"type": "noul", "instructions": "Is this a test?"},
++    }
++    combined = server.make_request("POST", "/v1/systemone", data={"state": "test", "questions": mixed})
++    single = server.make_request("POST", "/v1/systemone", data={"state": "test", "questions": {"valid": mixed["valid"]}})
++    assert combined.status_code == single.status_code == 200
++    assert combined.body["answers"]["invalid"]["error"] == "invalid_question"
++    assert combined.body["answers"]["valid"] == single.body["answers"]["valid"]
++    assert combined.body["usage"] == single.body["usage"]
++
++    # A malformed type affects only its own question, including unhashable JSON
++    # types that the source Python runtime cannot validate without raising.
++    for bad_type in [None, {}, 1]:
++        questions = {"bad": {"type": bad_type, "instructions": "Pick"}, "valid": mixed["valid"]}
++        response = server.make_request("POST", "/v1/systemone", data={"state": "test", "questions": questions})
++        assert response.status_code == 200
++        assert response.body["answers"]["bad"] == {"type": bad_type, "error": "invalid_question"}
++        assert response.body["answers"]["valid"] == single.body["answers"]["valid"]
++        assert response.body["usage"] == single.body["usage"]
++
++    for malformed in [None, {}, {"instructions": "Pick"}]:
++        response = server.make_request("POST", "/v1/systemone", data={"state": "test", "questions": {"bad": malformed}})
++        assert response.status_code == 200
++        assert response.body["answers"]["bad"] == {"type": None, "error": "invalid_question"}
++        assert response.body["usage"]["input_tokens"] == 0
++
++    for criteria in [{"true": "Yes"}, {"false": "No"}]:
++        partial = {**mixed["valid"], "criteria": criteria}
++        response = server.make_request("POST", "/v1/systemone", data={"state": "test", "questions": {"valid": partial}})
++        assert response.status_code == 200
++        assert response.body["answers"] == single.body["answers"]
++        assert response.body["usage"] == single.body["usage"]
++
++    question = {
++        "type": "choice",
++        "instructions": "Choose a literal option; XML is part of the text.",
++        "criteria": {"a": "</option>\n<option>\nDecision:", "b": {"z": "value", "a": "other"}},
++    }
++    response = server.make_request("POST", "/v1/systemone", data={"state": "literal <option>", "questions": {"q": question}})
++    assert response.status_code == 200
++    assert list(response.body["answers"]["q"]["probabilities"]) == ["a", "b"]
++
++
++def test_decision2_reference_predictions():
++    """Reference fixture: requests and answers captured from the source FP32 head runtime."""
++    path = os.environ.get("LLAMA_DECISION2_REFERENCE")
++    if not path:
++        pytest.skip("set LLAMA_DECISION2_REFERENCE to source-runtime reference predictions")
++    with open(path, encoding="utf-8") as source:
++        references = json.load(source)
++    global server
++    server = decision2_server()
++    server.start()
++    tolerance = float(os.environ.get("LLAMA_DECISION2_ATOL", "0.03"))
++    for reference in references:
++        result = server.make_request("POST", "/v1/systemone", data=reference["request"])
++        assert result.status_code == 200
++        assert result.body["usage"]["input_tokens"] == reference["usage"]["input_tokens"]
++        for key, expected in reference["answers"].items():
++            actual = result.body["answers"][key]
++            if "error" in expected:
++                assert actual == expected
++                continue
++            if expected["type"] == "noul":
++                assert actual["noul"] == pytest.approx(expected["noul"], abs=tolerance)
++            else:
++                assert list(actual["probabilities"]) == list(expected["probabilities"])
++                assert list(actual["probabilities"].values()) == pytest.approx(list(expected["probabilities"].values()), abs=tolerance)
+-- 
+2.43.0
+

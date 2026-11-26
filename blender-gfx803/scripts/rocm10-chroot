@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Run a command inside the Schaka/rocm-gfx803 ROCm 10.x rootfs (Ubuntu 26.04, glibc 2.43; the host is 24.04 so its
+# libraries cannot be loaded directly) with the GPU, /proc, /sys and $HOME bind-mounted, as the calling user.
+# Rootfs: python3 scripts/oci_pull.py schaka/rocm-migraphx-ort-torch-builder latest-gfx803 ~/rocm10/rootfs
+# Usage: scripts/rocm10-chroot <command...>   (ROCM10_ROOT overrides the rootfs path; needs sudo)
+#
+# The binds live in a private mount namespace that exists only for this command (unshare -m, propagation private):
+# nothing is mounted on the host, and nothing propagates into other namespaces. Host-side binds used to leak into
+# every systemd service's private namespace (PrivateTmp / ProtectHome), and since $HOME contains the rootfs each
+# rbind copied the previous ones there recursively, until those namespaces hit fs.mount-max (100000) and any new
+# mount on the machine failed with ENOSPC.
+set -euo pipefail
+root="${ROCM10_ROOT:-$HOME/rocm10/rootfs}"
+[ -d "$root/opt/rocm" ] || { echo "no ROCm rootfs at $root" >&2; exit 1; }
+sudo cp /etc/resolv.conf "$root/etc/resolv.conf"
+grep -q "^$(id -un):" "$root/etc/passwd" || getent passwd "$(id -un)" | sudo tee -a "$root/etc/passwd" >/dev/null
+for g in $(id -Gn); do
+  grep -q "^$g:" "$root/etc/group" || getent group "$g" | sudo tee -a "$root/etc/group" >/dev/null
+done
+# $HOME last and non-recursive: the rootfs sits inside it, so an rbind would copy the binds made just before.
+exec sudo unshare --mount --propagation private -- bash -euc '
+  root=$1 home=$2 cwd=$3 spec=$4 groups=$5; shift 5
+  mount -t proc proc "$root/proc"
+  for d in /sys /dev /run /tmp; do mkdir -p "$root$d"; mount --rbind "$d" "$root$d"; done
+  mkdir -p "$root$home"; mount --bind "$home" "$root$home"
+  exec chroot --userspec="$spec" --groups="$groups" "$root" /usr/bin/env -i HOME="$home" USER="${SUDO_USER:-}" \
+    PATH=/opt/rocm/bin:/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 TERM="${TERM:-dumb}" \
+    bash -c "cd \"\$1\" 2>/dev/null || cd; shift; exec \"\$@\"" _ "$cwd" "$@"
+' _ "$root" "$HOME" "$PWD" "$(id -u):$(id -g)" "$(id -G | tr ' ' ',')" "$@"

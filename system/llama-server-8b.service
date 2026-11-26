@@ -1,0 +1,17 @@
+[Unit]
+Description=llama.cpp server - Qwen3-8B (full GPU, Vulkan RX570)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=minpeter
+SupplementaryGroups=render video
+ExecStart=/home/<USER>/llama.cpp/build/bin/llama-server \
+  -m /home/<USER>/models/Qwen3-8B-UD-Q4_K_XL.gguf \
+  --host 0.0.0.0 --port 8081 \
+  -ngl 99 -t 4 -c 16384 -fa on --jinja --alias qwen3-8b
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

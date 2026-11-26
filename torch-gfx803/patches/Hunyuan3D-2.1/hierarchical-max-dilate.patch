@@ -1,0 +1,44 @@
+Hunyuan3D-2.1 hy3dshape: replace HierarchicalVolumeDecoding's 3x3x3 ones-Conv3d dilation with 1-D max passes
+
+Against hy3dshape/hy3dshape/models/autoencoders/volume_decoders.py with sha256 95ffab6bd0a11034bc2b7415fef1379e27c4d2238638f831a0456019d90484eb.
+At the 385^3 level the 3x3x3 ones-convolution asks for 2.87 GiB (= 27 x 385^3 fp16 im2col buffer) and OOMs on 8 GB VRAM.
+Since its inputs are nonnegative and only "> 0" of its output is tested, three 1-D shifted-max passes yield the exact
+same support without allocating an im2col buffer or int64 max_pool3d indices.
+
+--- a/hy3dshape/hy3dshape/models/autoencoders/volume_decoders.py
++++ b/hy3dshape/hy3dshape/models/autoencoders/volume_decoders.py
+@@ -182,6 +182,24 @@
+         return grid_logits
+ 
+ 
++def dilate_3x3x3_max(volume):
++    """3x3x3 dilation of a [1, D, H, W] volume, as the max of each voxel's in-bounds neighbours.
++
++    gfx803 port: at the 385^3 level the ones-convolution this replaces asked for 2.87 GiB (= 27 x 385^3 fp16, a 3x3x3
++    column buffer) and ran out of memory. Its inputs here are nonnegative (0/1 masks and their neighbour counts) and only
++    "> 0" of its output is used, and for nonnegative inputs a 3x3x3 sum and a 3x3x3 max are > 0 at the same voxels.
++    The max is three 1-D passes of shifted maxima, as in the TripoSG port (max_pool3d would also allocate int64 indices).
++    """
++    for axis in range(1, volume.dim()):
++        n = volume.shape[axis]
++        out = volume.clone()
++        head, tail = out.narrow(axis, 0, n - 1), out.narrow(axis, 1, n - 1)
++        torch.maximum(tail, volume.narrow(axis, 0, n - 1), out=tail)
++        torch.maximum(head, volume.narrow(axis, 1, n - 1), out=head)
++        volume = out
++    return volume
++
++
+ class HierarchicalVolumeDecoding:
+     @torch.no_grad()
+     def __call__(
+@@ -221,8 +239,7 @@
+             indexing="ij"
+         )
+ 
+-        dilate = nn.Conv3d(1, 1, 3, padding=1, bias=False, device=device, dtype=dtype)
+-        dilate.weight = torch.nn.Parameter(torch.ones(dilate.weight.shape, dtype=dtype, device=device))
++        dilate = dilate_3x3x3_max
+ 
+         grid_size = np.array(grid_size)
+         xyz_samples = torch.from_numpy(xyz_samples).to(device, dtype=dtype).contiguous().reshape(-1, 3)

@@ -1,0 +1,228 @@
+diff --git a/src/models/decoder/transformer.py b/src/models/decoder/transformer.py
+index d8e628c..9131a3f 100644
+--- a/src/models/decoder/transformer.py
++++ b/src/models/decoder/transformer.py
+@@ -56,9 +56,11 @@ class BasicTransformerBlock(nn.Module):
+     def forward(self, x, cond):
+         # x: [N, L, D]
+         # cond: [N, L_cond, D_cond]
+-        x = x + self.cross_attn(self.norm1(x), cond, cond)[0]
++        # need_weights=False routes nn.MultiheadAttention through F.scaled_dot_product_attention instead of an
++        # explicit fp32 bmm (strided-batched fp32 GEMM is wrong on gfx803).
++        x = x + self.cross_attn(self.norm1(x), cond, cond, need_weights=False)[0]
+         before_sa = self.norm2(x)
+-        x = x + self.self_attn(before_sa, before_sa, before_sa)[0]
++        x = x + self.self_attn(before_sa, before_sa, before_sa, need_weights=False)[0]
+         x = x + self.mlp(self.norm3(x))
+         return x
+ 
+diff --git a/src/models/encoder/dino.py b/src/models/encoder/dino.py
+index 684444c..4d59927 100644
+--- a/src/models/encoder/dino.py
++++ b/src/models/encoder/dino.py
+@@ -28,7 +28,7 @@ from transformers.modeling_outputs import (
+     BaseModelOutputWithPooling,
+ )
+ from transformers import PreTrainedModel, ViTConfig
+-from transformers.pytorch_utils import find_pruneable_heads_and_indices, prune_linear_layer
++from transformers.pytorch_utils import prune_linear_layer
+ 
+ 
+ class ViTEmbeddings(nn.Module):
+@@ -183,6 +183,14 @@ class ViTSelfAttention(nn.Module):
+         value_layer = self.transpose_for_scores(self.value(hidden_states))
+         query_layer = self.transpose_for_scores(mixed_query_layer)
+ 
++        if head_mask is None and not output_attentions:
++            # Same attention through F.scaled_dot_product_attention (looked up at call time, so gfx803_ops.install_sdpa
++            # applies) instead of two explicit fp32 batched matmuls.
++            context_layer = nn.functional.scaled_dot_product_attention(
++                query_layer, key_layer, value_layer, dropout_p=self.dropout.p if self.training else 0.0)
++            context_layer = context_layer.permute(0, 2, 1, 3).contiguous()
++            return (context_layer.view(context_layer.size()[:-2] + (self.all_head_size,)),)
++
+         # Take the dot product between "query" and "key" to get the raw attention scores.
+         attention_scores = torch.matmul(query_layer, key_layer.transpose(-1, -2))
+ 
+@@ -238,6 +246,7 @@ class ViTAttention(nn.Module):
+     def prune_heads(self, heads: Set[int]) -> None:
+         if len(heads) == 0:
+             return
++        from transformers.pytorch_utils import find_pruneable_heads_and_indices  # removed in transformers 5
+         heads, index = find_pruneable_heads_and_indices(
+             heads, self.attention.num_attention_heads, self.attention.attention_head_size, self.pruned_heads
+         )
+@@ -500,7 +509,9 @@ class ViTModel(ViTPreTrainedModel):
+         # attention_probs has shape bsz x n_heads x N x N
+         # input head_mask has shape [num_heads] or [num_hidden_layers x num_heads]
+         # and head_mask is converted to shape [num_hidden_layers x batch x num_heads x seq_length x seq_length]
+-        head_mask = self.get_head_mask(head_mask, self.config.num_hidden_layers)
++        # transformers 5 dropped PreTrainedModel.get_head_mask; InstantMesh never passes a head mask.
++        if head_mask is not None:
++            raise NotImplementedError('head_mask')
+ 
+         # TODO: maybe have a cleaner way to cast the input (from `ImageProcessor` side?)
+         expected_dtype = self.embeddings.patch_embeddings.projection.weight.dtype
+diff --git a/src/models/encoder/dino_wrapper.py b/src/models/encoder/dino_wrapper.py
+index e84fd51..cc6c3fe 100644
+--- a/src/models/encoder/dino_wrapper.py
++++ b/src/models/encoder/dino_wrapper.py
+@@ -14,7 +14,7 @@
+ 
+ 
+ import torch.nn as nn
+-from transformers import ViTImageProcessor
++from transformers import ViTConfig, ViTImageProcessor
+ from einops import rearrange, repeat
+ from .dino import ViTModel
+ 
+@@ -67,7 +67,8 @@ class DinoWrapper(nn.Module):
+     def _build_dino(model_name: str, proxy_error_retries: int = 3, proxy_error_cooldown: int = 5):
+         import requests
+         try:
+-            model = ViTModel.from_pretrained(model_name, add_pooling_layer=False)
++            # Config only: the InstantMesh checkpoint carries every encoder weight (loaded with strict=True).
++            model = ViTModel(ViTConfig.from_pretrained(model_name), add_pooling_layer=False)
+             processor = ViTImageProcessor.from_pretrained(model_name)
+             return model, processor
+         except requests.exceptions.ProxyError as err:
+diff --git a/src/models/lrm_mesh.py b/src/models/lrm_mesh.py
+index cb6e351..77a7225 100644
+--- a/src/models/lrm_mesh.py
++++ b/src/models/lrm_mesh.py
+@@ -15,16 +15,12 @@
+ import numpy as np
+ import torch
+ import torch.nn as nn
+-import nvdiffrast.torch as dr
+ from einops import rearrange, repeat
+ 
+ from .encoder.dino_wrapper import DinoWrapper
+ from .decoder.transformer import TriplaneTransformer
+ from .renderer.synthesizer_mesh import TriplaneSynthesizer
+-from .geometry.camera.perspective_camera import PerspectiveCamera
+-from .geometry.render.neural_render import NeuralRender
+ from .geometry.rep_3d.flexicubes_geometry import FlexiCubesGeometry
+-from ..utils.mesh_util import xatlas_uvmap
+ 
+ 
+ class InstantMesh(nn.Module):
+@@ -74,9 +70,15 @@ class InstantMesh(nn.Module):
+             samples_per_ray=rendering_samples_per_ray,
+         )
+ 
+-    def init_flexicubes_geometry(self, device, fovy=50.0):
+-        camera = PerspectiveCamera(fovy=fovy, device=device)
+-        renderer = NeuralRender(device, camera_model=camera)
++    def init_flexicubes_geometry(self, device, fovy=50.0, with_renderer=True):
++        # nvdiffrast (CUDA-only) is needed for rendering and texture maps only: with_renderer=False extracts
++        # vertex-coloured meshes without it.
++        renderer = None
++        if with_renderer:
++            from .geometry.camera.perspective_camera import PerspectiveCamera
++            from .geometry.render.neural_render import NeuralRender
++            camera = PerspectiveCamera(fovy=fovy, device=device)
++            renderer = NeuralRender(device, camera_model=camera)
+         self.geometry = FlexiCubesGeometry(
+             grid_res=self.grid_res, 
+             scale=self.grid_scale, 
+@@ -367,6 +369,8 @@ class InstantMesh(nn.Module):
+             return vertices.cpu().numpy(), faces.cpu().numpy(), vertices_colors
+ 
+         # use x-atlas to get uv mapping for the mesh
++        import nvdiffrast.torch as dr
++        from ..utils.mesh_util import xatlas_uvmap
+         ctx = dr.RasterizeCudaContext(device=device)
+         uvs, mesh_tex_idx, gb_pos, tex_hard_mask = xatlas_uvmap(
+             self.geometry.renderer.ctx, vertices, faces, resolution=texture_resolution)
+diff --git a/src/models/renderer/synthesizer_mesh.py b/src/models/renderer/synthesizer_mesh.py
+index dc31838..c91bb73 100644
+--- a/src/models/renderer/synthesizer_mesh.py
++++ b/src/models/renderer/synthesizer_mesh.py
+@@ -124,12 +124,29 @@ class TriplaneSynthesizer(nn.Module):
+         self.plane_axes = generate_planes()
+         self.decoder = OSGDecoder(n_features=triplane_dim)
+ 
+-    def get_geometry_prediction(self, planes, sample_coordinates, flexicubes_indices):
++    def get_geometry_prediction(self, planes, sample_coordinates, flexicubes_indices, point_chunk=262144, cube_chunk=65536):
++        # Same result as OSGDecoder.get_geometry_prediction, computed in chunks: at grid_res 128 the upstream version
++        # holds three copies of the [129^3, 240] point features (2 GB each in fp32) and the [128^3, 8 * 240] cube-corner
++        # features (16 GB). Here only one copy of the point features is kept, and corner features exist per chunk.
+         plane_axes = self.plane_axes.to(planes.device)
+-        sampled_features = sample_from_planes(
+-            plane_axes, planes, sample_coordinates, padding_mode='zeros', box_warp=self.rendering_kwargs['box_warp'])
+-
+-        sdf, deformation, weight = self.decoder.get_geometry_prediction(sampled_features, flexicubes_indices)
++        decoder = self.decoder
++        N, M, _ = sample_coordinates.shape
++        features = planes.new_empty(N, M, 3 * self.triplane_dim)
++        sdf = planes.new_empty(N, M, 1)
++        deformation = planes.new_empty(N, M, 3)
++        for start in range(0, M, point_chunk):
++            chunk = sample_from_planes(
++                plane_axes, planes, sample_coordinates[:, start:start + point_chunk], padding_mode='zeros',
++                box_warp=self.rendering_kwargs['box_warp'])
++            chunk = chunk.permute(0, 2, 1, 3).reshape(N, chunk.shape[2], -1)
++            features[:, start:start + point_chunk] = chunk
++            sdf[:, start:start + point_chunk] = decoder.net_sdf(chunk)
++            deformation[:, start:start + point_chunk] = decoder.net_deformation(chunk)
++        weight = planes.new_empty(N, flexicubes_indices.shape[0], 21)
++        for start in range(0, flexicubes_indices.shape[0], cube_chunk):
++            cubes = flexicubes_indices[start:start + cube_chunk]
++            grid_features = torch.index_select(features, 1, cubes.reshape(-1)).reshape(N, cubes.shape[0], -1)
++            weight[:, start:start + cube_chunk] = decoder.net_weight(grid_features) * 0.1
+         return sdf, deformation, weight
+     
+     def get_texture_prediction(self, planes, sample_coordinates):
+diff --git a/src/models/renderer/utils/renderer.py b/src/models/renderer/utils/renderer.py
+index 95c4c72..13cc2fd 100644
+--- a/src/models/renderer/utils/renderer.py
++++ b/src/models/renderer/utils/renderer.py
+@@ -55,8 +55,10 @@ def project_onto_planes(planes, coordinates):
+     N, M, C = coordinates.shape
+     n_planes, _, _ = planes.shape
+     coordinates = coordinates.unsqueeze(1).expand(-1, n_planes, -1, -1).reshape(N*n_planes, M, 3)
+-    inv_planes = torch.linalg.inv(planes).unsqueeze(0).expand(N, -1, -1, -1).reshape(N*n_planes, 3, 3)
+-    projections = torch.bmm(coordinates, inv_planes)
++    # The plane axes are 0/1 permutations: invert them on the CPU and apply the inverse as a broadcast multiply-sum,
++    # exact like the bmm it replaces, without a GPU linalg solver or a strided-batched fp32 GEMM (wrong on gfx803).
++    inv_planes = torch.linalg.inv(planes.cpu()).to(coordinates).unsqueeze(0).expand(N, -1, -1, -1).reshape(N*n_planes, 3, 3)
++    projections = (coordinates.unsqueeze(-1) * inv_planes.unsqueeze(1)).sum(-2)
+     return projections[..., :2]
+ 
+ def sample_from_planes(plane_axes, plane_features, coordinates, mode='bilinear', padding_mode='zeros', box_warp=None):
+diff --git a/src/utils/infer_util.py b/src/utils/infer_util.py
+index f2faf2b..e87e1f1 100644
+--- a/src/utils/infer_util.py
++++ b/src/utils/infer_util.py
+@@ -1,6 +1,4 @@
+ import os
+-import imageio
+-import rembg
+ import torch
+ import numpy as np
+ import PIL.Image
+@@ -18,6 +16,7 @@ def remove_background(image: PIL.Image.Image,
+         do_remove = False
+     do_remove = do_remove or force
+     if do_remove:
++        import rembg
+         image = rembg.remove(image, session=rembg_session, **rembg_kwargs)
+     return image
+ 
+@@ -69,6 +68,7 @@ def images_to_video(
+     fps: int = 30,
+ ) -> None:
+     # images: (N, C, H, W)
++    import imageio
+     video_dir = os.path.dirname(output_path)
+     video_name = os.path.basename(output_path)
+     os.makedirs(video_dir, exist_ok=True)
+@@ -90,6 +90,7 @@ def save_video(
+     fps: int = 30,
+ ) -> None:
+     # images: (N, C, H, W)
++    import imageio
+     frames = [(frame.permute(1, 2, 0).cpu().numpy() * 255).astype(np.uint8) for frame in frames]
+     writer = imageio.get_writer(output_path, fps=fps)
+     for frame in frames:

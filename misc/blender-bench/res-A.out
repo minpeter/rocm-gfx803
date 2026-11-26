@@ -1,0 +1,28 @@
+Blender version already available locally: 5.0.0
+0 / 387739652 [________________________________________________________________________] 0.00% ? p/sScene already available locally: monster
+0 / 76502876 [_________________________________________________________________________] 0.00% ? p/sScene already available locally: junkshop
+0 / 352488041 [________________________________________________________________________] 0.00% ? p/sScene already available locally: classroom
+date: 2026-11-11T16:30:39+00:00
+blender: 5.0.0 (/home/<USER>/.cache/blender-benchmark-launcher/blender-versions/9de96e81432afba9c0a715c7233f1eff616705b75226dc5d0fa2708ddfb0e525/blender-5.0.0-linux-x64/blender)
+launcher: 3.3.0
+repo: unknown (dirty)
+CYCLES_GFX803_TUNED=0
+CYCLES_HIP_ADAPTIVE_COMPILE=<default>
+CYCLES_GFX803_HIPCC=<default>
+CYCLES_GFX803_RUNTIME=<default>
+HSA_NO_SCRATCH_RECLAIM=<default>
+CYCLES_CONCURRENT_STATES_FACTOR=<default>
+CYCLES_HIP_EXTRA_CFLAGS=<default>
+== monster: warm-up (kernel compile)
+== monster: run 1
+== monster: run 2
+== junkshop: warm-up (kernel compile)
+== junkshop: run 1
+== junkshop: run 2
+== classroom: warm-up (kernel compile)
+== classroom: run 1
+== classroom: run 2
+monster       170.61 samples/min  (runs: 159.63, 181.59)
+junkshop       82.05 samples/min  (runs: 82.06, 82.04)
+classroom     123.21 samples/min  (runs: 123.20, 123.23)
+score         375.87
