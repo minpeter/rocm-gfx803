@@ -1,0 +1,66 @@
+name = "mac"
+profile = "q35-x86_64"
+cpus = 12
+memory_mib = 24576
+disk = "disk.qcow2"
+disk_format = "qcow2"
+stop_timeout_secs = 90
+extra_args = [
+    "-netdev",
+    '{"type":"passt","id":"net0","tcp-ports":[{"str":"22"}],"ipv6":false}',
+    "-device",
+    "virtio-net-pci,netdev=net0,id=net0,mac=52:54:00:00:00:01,addr=0x3",
+    "-set",
+    "drive.disk.cache=none",
+    "-set",
+    "drive.disk.discard=unmap",
+    "-global",
+    "usb-kbd.x-ignore-idle=on",
+]
+
+[display]
+count = 1
+resolution = "1920x1080"
+hidpi = false
+borderless = true
+refresh = 60
+
+[gpu]
+
+[audio]
+enabled = false
+
+[network]
+enabled = false
+mac = "52:54:00:00:00:01"
+
+[logs]
+enabled = true
+level = "info"
+
+[q35]
+opencore = "opencore.qcow2"
+opencore_format = "qcow2"
+firmware_code = "OVMF_CODE.fd"
+firmware_vars = "OVMF_VARS.fd"
+cpu_model = "Skylake-Client-noTSX-IBRS"
+cpu_flags = "+ssse3,+sse4.2,+popcnt,+avx,+aes,+xsave,+xsaveopt,check"
+disk_controller = "nvme"
+disk_port = 3
+
+[extra_env]
+M2V_LIVE = "/home/<USER>/.local/share/macbox/run/live.conf"
+REIMS_VGPU_CENSUS = "/home/<USER>/.local/share/macbox/run/coherent"
+REIMS_VGPU_CENSUS_FLUSH_MS = "60000"
+REIMS_VGPU_COHERENT = "1"
+REIMS_VGPU_GROUPED = "1"
+REIMS_VGPU_IRQ_MODERATE = "/home/<USER>/.local/share/macbox/run/switches/irq-moderate"
+REIMS_VGPU_NON_APPLE_GPU = "families,tile,imageblocks,rog,xr10"
+REIMS_VGPU_PIPELINE_EXEC = "/home/<USER>/.local/share/macbox/run/switches/pipeline-exec"
+REIMS_VGPU_PRIVATE_SKIP_PAGE_UP = "1"
+REIMS_VGPU_STAGED_PAGE_UP = "/home/<USER>/.local/share/macbox/run/switches/staged-page-up"
+REIMS_VGPU_STAGED_ZERO = "/home/<USER>/.local/share/macbox/run/switches/staged-zero"
+REIMS_VGPU_STATS = "1"
+SDL_VIDEO_DRIVER = "wayland"
+WAYLAND_DISPLAY = "wayland-1"
+XDG_RUNTIME_DIR = "/tmp/xdg"

@@ -1,6 +1,6 @@
 # rocm-gfx803
 
-Unified private repository for AMD Polaris (`gfx803` / PowerColor RX 570) ROCm 10.1 runtime patches, Blender Cycles HIP, PyTorch 3D inference ops/patches, Proxmox VE VFIO passthrough config, and the `llm-lab` VM retirement archive.
+Unified private repository for AMD Polaris (`gfx803` / PowerColor RX 570) ROCm 10.1 runtime patches, Blender Cycles HIP, PyTorch 3D inference ops/patches, `macbox` / `reims-vgpu` macOS Tahoe + VA-API VideoToolbox + Simlock tuning, Proxmox VE VFIO passthrough config, and the `llm-lab` VM retirement archive.
 
 ## Structure
 
@@ -9,6 +9,7 @@ rocm-gfx803/
 ├── rocm/             # Custom ROCm 10.1 (ROCm/rocm-systems) 18-file patch (+608/-112), upstream refs, build-rocr10.sh
 ├── blender/          # Blender Cycles HIP on gfx803 (shim/hipshim.c, kernel tuning, opendata-bench, tests, README)
 ├── torch/            # PyTorch on gfx803 (gfx803_ops, Hunyuan3D-2.1/TripoSG/TripoSR/InstantMesh/Idol patches, bakeoff & scripts)
+├── macbox/           # macOS Tahoe 26.7.3 (reims-vgpu) + RX 570 VA-API VideoToolbox (VtWaitPatch 25G342), RADV tuning, Simlock
 ├── proxmox/          # PVE VM 130 config, host VFIO modprobe config, RX 570 VBIOS (rx570-4100.rom)
 └── llm-lab-archive/  # llama.cpp/ik_llama.cpp/decision-index patches, ~/bin scripts, systemd units, models inventory
 ```
