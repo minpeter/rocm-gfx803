@@ -122,6 +122,24 @@ Included in `patches/macbox-rx570-t3hub.patch` for `src/guest/bin/build-serve-si
 | **`GlassBench` 1x Under Host Load `28–33`** | **10.1–18.1 fps** (`gt50ms` spikes) | **43.3 fps** (`p50 22.5 ms`, `max 44.1 ms`, `gt50ms=0`) | **+139% to +328% FPS under load** |
 | **QEMU 24 GiB `userfaultfd` Census Alias** | Active (`UDMABUF_CREATE_LIST ENOMEM` crash) | **Disabled (`surface_coherent=0`)** | **Crash eliminated, ~52s cold boot** |
 
+### Round 4: Upstream `reims-vgpu bef77deaf` + `metal2vulkan fc9c9991` Deep Performance Pass
+Built cleanly via `./macbox build --upstream` (`qemu/20261127-074620-edb6e9a5c-upstream`) with 4 targeted upstream patches (`src/patches/upstream-{reims,qemu}/`), host CPU scheduling isolation, macOS desktop trimming, and 60 fps VA-API streaming:
+
+| Metric | Before (stock `bef77deaf` + `30fps/6Mbps`) | After (optimized `edb6e9a5c` + `60fps/8Mbps`) | Delta / Verified Result |
+|---|---|---|---|
+| **Guest Idle `AppleUserHIDDrivers` CPU** | **40–113% CPU** (24 ms empty USB HID reports) | **`0.0% CPU`** (`0:02.17` cumulative over 24 min) | **Eliminated (~1 full vCPU saved)** (`usb-kbd.x-ignore-idle=on`) |
+| **KVM Memslot Churn (`pool mapped / back`)** | **334 mapped / 327 returned** (29 min, `RELEASE_DELAY=5s`) | **42 mapped / 19 returned** (24 min incl. 1x+2x bench, `120s`) | **-87% maps / -94% unmaps** (`pool.rs` `RELEASE_DELAY=120s`) |
+| **RADV Submit Thread (`m2v-submit`)** | **17% CPU (`15%` kernel `sys`)** | **Offloaded (`reims-vgpu.grap 2.0% / 0.5% sys`)** | **Async RADV ioctl** (`MESA_VK_ENABLE_SUBMIT_THREAD=1`) |
+| **4K Aerial Wallpaper `NoModifier` Copies** | Active (`3840×2160` NV12 copies + `WallpaperAerial`) | **`0` occurrences** (`WindowServer 0.0%`, `85 MB RSS`) | **Static `Black.png` desktop** (`trim-desktop-overhead.sh`) |
+| **Guest Idle Available RAM** | ~13 GiB unused | **`21.6–22.1 GiB / 24.0 GiB` available** (`0 B` swap) | **~8+ GiB freed** |
+| **Host Contention Protection** | Default Docker weight (`1024`) | **`--cpu-shares 4096`** (`MACBOX_CPU_SHARES=4096`) | **4× CPU weight vs Blender/builds** |
+| **`GlassBench` 1x (`402×874`) under Load `37–49`** | 5–12 fps (during 4× Blender contention) | **`25.8 fps`** (`p50 37.3 ms`, `max 77.6 ms`, `gt100ms=0`) | **2–5× higher FPS under heavy load** |
+| **Simlock iOS Stream (`macbox-ios`)** | `30 fps / 6000 kbps / maxDim 900` | **`60 fps / 8000 kbps / maxDim 1800`** | **2× frame cadence (`0.946 ms/frame` avg over 3,341 GPU VA-API frames)** |
+| **Simlock Android Stream (`workstation-android`)** | `30 fps / 1500 kbps / maxDim 720` | **`60 fps / 6000 kbps / maxDim 1200`** | **2× FPS, 4× bitrate, crisp resolution** |
+| **Stability (`panics` / `gpuRestart`)** | 0 | **0 panics, 0 `gpuRestart`** | **Rock solid** |
+
+> Note on `2x` Retina (`804×1748`) vs `1x` (`402×874`): Under heavy concurrent host GPU/CPU load (`4×` Blender), `iPhone 17 Pro (1x)` remains the optimal warm-pool default (`25.8 fps` smooth), while `iPhone 17 Pro (2x)` stays registered in CoreSimulator & Simlock (`maxDimension: 1800`) for on-demand native Retina leasing whenever crisp high-DPI visual checks are needed.
+
 ## Hardware Limits & Architectural Alternatives (Verified via Mesa/RADV & Community Research)
 
 ### True Polaris 10 (`gfx803`) Limits under `reims-vgpu` + RADV

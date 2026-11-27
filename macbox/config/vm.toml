@@ -14,6 +14,8 @@ extra_args = [
     "drive.disk.cache=none",
     "-set",
     "drive.disk.discard=unmap",
+    "-global",
+    "usb-kbd.x-ignore-idle=on",
 ]
 
 [display]
@@ -44,8 +46,7 @@ disk_controller = "nvme"
 disk_port = 3
 
 [extra_env]
-REIMS_VGPU_NON_APPLE_GPU = "families,tile,imageblocks,rog,xr10"
-REIMS_VGPU_STATS = "1"
+MESA_VK_ENABLE_SUBMIT_THREAD = "1"
 SDL_VIDEO_DRIVER = "wayland"
 WAYLAND_DISPLAY = "wayland-1"
 XDG_RUNTIME_DIR = "/tmp/xdg"
