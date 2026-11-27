@@ -1,6 +1,7 @@
 [Unit]
 Description=Restrict Simlock gateway TCP 4701 to loopback and docker0
-After=network.target docker.service
+After=network.target
+Before=docker.service
 
 [Service]
 Type=oneshot
