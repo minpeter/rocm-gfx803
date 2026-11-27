@@ -8,14 +8,17 @@ Production configuration, patches, and benchmark findings for running **macOS Ta
 macbox/
 ├── README.md                              # Architecture, Council R1->R2 tuning, benchmarks, and hardware limits
 ├── patches/
-│   ├── macbox-rx570-t3hub.patch           # Diff on 0xdaniell/macbox (5fbe5f5): census-free RADV Polaris profile, IRQFD/IOEVENTFD, expo-device-hub 0.26.1
-│   └── patch-vtwait-25g342.py             # Hardened Mach-O binary patcher for VtWaitPatch.kext (macOS 26.7.3 / 25G342)
+│   ├── macbox-rx570-t3hub.patch           # Diff on 0xdaniell/macbox (5fbe5f5): RX 570 profile, expo-device-hub 0.26.1, upstream Reims build support
+│   ├── reims-vgpu-linux70-shmem.patch     # Allow Linux >= 6.13 when shmem_enabled=[never]/[deny] (reims-ctl/src/runtime.rs)
+│   ├── qemu-linux70-no-collapse.patch     # Skip MADV_COLLAPSE on Linux < 7.2 to prevent AMD udmabuf corruption (reims-vgpu#185)
+│   └── patch-vtwait-25g342.py             # Legacy OpenCore VtWaitPatch.kext patcher (only needed on older apple-gfx-pci builds)
 ├── config/
-│   ├── macbox.env                         # 12 vCPU / 24 GiB / MACBOX_COHERENT=on / MACBOX_VIDEO=off (reims-ctl video_acceleration active)
-│   ├── vm.toml                            # REIMS_VGPU_NON_APPLE_GPU, video_acceleration default active, IRQFD/IOEVENTFD, SUBMIT_THREAD, RENDER_LOWERING=worker
-│   └── live.conf                          # Census-free RADV live switches (4 DriverFacts, group_keep/events/wake, surface_lazy_min_texels=300000)
+│   ├── macbox.env                         # 12 vCPU / 24 GiB / MACBOX_COHERENT=on / MACBOX_VIDEO=off
+│   ├── vm.toml                            # Active VM config
+│   └── live.conf                          # Legacy -macbox RADV live switches (reference)
 ├── guest/
 │   ├── simlock-worker-launch.sh           # Guest LaunchAgent preflight wrapper (CoreSimulator iOS runtime readiness + safe stale lock cleanup)
+│   ├── simlock-config.template.json       # Guest ~/.simlock/config.json template (6 Mbps, 30 fps, maxDimension 900 native 402x874 stream)
 │   └── com.callstack.simlock.worker.plist # Guest LaunchAgent plist referencing simlock-worker-launch.sh
 └── systemd/
     ├── 99-macbox.conf                     # /etc/sysctl.d/99-macbox.conf (vm.max_map_count=2097152 for 24 GiB VM)
@@ -27,7 +30,21 @@ macbox/
 
 ## Key Patches & Tuning Applied
 
-### 1. Required RX 570 (`Polaris 10` / RADV) Metal Capability Mask
+### 0. Phase 3: Upstream Reims `bef77deaf` + `metal2vulkan fc9c9991` on Linux 7.0 (Zero 4x4 Noise + Native VA-API + Native XR10)
+Upgrading from `0xdaniell/macbox`'s pinned `2026-11-09` build (`reims-vgpu 7198fe60` + `metal2vulkan 0db5825a`) to our forked `2026-11-26` upstream stack (**+13,171 commits** across `reims-vgpu bef77deaf` + `metal2vulkan fc9c9991`) completely eliminated the upstream 4×4 colored blocky noise and purple color corruption on iOS 26.5 Liquid Glass wallpapers, enabled native `XR10` wide-color support on RX 570, and moved VA-API hardware encode/decode natively into `ReimsGraphics.kext` (no `VtWaitPatch.kext` binary patch required).
+
+**Critical Linux 7.0 AMD Fix (`reims-vgpu#185`, Linux `5bf888673e0d`)**:
+- Upstream `reims-vgpu` requires Linux `>= 7.2` because QEMU's `host_memory_backend_collapse()` calls `MADV_COLLAPSE` to force 2 MiB shmem huge pages even when `shmem_enabled=[never]`; on Linux 6.11–7.1, `udmabuf` builds malformed scatterlists over 2 MiB shmem folios, causing `amdgpu` to write to wrong guest RAM pages (instant APFS kernel panic).
+- Our two minimal patches (committed in `minpeter/reims-vgpu` & `minpeter/qemu-reims-vgpu` branch `rx570-linux70`, and auto-applied by `minpeter/macbox` branch `rx570-polaris` during `macbox build --upstream`):
+  1. `patches/qemu-linux70-no-collapse.patch`: skips `MADV_COLLAPSE` in `backends/hostmem.c` on Linux `< 7.2` (pure 4 KiB pages for safe `udmabuf`) and allows Linux `>= 6.13` in `reims-graphics-pci.c` when `shmem_enabled` is `[never]`/`[deny]`.
+  2. `patches/reims-vgpu-linux70-shmem.patch`: matching `shmem_enabled=[never]/[deny]` + Linux `>= 6.13` guard in `crates/reims-ctl/src/runtime.rs`.
+- **Verified Live Results**:
+  - **iOS 26.5 Home Screen Wallpaper (2x zoomed)**: **0** 4×4 blocks, **0** speckles, true Apple blue/turquoise Liquid Glass restored.
+  - **Native `ReimsGraphics.kext` VA-API HW Video**: `222/222` frames written directly by the GPU into the RX 570 VA-API encoder (`0.805 ms` avg, `0` CPU uploads), `32/32` HW VA-API decodes (`0` failed), full touch-overlay MP4 recording works without warnings.
+  - **Simlock Live Stream Upgrade** (`guest/simlock-config.template.json`): raised from `1500 kbps / 720px` to **`6000 kbps / 30 fps / maxDimension 900`** (native `402×874`, zero downscale blur, zero 1.5 Mbps rate-control pumping).
+  - **Forks**: [`minpeter/macbox`](https://github.com/minpeter/macbox) (`rx570-polaris`), [`minpeter/reims-vgpu`](https://github.com/minpeter/reims-vgpu) (`rx570-linux70`), [`minpeter/qemu-reims-vgpu`](https://github.com/minpeter/qemu-reims-vgpu) (`rx570-linux70`), [`minpeter/metal2vulkan`](https://github.com/minpeter/metal2vulkan).
+
+### 1. Required RX 570 (`Polaris 10` / RADV) Metal Capability Mask (Legacy `-macbox` Build)
 In `vm.toml` `[extra_env]`:
 ```toml
 REIMS_VGPU_NON_APPLE_GPU = "families,tile,imageblocks,rog,xr10"

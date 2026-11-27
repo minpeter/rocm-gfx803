@@ -1,0 +1,48 @@
+{
+  "http": {
+    "enabled": false
+  },
+  "gateway": {
+    "url": "ws://<HOST_LAN_IP>:4701",
+    "token": "<SIMLOCK_WORKER_TOKEN>",
+    "label": "macbox-ios"
+  },
+  "capabilities": {
+    "stream": {
+      "enabled": true,
+      "bitrateKbps": 6000,
+      "fps": 30,
+      "maxDimension": 900
+    },
+    "input": {
+      "enabled": true
+    },
+    "tunnel": {
+      "enabled": true
+    },
+    "agent-device": {
+      "enabled": true,
+      "command": "/Users/dev/.local/bin/agent-device"
+    }
+  },
+  "warmPool": {
+    "enabled": true,
+    "learn": false,
+    "targets": [
+      {
+        "platform": "ios",
+        "model": "iPhone 17 Pro (1x)",
+        "osVersion": "26.5",
+        "mode": "slim",
+        "count": 1
+      }
+    ]
+  },
+  "ios": {
+    "defaultMode": "slim",
+    "simulator": {
+      "audio": false,
+      "createTimeoutMs": 120000
+    }
+  }
+}
