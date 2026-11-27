@@ -6,20 +6,21 @@ Production configuration, patches, and benchmark findings for running **macOS Ta
 
 ```text
 macbox/
-├── README.md                              # Architecture, Council R1->Phase 2 tuning, benchmarks, and hardware limits
+├── README.md                              # Architecture, Council R1->R2 tuning, benchmarks, and hardware limits
 ├── patches/
 │   ├── macbox-rx570-t3hub.patch           # Diff on 0xdaniell/macbox (5fbe5f5): census-free RADV Polaris profile, IRQFD/IOEVENTFD, expo-device-hub 0.26.1
 │   └── patch-vtwait-25g342.py             # Hardened Mach-O binary patcher for VtWaitPatch.kext (macOS 26.7.3 / 25G342)
 ├── config/
-│   ├── macbox.env                         # 12 vCPU / 24 GiB / MACBOX_COHERENT=on / MACBOX_VIDEO=off
-│   ├── vm.toml                            # REIMS_VGPU_NON_APPLE_GPU, IRQFD/IOEVENTFD, MESA_VK_ENABLE_SUBMIT_THREAD, RENDER_LOWERING=worker
+│   ├── macbox.env                         # 12 vCPU / 24 GiB / MACBOX_COHERENT=on / MACBOX_VIDEO=off (reims-ctl video_acceleration active)
+│   ├── vm.toml                            # REIMS_VGPU_NON_APPLE_GPU, video_acceleration default active, IRQFD/IOEVENTFD, SUBMIT_THREAD, RENDER_LOWERING=worker
 │   └── live.conf                          # Census-free RADV live switches (4 DriverFacts, group_keep/events/wake, surface_lazy_min_texels=300000)
 ├── guest/
-│   └── simlock-worker-launch.sh           # Guest LaunchAgent preflight wrapper (CoreSimulator readiness + safe stale lock cleanup)
+│   ├── simlock-worker-launch.sh           # Guest LaunchAgent preflight wrapper (CoreSimulator iOS runtime readiness + safe stale lock cleanup)
+│   └── com.callstack.simlock.worker.plist # Guest LaunchAgent plist referencing simlock-worker-launch.sh
 └── systemd/
-    ├── macbox.service                     # ~/.config/systemd/user/macbox.service (Docker readiness loop + 300s graceful stop)
-    ├── udmabuf.conf                       # /etc/modprobe.d/udmabuf.conf (list_limit=16384, size_limit_mb=1024)
-    ├── simlock-port-firewall.sh           # /usr/local/sbin/simlock-port-firewall.sh (IPv4 lo+docker0, IPv6 lo only)
+    ├── macbox.service                     # ~/.config/systemd/user/macbox.service (90s Docker readiness loop + 300s graceful stop)
+    ├── udmabuf-tmpfiles.conf              # /etc/tmpfiles.d/udmabuf.conf (reboot-persistent list_limit=16384, size_limit_mb=1024 for CONFIG_UDMABUF=y)
+    ├── simlock-port-firewall.sh           # /usr/local/sbin/simlock-port-firewall.sh (atomic zero-lapse IPv4 lo+docker0, IPv6 lo only)
     └── simlock-port-firewall.service      # /etc/systemd/system/simlock-port-firewall.service (Before=docker.service)
 ```
 
@@ -66,9 +67,10 @@ On Polaris 10 (`gfx803`), Mesa RADV does **not** expose `VK_EXT_host_image_copy`
    - Default `surface_lazy` threshold (`400,000` texels) excluded `1x` iOS Simulator framebuffers (`402x874 = 351,348` texels). Lowering `surface_lazy_min_texels=300000` brought freshly booted `1x` simulator framebuffers under `surface_lazy` (`taken 92,843`, main surfaces `~25,100 taken / ~350 copy-in` = **98.6% copy-in elimination**).
 5. **Removed `view_render_direct=1`**:
    - Dropped after audit identified a strong `Arc` ownership cycle in `view_shadow.rs` and repeatability A/B showed negligible gain (`44.6 vs 44.7 fps`).
-6. **Raised host `udmabuf` module limits** (`systemd/udmabuf.conf`):
-   - `options udmabuf list_limit=16384 size_limit_mb=1024` persisted in `/etc/modprobe.d/udmabuf.conf` and applied live to `/sys/module/udmabuf/parameters/` to prevent `ENOMEM` under heavy multi-simulator `udmabuf` churn.
+6. **Raised & reboot-persisted host `udmabuf` limits** (`systemd/udmabuf-tmpfiles.conf`):
+   - Because Ubuntu 26.04 compiles `CONFIG_UDMABUF=y` as built-in (ignoring `/etc/modprobe.d/`), limits (`list_limit=16384`, `size_limit_mb=1024`) are persisted via `/etc/tmpfiles.d/udmabuf.conf` (`systemd-tmpfiles --create`) to prevent `ENOMEM` across host reboots.
 7. **Do NOT enable** `ShadowCopyBackDispatchFaster`, `ShadowCopyInDispatchFaster`, or `RowCopiesDispatchFaster` on RADV Polaris 10 — measured regression (`42.6 -> 38.1 fps`; RADV native DMA copy commands outperform compute-shader copies on Polaris).
+8. **Known baseline note**: macOS Tahoe's desktop Aerial wallpaper (`Hevc 3840x2160 P010VideoRange` decode at login) occasionally emits baseline `InvalidResource` / `gpuRestart` events under heavy host load (`load avg ~30`, observed both before and after Phase 2; `0` `.gpuRestart` events during actual iOS Simulator `GlassBench` stress runs).
 
 ### 4. `expo-device-hub@0.26.1` Intel x86_64 Build Fix
 Included in `patches/macbox-rx570-t3hub.patch` for `src/guest/bin/build-serve-sim-x86.sh`:
@@ -76,9 +78,9 @@ Included in `patches/macbox-rx570-t3hub.patch` for `src/guest/bin/build-serve-si
 - Updates `H264Encoder.swift` regex to match both `returning: nil` and `returning: .failed`.
 
 ### 5. Service Reliability, Cold-Boot Recovery & Firewall Hardening
-- **`systemd/macbox.service`**: Removed invalid user-unit `After=docker.service` dependency, added `ExecStartPre` loop waiting up to 30s for `docker info`, and raised `TimeoutStopSec=300` for clean macOS ACPI shutdown.
-- **`guest/simlock-worker-launch.sh`** (wired into guest `~/Library/LaunchAgents/com.callstack.simlock.worker.plist`): Waits up to 90s for `xcrun simctl list -j runtimes` (eliminating cold-boot `CoreSimulator` timeouts) and safely cleans stale `agent-device/daemon.reclaim.lock` only when no `agent-device` daemon process is alive. Verified hands-free on cold boot (`macbox-ios: connected`, `iPhone 17 Pro (1x)` warm pool `ready`).
-- **`systemd/simlock-port-firewall.sh` & `.service`**: Restricts Simlock Gateway TCP `4701` on both IPv4 (`lo` + `docker0 172.17.0.0/16`) and IPv6 (`lo` only), ordered `Before=docker.service`.
+- **`systemd/macbox.service`**: Removed invalid user-unit system target ordering, added `ExecStartPre` loop waiting up to 90s for `docker info`, and raised `TimeoutStopSec=300` for clean macOS ACPI shutdown.
+- **`guest/simlock-worker-launch.sh`** & **`guest/com.callstack.simlock.worker.plist`**: Waits up to 90s (10s per-probe timeout) for at least one `isAvailable` iOS runtime in `xcrun simctl list -j runtimes` (logging a warning on expiry), and safely cleans stale `agent-device/daemon.reclaim.lock` only when no simulator `agent-device` daemon is alive (ignoring `--simlock-role=phones`). Verified hands-free on cold boot (`macbox-ios: connected`, `iPhone 17 Pro (1x)` warm pool `ready`).
+- **`systemd/simlock-port-firewall.sh` & `.service`**: Restricts Simlock Gateway TCP `4701` on both IPv4 (`lo` + `docker0 172.17.0.0/16`) and IPv6 (`lo` only) using an atomic `SIMLOCK-4701-TMP` swap (zero unprotected window during reapplication), ordered `Before=docker.service`.
 - **VM Sizing**: `12 vCPU / 24 GiB RAM` (`vm.max_map_count = 2097152`), `6` concurrent iOS Simlock capacity (`20 GiB` budget), warm pools `Pixel 9` (Android 35) + `iPhone 17 Pro (1x)` (iOS 26.5, slim mode).
 
 ## Measured Benchmarks (RX 570 8GB, Mesa 26.2.4, macOS 26.7.3, iOS 26.5)
