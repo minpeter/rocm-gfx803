@@ -14,16 +14,11 @@ extra_args = [
     "drive.disk.cache=none",
     "-set",
     "drive.disk.discard=unmap",
-    "-global",
-    "usb-kbd.x-ignore-idle=on",
 ]
 
 [display]
-count = 1
 resolution = "1920x1080"
-hidpi = false
 borderless = true
-refresh = 60
 
 [gpu]
 
@@ -49,18 +44,7 @@ disk_controller = "nvme"
 disk_port = 3
 
 [extra_env]
-APPLE_GFX_IOEVENTFD = "1"
-APPLE_GFX_IRQFD = "1"
-M2V_LIVE = "/home/<USER>/.local/share/macbox/run/live.conf"
-MESA_VK_ENABLE_SUBMIT_THREAD = "1"
-REIMS_VGPU_GROUPED = "1"
-REIMS_VGPU_IRQ_MODERATE = "/home/<USER>/.local/share/macbox/run/switches/irq-moderate"
 REIMS_VGPU_NON_APPLE_GPU = "families,tile,imageblocks,rog,xr10"
-REIMS_VGPU_PIPELINE_EXEC = "/home/<USER>/.local/share/macbox/run/switches/pipeline-exec"
-REIMS_VGPU_PRIVATE_SKIP_PAGE_UP = "1"
-REIMS_VGPU_RENDER_LOWERING = "worker"
-REIMS_VGPU_STAGED_PAGE_UP = "/home/<USER>/.local/share/macbox/run/switches/staged-page-up"
-REIMS_VGPU_STAGED_ZERO = "/home/<USER>/.local/share/macbox/run/switches/staged-zero"
 REIMS_VGPU_STATS = "1"
 SDL_VIDEO_DRIVER = "wayland"
 WAYLAND_DISPLAY = "wayland-1"

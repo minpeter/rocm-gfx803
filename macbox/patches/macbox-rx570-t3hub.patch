@@ -1,5 +1,5 @@
 diff --git a/macbox b/macbox
-index 1c1825a..3ffab86 100755
+index 1c1825a..5411080 100755
 --- a/macbox
 +++ b/macbox
 @@ -116,6 +116,15 @@ gpu_is_arl() {  # Intel Arrow Lake (Core Ultra 200S/HX/H graphics): PCI device 0
@@ -86,7 +86,15 @@ index 1c1825a..3ffab86 100755
      else
        for k in $COHERENT_ENV; do env+=(--env "$k="); done
      fi
-@@ -677,6 +698,8 @@ PY
+@@ -180,6 +201,7 @@ LIVE
+     drop_managed "$live"
+     local env=(--env "M2V_LIVE=" --env "M2V_ARL_FACTS=" --env REIMS_VGPU_PRIVATE_SKIP_PAGE_UP=)
+     for k in $COHERENT_ENV; do env+=(--env "$k="); done
++    gpu_is_amd && env+=(--env MESA_VK_ENABLE_SUBMIT_THREAD=1)
+     ctl set "$MACBOX_VM" "${env[@]}" >/dev/null
+   fi
+ }
+@@ -677,6 +699,8 @@ PY
  
  coherent_state() {
    if ! coherent_on || ! tuning_on; then echo "off (MACBOX_COHERENT=on to turn it on)"
@@ -95,6 +103,72 @@ index 1c1825a..3ffab86 100755
    elif [ -e "$RUN/coherent/coherent.running" ] && ! vm_running; then
      echo "on, but held off: the last coherent run did not end well (macbox coherent reset)"
    else echo "on"; fi
+diff --git a/src/container/build-reims.sh b/src/container/build-reims.sh
+index a817641..e9fceb6 100755
+--- a/src/container/build-reims.sh
++++ b/src/container/build-reims.sh
+@@ -43,9 +43,14 @@ fi
+ checkout() {
+   local dir=$1 repo=$2 ref=$3
+   [ -d "$dir/.git" ] || git clone -q "$repo" "$dir"
++  git -C "$dir" remote set-url origin "$repo"
+   git -C "$dir" am --abort >/dev/null 2>&1 || true
+   git -C "$dir" fetch -q origin "$ref" 2>/dev/null || git -C "$dir" fetch -q origin
+-  git -C "$dir" checkout -q -f --detach "$ref"
++  if [ "$ref" = "master" ] || [ "$ref" = "main" ]; then
++    git -C "$dir" checkout -q -f --detach "origin/$ref"
++  else
++    git -C "$dir" checkout -q -f --detach "$ref"
++  fi
+   git -C "$dir" reset -q --hard
+ }
+ apply() {  # apply <dir> <patch dir>
+@@ -59,9 +64,11 @@ apply() {  # apply <dir> <patch dir>
+ 
+ R="$SRC/reims-vgpu"
+ if [ "$UPSTREAM" = 1 ]; then
+-  say "Reims vGPU: master, no patches"
++  say "Reims vGPU: master (+ upstream Linux 7.0 no-collapse patches if present)"
+   checkout "$R" "$REIMS_REPO" master
++  [ -d "$MACBOX_REPO/src/patches/upstream-reims" ] && apply "$R" "$MACBOX_REPO/src/patches/upstream-reims"
+   git -C "$R" submodule update -q --init --depth 1 vendor/qemu || git -C "$R" submodule update -q --init vendor/qemu
++  [ -d "$MACBOX_REPO/src/patches/upstream-qemu" ] && apply "$R/vendor/qemu" "$MACBOX_REPO/src/patches/upstream-qemu"
+   SUFFIX=-upstream
+ else
+   say "Reims vGPU ${REIMS_REF:0:7} + patches/reims-vgpu"
+@@ -101,21 +108,29 @@ PC="$TARGET/dist-vulkan/lib/pkgconfig"
+ [ -f "$PC/reims-vgpu.pc" ] || { echo "the library's build left no $PC/reims-vgpu.pc" >&2; exit 1; }
+ 
+ QB="$BUILD/qemu"
++[ "$UPSTREAM" = 1 ] && QB="$BUILD/qemu-upstream"
++QEMU_SOURCE=$(git -C "$R/vendor/qemu" rev-parse HEAD)
++[ "$(cat "$QB/qemu-source" 2>/dev/null || true)" = "$QEMU_SOURCE" ] || rm -rf "$QB"
+ mkdir -p "$QB"
++VGPU_FLAG=--enable-pvg
++grep -q "option('reims_vgpu'" "$R/vendor/qemu/meson_options.txt" 2>/dev/null && VGPU_FLAG=--enable-reims-vgpu
+ if [ ! -f "$QB/build.ninja" ] || ! cmp -s "$PC/reims-vgpu.pc" "$QB/reims-vgpu.pc.configured"; then
+-  say "configuring QEMU"
++  say "configuring QEMU ($VGPU_FLAG)"
+   (cd "$QB" && PKG_CONFIG_PATH="$PC" "$R/vendor/qemu/configure" --prefix=/reims-ctl-qemu \
+     --target-list=x86_64-softmmu --enable-kvm --disable-sdl --enable-gtk --enable-slirp \
+-    --enable-pvg --disable-docs --disable-tests --disable-werror >/dev/null)
++    "$VGPU_FLAG" --disable-docs --disable-tests --disable-werror >/dev/null)
+   cp "$PC/reims-vgpu.pc" "$QB/reims-vgpu.pc.configured"
++  printf '%s\n' "$QEMU_SOURCE" >"$QB/qemu-source"
+ fi
+ say "building QEMU"
+ ninja -C "$QB" >/dev/null
+ STAGE="$BUILD/qemu-stage"
+ rm -rf "$STAGE"
+ DESTDIR="$STAGE" ninja -C "$QB" install >/dev/null
++[ -x "$TARGET/dist-vulkan/bin/reims-vgpu-compile" ] && cp "$TARGET/dist-vulkan/bin/reims-vgpu-compile" "$STAGE/reims-ctl-qemu/bin/"
+ [ -x "$STAGE/reims-ctl-qemu/bin/qemu-system-x86_64" ]
+-find "$STAGE/reims-ctl-qemu" -name ReimsVgpu.rom -type f | grep -q . || { echo "QEMU has no ReimsVgpu.rom" >&2; exit 1; }
++"$STAGE/reims-ctl-qemu/bin/qemu-system-x86_64" -device help 2>/dev/null | grep -qE '"(reims-graphics-pci|apple-gfx-pci)"' ||
++  find "$STAGE/reims-ctl-qemu" -name 'Reims*.rom' -type f | grep -q . || { echo "QEMU has no reims-graphics-pci / Reims ROM" >&2; exit 1; }
+ ID="$(date +%Y%m%d-%H%M%S)-$COMMIT$SUFFIX"
+ mv "$STAGE/reims-ctl-qemu" "$DATA/qemu/$ID"
+ rm -rf "$STAGE"
 diff --git a/src/guest/bin/build-serve-sim-x86.sh b/src/guest/bin/build-serve-sim-x86.sh
 index 5ebfdb1..6d1ada4 100755
 --- a/src/guest/bin/build-serve-sim-x86.sh

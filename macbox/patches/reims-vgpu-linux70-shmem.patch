@@ -1,0 +1,21 @@
+diff --git a/crates/reims-ctl/src/runtime.rs b/crates/reims-ctl/src/runtime.rs
+index 4361c5e0a..ba4db2d83 100644
+--- a/crates/reims-ctl/src/runtime.rs
++++ b/crates/reims-ctl/src/runtime.rs
+@@ -164,8 +164,15 @@ fn kernel_version(release: &str) -> Option<(u32, u32)> {
+ }
+ 
+ /// Why a kernel of version `v` runs no VM on reims-vgpu's GPU, if it does not ([`MIN_LINUX`]).
++fn shmem_thp_disabled() -> bool {
++    std::fs::read_to_string("/sys/kernel/mm/transparent_hugepage/shmem_enabled")
++        .map(|s| s.contains("[never]") || s.contains("[deny]"))
++        .unwrap_or(false)
++}
++
+ pub fn kernel_problem(v: (u32, u32)) -> Option<String> {
+-    (v < MIN_LINUX).then(|| {
++    let floor = if shmem_thp_disabled() { (6, 13) } else { MIN_LINUX };
++    (v < floor).then(|| {
+         let min = format!("{}.{}", MIN_LINUX.0, MIN_LINUX.1);
+         format!(
+             "this host runs Linux {}.{}, and a VM on reims-vgpu's GPU needs Linux {min} or later: \
