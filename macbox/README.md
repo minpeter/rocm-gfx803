@@ -18,6 +18,7 @@ macbox/
 │   ├── simlock-worker-launch.sh           # Guest LaunchAgent preflight wrapper (CoreSimulator iOS runtime readiness + safe stale lock cleanup)
 │   └── com.callstack.simlock.worker.plist # Guest LaunchAgent plist referencing simlock-worker-launch.sh
 └── systemd/
+    ├── 99-macbox.conf                     # /etc/sysctl.d/99-macbox.conf (vm.max_map_count=2097152 for 24 GiB VM)
     ├── macbox.service                     # ~/.config/systemd/user/macbox.service (90s Docker readiness loop + 300s graceful stop)
     ├── udmabuf-tmpfiles.conf              # /etc/tmpfiles.d/udmabuf.conf (reboot-persistent list_limit=16384, size_limit_mb=1024 for CONFIG_UDMABUF=y)
     ├── simlock-port-firewall.sh           # /usr/local/sbin/simlock-port-firewall.sh (atomic zero-lapse IPv4 lo+docker0, IPv6 lo only)
@@ -120,3 +121,43 @@ Verified via `vulkaninfo` (including `RADV_PERFTEST=hic`) on Mesa 26.2.4:
    - Confirmed directly inside macOS Tahoe `26.7.3 (25G342)`: `/System/Library/Extensions/AMDRadeonX4000.kext` (`AMDEllesmereGraphicsAccelerator`) and `AMD9500Controller.kext` still list PCI ID **`0x67DF1002`** (RX 570/580) alongside `AMDMTLBronzeDriver.bundle` and `AMDRadeonVADriver2.bundle`.
    - With Proxmox VFIO (`proxmox/rx570-4100.rom`), `MacPro7,1` SMBIOS, `WhateverGreen` (handling Tahoe connector-patch quirks) / OCLP 3.0+, `vendor-reset` (Polaris reset bug), and an HDMI dummy plug, RX 570 achieves **~95–100% native Metal** with zero Metal->Vulkan overhead.
    - **Trade-off**: Exclusively binds RX 570 to macOS — `workstation` Linux loses RX 570 for simultaneous ROCm 10.1 / Blender HIP / Android Vulkan. Keep `reims-vgpu` (`macbox`) whenever GPU sharing with Linux is required.
+
+## Quick Reproduction Runbook
+
+```bash
+# 1. Clone 0xdaniell/macbox at base commit 5fbe5f5 and apply RX 570 + expo-device-hub patch
+git clone https://github.com/0xdaniell/macbox.git ~/github.com/0xdaniell/macbox
+git -C ~/github.com/0xdaniell/macbox checkout 5fbe5f5086810e642d778e64fc5bd5eccafa130a
+git -C ~/github.com/0xdaniell/macbox apply /path/to/rocm-gfx803/macbox/patches/macbox-rx570-t3hub.patch
+
+# 2. Install host kernel tuning (vm.max_map_count + built-in udmabuf tmpfiles)
+sudo install -m 0644 macbox/systemd/99-macbox.conf /etc/sysctl.d/99-macbox.conf
+sudo sysctl --system
+sudo install -m 0644 macbox/systemd/udmabuf-tmpfiles.conf /etc/tmpfiles.d/udmabuf.conf
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/udmabuf.conf
+
+# 3. Install host firewall (TCP 4701 -> IPv4 lo+docker0, IPv6 lo) & user systemd service
+sudo install -m 0755 macbox/systemd/simlock-port-firewall.sh /usr/local/sbin/simlock-port-firewall.sh
+sudo install -m 0644 macbox/systemd/simlock-port-firewall.service /etc/systemd/system/simlock-port-firewall.service
+sudo systemctl daemon-reload && sudo systemctl enable --now simlock-port-firewall.service
+
+install -Dm 0644 macbox/config/macbox.env ~/.config/macbox/macbox.env
+install -Dm 0644 macbox/systemd/macbox.service ~/.config/systemd/user/macbox.service
+systemctl --user daemon-reload && systemctl --user enable macbox.service
+
+# 4. Build & create VM, ensure REIMS_VGPU_NON_APPLE_GPU in vm.toml, then start
+~/github.com/0xdaniell/macbox/macbox build
+~/github.com/0xdaniell/macbox/macbox create
+# Verify vm.toml [extra_env] includes REIMS_VGPU_NON_APPLE_GPU = "families,tile,imageblocks,rog,xr10"
+~/github.com/0xdaniell/macbox/macbox up
+
+# 5. Inside macOS guest (26.7.3 / 25G342): patch VtWaitPatch.kext on OpenCore EFI & reboot once
+scp macbox/patches/patch-vtwait-25g342.py macbox:/tmp/
+ssh macbox 'sudo diskutil mount /dev/disk0s1 && sudo python3 /tmp/patch-vtwait-25g342.py /Volumes/EFI/EFI/OC/Kexts/VtWaitPatch.kext/Contents/MacOS/VtWaitPatch'
+# Reboot guest once, then verify: ioreg -l | grep -E "VtWait(ConvertPageSeen|PagesPatched|PagesRejected)"
+
+# 6. Inside macOS guest: install cold-boot-safe Simlock worker launcher & LaunchAgent
+scp macbox/guest/simlock-worker-launch.sh macbox:~/.local/bin/simlock-worker-launch.sh
+scp macbox/guest/com.callstack.simlock.worker.plist macbox:~/Library/LaunchAgents/com.callstack.simlock.worker.plist
+ssh macbox 'chmod 0755 ~/.local/bin/simlock-worker-launch.sh && launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.callstack.simlock.worker.plist'
+```
