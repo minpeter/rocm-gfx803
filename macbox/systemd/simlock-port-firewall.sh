@@ -1,20 +1,46 @@
 #!/bin/bash
 set -euo pipefail
-iptables -N SIMLOCK-4701 2>/dev/null || iptables -F SIMLOCK-4701
-iptables -A SIMLOCK-4701 -i lo -j ACCEPT
-iptables -A SIMLOCK-4701 -i docker0 -s 172.17.0.0/16 -j ACCEPT
-iptables -A SIMLOCK-4701 -j DROP
-while iptables -C INPUT -p tcp --dport 4701 -j SIMLOCK-4701 2>/dev/null; do
-  iptables -D INPUT -p tcp --dport 4701 -j SIMLOCK-4701
-done
-iptables -I INPUT 1 -p tcp --dport 4701 -j SIMLOCK-4701
 
-if command -v ip6tables >/dev/null 2>&1; then
-  ip6tables -N SIMLOCK-4701 2>/dev/null || ip6tables -F SIMLOCK-4701
-  ip6tables -A SIMLOCK-4701 -i lo -j ACCEPT
-  ip6tables -A SIMLOCK-4701 -j DROP
-  while ip6tables -C INPUT -p tcp --dport 4701 -j SIMLOCK-4701 2>/dev/null; do
-    ip6tables -D INPUT -p tcp --dport 4701 -j SIMLOCK-4701
+# Atomically refresh TCP 4701 restriction without any unprotected window:
+# build SIMLOCK-4701-TMP and insert it at INPUT 1 BEFORE flushing SIMLOCK-4701.
+apply_chain() {
+  local tool="$1" allow_docker="$2"
+  local chain="SIMLOCK-4701" tmp="SIMLOCK-4701-TMP"
+
+  "$tool" -N "$tmp" 2>/dev/null || "$tool" -F "$tmp"
+  "$tool" -A "$tmp" -i lo -j ACCEPT
+  if [ "$allow_docker" = "1" ]; then
+    "$tool" -A "$tmp" -i docker0 -s 172.17.0.0/16 -j ACCEPT
+  fi
+  "$tool" -A "$tmp" -j DROP
+
+  # Activate temporary chain first so INPUT is never unguarded during rebuild
+  while "$tool" -C INPUT -p tcp --dport 4701 -j "$tmp" 2>/dev/null; do
+    "$tool" -D INPUT -p tcp --dport 4701 -j "$tmp"
   done
-  ip6tables -I INPUT 1 -p tcp --dport 4701 -j SIMLOCK-4701
+  "$tool" -I INPUT 1 -p tcp --dport 4701 -j "$tmp"
+
+  # Rebuild main chain while TMP is guarding port 4701
+  while "$tool" -C INPUT -p tcp --dport 4701 -j "$chain" 2>/dev/null; do
+    "$tool" -D INPUT -p tcp --dport 4701 -j "$chain"
+  done
+  "$tool" -N "$chain" 2>/dev/null || "$tool" -F "$chain"
+  "$tool" -A "$chain" -i lo -j ACCEPT
+  if [ "$allow_docker" = "1" ]; then
+    "$tool" -A "$chain" -i docker0 -s 172.17.0.0/16 -j ACCEPT
+  fi
+  "$tool" -A "$chain" -j DROP
+
+  # Swap main chain in at position 1, then remove temporary chain
+  "$tool" -I INPUT 1 -p tcp --dport 4701 -j "$chain"
+  while "$tool" -C INPUT -p tcp --dport 4701 -j "$tmp" 2>/dev/null; do
+    "$tool" -D INPUT -p tcp --dport 4701 -j "$tmp"
+  done
+  "$tool" -F "$tmp"
+  "$tool" -X "$tmp"
+}
+
+apply_chain iptables 1
+if command -v ip6tables >/dev/null 2>&1; then
+  apply_chain ip6tables 0
 fi

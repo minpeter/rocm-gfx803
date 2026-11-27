@@ -1,5 +1,5 @@
 diff --git a/macbox b/macbox
-index 1c1825a..bb7e4e0 100755
+index 1c1825a..3ffab86 100755
 --- a/macbox
 +++ b/macbox
 @@ -116,6 +116,15 @@ gpu_is_arl() {  # Intel Arrow Lake (Core Ultra 200S/HX/H graphics): PCI device 0
@@ -13,7 +13,7 @@ index 1c1825a..bb7e4e0 100755
 +}
 +gpu_has_host_image_copy() {  # VK_EXT_host_image_copy on the hardware GPU (required for Coherent traps)
 +  gpu_is_arl && return 0
-+  docker exec "$MACBOX_CONTAINER" sh -c 'vulkaninfo 2>/dev/null | awk "/^GPU[0-9]+:/{f=1; hw=1} /deviceName.*llvmpipe/{hw=0} f && hw && /VK_EXT_host_image_copy/{found=1} END{exit !found}"' 2>/dev/null
++  $DOCKER exec "$C" sh -c 'vulkaninfo 2>/dev/null | awk "/^GPU[0-9]+:/{f=1; hw=1} /deviceType.*CPU|deviceName.*llvmpipe/{hw=0} f && hw && /VK_EXT_host_image_copy/{found=1} END{exit !found}"' 2>/dev/null
 +}
  tuning_on() {
    case "$MACBOX_GPU_TUNING" in
@@ -86,6 +86,15 @@ index 1c1825a..bb7e4e0 100755
      else
        for k in $COHERENT_ENV; do env+=(--env "$k="); done
      fi
+@@ -677,6 +698,8 @@ PY
+ 
+ coherent_state() {
+   if ! coherent_on || ! tuning_on; then echo "off (MACBOX_COHERENT=on to turn it on)"
++  elif grep -qx 'surface_coherent=0' "$RUN/live.conf" 2>/dev/null; then
++    echo "off (pipeline tuning on, no VK_EXT_host_image_copy)"
+   elif [ -e "$RUN/coherent/coherent.running" ] && ! vm_running; then
+     echo "on, but held off: the last coherent run did not end well (macbox coherent reset)"
+   else echo "on"; fi
 diff --git a/src/guest/bin/build-serve-sim-x86.sh b/src/guest/bin/build-serve-sim-x86.sh
 index 5ebfdb1..6d1ada4 100755
 --- a/src/guest/bin/build-serve-sim-x86.sh

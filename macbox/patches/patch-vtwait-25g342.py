@@ -7,7 +7,8 @@ Usage (inside macOS guest with EFI mounted on /Volumes/EFI):
 Replaces slot #2 at file offset 0x1300 in VtWaitPatch (unsigned x86_64 Mach-O, no LC_CODE_SIGNATURE)
 with macOS 26.7.3 (25G342)'s VideoToolbox convert page SHA-256 (page_off=0x15481000 in
 dyld_shared_cache_x86_64h). Validates the Mach-O header and full 32-byte original digest, stores
-the backup outside the .kext bundle, and writes atomically via fsync + os.replace.
+the backup strictly outside the enclosing .kext bundle, validates any existing backup, and writes
+atomically via fsync + os.replace.
 """
 import argparse
 import os
@@ -24,6 +25,21 @@ OLD_SLOT2_DIGEST = bytes.fromhex(
 NEW_25G342_DIGEST = bytes.fromhex(
     "6974c5ec449c3b240640455766a669be340dc280a23708efa4dc0bf303d335ee"
 )
+
+
+def bundle_guard_root(target_resolved: Path) -> Path:
+    for parent in target_resolved.parents:
+        if parent.name.endswith(".kext"):
+            return parent
+    return target_resolved.parent
+
+
+def is_valid_original(blob: bytes) -> bool:
+    return (
+        len(blob) >= SLOT2_OFFSET + 32
+        and blob[:4] == MACHO_64_MAGIC
+        and blob[SLOT2_OFFSET : SLOT2_OFFSET + 32] == OLD_SLOT2_DIGEST
+    )
 
 
 def main() -> int:
@@ -44,7 +60,17 @@ def main() -> int:
         print(f"Target not found: {target}", file=sys.stderr)
         return 1
 
-    data = bytearray(target.read_bytes())
+    target_res = target.resolve()
+    backup_res = backup.resolve()
+    guard_root = bundle_guard_root(target_res)
+    if backup_res == guard_root or guard_root in backup_res.parents:
+        print(
+            f"Refusing to place backup inside kext bundle ({guard_root}): {backup}",
+            file=sys.stderr,
+        )
+        return 2
+
+    data = bytearray(target_res.read_bytes())
     if len(data) < SLOT2_OFFSET + 32 or bytes(data[:4]) != MACHO_64_MAGIC:
         print(
             f"Invalid x86_64 Mach-O binary: {target} (len={len(data)}, magic={data[:4].hex()})",
@@ -64,19 +90,23 @@ def main() -> int:
         )
         return 1
 
-    if target.parent in backup.resolve().parents:
-        print(f"Refusing to place backup inside kext directory: {backup}", file=sys.stderr)
-        return 2
-
-    if not backup.exists():
-        backup.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(target, backup)
+    if backup_res.exists():
+        if not backup_res.is_file() or not is_valid_original(backup_res.read_bytes()):
+            print(
+                f"Existing backup failed integrity check (expected original unpatched VtWaitPatch): {backup}",
+                file=sys.stderr,
+            )
+            return 2
+        print(f"Verified existing backup outside bundle: {backup}")
+    else:
+        backup_res.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(target_res, backup_res)
         print(f"Backup saved outside bundle to {backup}")
 
     data[SLOT2_OFFSET : SLOT2_OFFSET + 32] = NEW_25G342_DIGEST
-    mode = target.stat().st_mode
+    mode = target_res.stat().st_mode
 
-    fd, tmp_name = tempfile.mkstemp(prefix=".VtWaitPatch.", dir=str(target.parent))
+    fd, tmp_name = tempfile.mkstemp(prefix=".VtWaitPatch.", dir=str(target_res.parent))
     tmp_path = Path(tmp_name)
     try:
         with os.fdopen(fd, "wb") as fh:
@@ -87,7 +117,7 @@ def main() -> int:
         verified = tmp_path.read_bytes()
         if verified[SLOT2_OFFSET : SLOT2_OFFSET + 32] != NEW_25G342_DIGEST:
             raise RuntimeError("Staged binary digest verification failed")
-        os.replace(tmp_path, target)
+        os.replace(tmp_path, target_res)
     except Exception:
         tmp_path.unlink(missing_ok=True)
         raise
