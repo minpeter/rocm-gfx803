@@ -1,17 +1,19 @@
 diff --git a/macbox b/macbox
-index 1c1825a..12dd7c3 100755
+index 1c1825a..6ed7643 100755
 --- a/macbox
 +++ b/macbox
-@@ -13,7 +13,7 @@ eval "$_env"
+@@ -13,8 +13,8 @@ eval "$_env"
  : "${MACBOX_VM:=mac}" "${MACBOX_CONTAINER:=macbox}" "${MACBOX_IMAGE:=macbox:run}"
  : "${MACBOX_SSH_HOST:=macbox}" "${MACBOX_SSH_PORT:=2226}" "${MACBOX_SCREEN_PORT:=6081}"
  : "${MACBOX_GUEST_USER:=dev}" "${MACBOX_CPUS:=8}" "${MACBOX_MEMORY:=12G}" "${MACBOX_DISK_SIZE:=160G}"
 -: "${MACBOX_RESOLUTION:=1920x1080}" "${MACBOX_REFRESH:=60}" "${MACBOX_CPUSET:=}"
-+: "${MACBOX_RESOLUTION:=1920x1080}" "${MACBOX_REFRESH:=60}" "${MACBOX_CPUSET:=}" "${MACBOX_CPU_SHARES:=4096}"
- : "${MACBOX_RENDER_NODE:=/dev/dri/renderD128}" "${MACBOX_DISK_CACHE:=none}" "${MACBOX_GPU_TUNING:=auto}"
+-: "${MACBOX_RENDER_NODE:=/dev/dri/renderD128}" "${MACBOX_DISK_CACHE:=none}" "${MACBOX_GPU_TUNING:=auto}"
++: "${MACBOX_RESOLUTION:=1920x1080}" "${MACBOX_REFRESH:=60}" "${MACBOX_CPUSET:=}" "${MACBOX_CPU_SHARES:=4096}" "${MACBOX_CGROUP_PARENT:=macbox.slice}"
++: "${MACBOX_RENDER_NODE:=/dev/dri/renderD128}" "${MACBOX_DISK_CACHE:=none}" "${MACBOX_DISK_DISCARD:=ignore}" "${MACBOX_GPU_TUNING:=auto}"
  : "${MACBOX_COHERENT:=auto}" "${MACBOX_VIDEO:=off}" "${MACBOX_VIEW_SWITCH:=off}"
  : "${MACBOX_SIM_PREFIX:=macbox}" "${MACBOX_POOL:=full slim-1 slim-2 sharp small}"
-@@ -56,16 +56,17 @@ container_start() {
+ : "${MACBOX_T3_HOST_ID:=$MACBOX_SSH_HOST}" "${MACBOX_T3_SETTINGS:=$HOME/.t3/userdata/settings.json}"
+@@ -56,16 +56,20 @@ container_start() {
    container_up && return 0
    image_built || die "the image $MACBOX_IMAGE isn't built: run macbox build"
    $DOCKER rm -f "$C" >/dev/null 2>&1 || true
@@ -20,6 +22,9 @@ index 1c1825a..12dd7c3 100755
    mapfile -t e < <(cenv)
    [ -e /dev/udmabuf ] && dev+=(--device /dev/udmabuf)   # AMD GPUs import guest memory through it
 +  [ -n "${MACBOX_CPU_SHARES:-}" ] && [ "$MACBOX_CPU_SHARES" -gt 0 ] 2>/dev/null && sched+=(--cpu-shares "$MACBOX_CPU_SHARES")
++  if [ -n "${MACBOX_CGROUP_PARENT:-}" ] && systemctl cat "$MACBOX_CGROUP_PARENT" >/dev/null 2>&1; then
++    sched+=(--cgroup-parent "$MACBOX_CGROUP_PARENT")
++  fi
    # With MACBOX_VIEW_SWITCH=on the host's desktop is reachable whatever the view, for a later move.
    if [ "$(view)" = local ] || [ "$MACBOX_VIEW_SWITCH" = on ]; then
      if wl=$(host_wayland); then vol=(-v "$wl:/tmp/host-wayland/wayland-0")
@@ -31,7 +36,7 @@ index 1c1825a..12dd7c3 100755
      --security-opt seccomp=unconfined --security-opt apparmor=unconfined "${dev[@]}" \
      -v "$MACBOX_HOME:$MACBOX_HOME" -v "$REPO:$REPO:ro" "${vol[@]}" \
      -p "127.0.0.1:$MACBOX_SSH_PORT:22" -p "127.0.0.1:$MACBOX_SCREEN_PORT:6080" \
-@@ -116,6 +117,15 @@ gpu_is_arl() {  # Intel Arrow Lake (Core Ultra 200S/HX/H graphics): PCI device 0
+@@ -116,6 +120,15 @@ gpu_is_arl() {  # Intel Arrow Lake (Core Ultra 200S/HX/H graphics): PCI device 0
    case "$dev" in 0x7d67|0x7dd1|0x7d41|0x7d51|0x7d45) return 0 ;; esac
    return 1
  }
@@ -47,7 +52,7 @@ index 1c1825a..12dd7c3 100755
  tuning_on() {
    case "$MACBOX_GPU_TUNING" in
      on) return 0 ;; off) return 1 ;;
-@@ -125,8 +135,8 @@ tuning_on() {
+@@ -125,8 +138,8 @@ tuning_on() {
  # Coherent with the switches measured on top of it, the build that runs day to day on the Arrow
  # Lake iGPU ("production I", docs/performance.md): metal2vulkan's live lines, then Reims's switches
  # (each of the file-named ones is on while its file exists, so it can be flipped without a restart).
@@ -58,7 +63,7 @@ index 1c1825a..12dd7c3 100755
  coherent_on() {  # auto: on with the Arrow Lake iGPU it was measured on
    case "$MACBOX_COHERENT" in
      on) return 0 ;; off) return 1 ;;
-@@ -146,40 +156,54 @@ apply_tuning() {  # before each start
+@@ -146,40 +159,54 @@ apply_tuning() {  # before each start
      local env=(--env "M2V_LIVE=$live" --env REIMS_VGPU_PRIVATE_SKIP_PAGE_UP=1)
      if gpu_is_arl; then env+=(--env "M2V_ARL_FACTS=$ARL_FACTS"); else env+=(--env "M2V_ARL_FACTS="); fi
      if coherent_on; then
@@ -126,25 +131,63 @@ index 1c1825a..12dd7c3 100755
      ctl set "$MACBOX_VM" "${env[@]}" >/dev/null
    fi
  }
-@@ -677,6 +701,8 @@ PY
+@@ -189,7 +216,7 @@ qemu_extra() {  # the network (passt, SSH forwarded by Docker) and the disk's op
+   mac=$(cat "$RUN/mac")
+   for a in -netdev '{"type":"passt","id":"net0","tcp-ports":[{"str":"22"}],"ipv6":false}' \
+     -device "virtio-net-pci,netdev=net0,id=net0,mac=$mac,addr=0x3" \
+-    -set "drive.disk.cache=$MACBOX_DISK_CACHE" -set drive.disk.discard=unmap; do
++    -set "drive.disk.cache=$MACBOX_DISK_CACHE" -set "drive.disk.discard=$MACBOX_DISK_DISCARD"; do
+     out+=("$(printf '%q' "$a")")
+   done
+   # QEMU 0015: do not send unchanged keyboard reports at idle. Only a build with the patch has the
+@@ -231,6 +258,8 @@ MACBOX_RESOLUTION=$MACBOX_RESOLUTION
+ MACBOX_REFRESH=$MACBOX_REFRESH
+ # Host CPUs to pin QEMU to (taskset list, e.g. 0-7 for the performance cores); empty: no pinning
+ MACBOX_CPUSET=$MACBOX_CPUSET
++MACBOX_CPU_SHARES=$MACBOX_CPU_SHARES
++MACBOX_CGROUP_PARENT=$MACBOX_CGROUP_PARENT
+ # Host CPUs for macbox build (taskset list, e.g. the efficiency cores); empty: all
+ MACBOX_BUILD_CPUSET=${MACBOX_BUILD_CPUSET:-}
+ MACBOX_RENDER_NODE=${node:-$MACBOX_RENDER_NODE}
+@@ -676,7 +705,10 @@ PY
+ }
  
  coherent_state() {
-   if ! coherent_on || ! tuning_on; then echo "off (MACBOX_COHERENT=on to turn it on)"
+-  if ! coherent_on || ! tuning_on; then echo "off (MACBOX_COHERENT=on to turn it on)"
++  if ! tuning_on; then echo "off (upstream Reims build; legacy Coherent patch applies only to -macbox builds)"
++  elif ! coherent_on; then echo "off (MACBOX_COHERENT=on to turn it on)"
 +  elif grep -qx 'surface_coherent=0' "$RUN/live.conf" 2>/dev/null; then
 +    echo "off (pipeline tuning on, no VK_EXT_host_image_copy)"
    elif [ -e "$RUN/coherent/coherent.running" ] && ! vm_running; then
      echo "on, but held off: the last coherent run did not end well (macbox coherent reset)"
    else echo "on"; fi
 diff --git a/src/container/build-reims.sh b/src/container/build-reims.sh
-index a817641..f9e6c94 100755
+index a817641..9c0e9b8 100755
 --- a/src/container/build-reims.sh
 +++ b/src/container/build-reims.sh
-@@ -43,9 +43,14 @@ fi
+@@ -15,12 +15,13 @@
+ set -euo pipefail
+ : "${MACBOX_HOME:?}" "${MACBOX_REPO:?}"
+ . "$MACBOX_REPO/src/versions.env"
+-UPSTREAM=0 SWITCH=1
++UPSTREAM=0 LATEST=0 SWITCH=1
+ for a in "$@"; do
+   case "$a" in
+     --upstream) UPSTREAM=1 ;;
++    --latest) LATEST=1 ;;
+     --no-switch) SWITCH=0 ;;
+-    *) echo "usage: build-reims.sh [--upstream] [--no-switch]" >&2; exit 2 ;;
++    *) echo "usage: build-reims.sh [--upstream [--latest]] [--no-switch]" >&2; exit 2 ;;
+   esac
+ done
+ say() { printf '== %s %s\n' "$(date +%H:%M:%S)" "$*"; }
+@@ -43,9 +44,15 @@ fi
  checkout() {
    local dir=$1 repo=$2 ref=$3
    [ -d "$dir/.git" ] || git clone -q "$repo" "$dir"
 +  git -C "$dir" remote set-url origin "$repo"
    git -C "$dir" am --abort >/dev/null 2>&1 || true
++  rm -rf "$dir/.git/rebase-apply"
    git -C "$dir" fetch -q origin "$ref" 2>/dev/null || git -C "$dir" fetch -q origin
 -  git -C "$dir" checkout -q -f --detach "$ref"
 +  if [ "$ref" = "master" ] || [ "$ref" = "main" ]; then
@@ -155,14 +198,17 @@ index a817641..f9e6c94 100755
    git -C "$dir" reset -q --hard
  }
  apply() {  # apply <dir> <patch dir>
-@@ -59,9 +64,13 @@ apply() {  # apply <dir> <patch dir>
+@@ -59,9 +66,15 @@ apply() {  # apply <dir> <patch dir>
  
  R="$SRC/reims-vgpu"
  if [ "$UPSTREAM" = 1 ]; then
 -  say "Reims vGPU: master, no patches"
-+  say "Reims vGPU: master (+ upstream Linux 7.0 no-collapse patches if present)"
-   checkout "$R" "$REIMS_REPO" master
+-  checkout "$R" "$REIMS_REPO" master
 -  git -C "$R" submodule update -q --init --depth 1 vendor/qemu || git -C "$R" submodule update -q --init vendor/qemu
++  UREF="${UPSTREAM_REIMS_REF:-master}"
++  [ "$LATEST" = 1 ] && UREF=master
++  say "Reims vGPU: upstream ${UREF:0:12} (+ upstream-reims / upstream-qemu patches if present)"
++  checkout "$R" "$REIMS_REPO" "$UREF"
 +  [ -d "$MACBOX_REPO/src/patches/upstream-reims" ] && apply "$R" "$MACBOX_REPO/src/patches/upstream-reims"
 +  rm -rf "$R/.git/modules/vendor/qemu/rebase-apply"
 +  git -C "$R/vendor/qemu" reset -q --hard >/dev/null 2>&1 || true
@@ -171,7 +217,7 @@ index a817641..f9e6c94 100755
    SUFFIX=-upstream
  else
    say "Reims vGPU ${REIMS_REF:0:7} + patches/reims-vgpu"
-@@ -101,21 +110,29 @@ PC="$TARGET/dist-vulkan/lib/pkgconfig"
+@@ -101,21 +114,29 @@ PC="$TARGET/dist-vulkan/lib/pkgconfig"
  [ -f "$PC/reims-vgpu.pc" ] || { echo "the library's build left no $PC/reims-vgpu.pc" >&2; exit 1; }
  
  QB="$BUILD/qemu"
@@ -248,23 +294,23 @@ index 5ebfdb1..6d1ada4 100755
  
 diff --git a/src/patches/upstream-qemu/0001-reims-graphics-skip-MADV_COLLAPSE-on-Linux-7.2-and-a.patch b/src/patches/upstream-qemu/0001-reims-graphics-skip-MADV_COLLAPSE-on-Linux-7.2-and-a.patch
 new file mode 100644
-index 0000000..6c9b210
+index 0000000..2341b0d
 --- /dev/null
 +++ b/src/patches/upstream-qemu/0001-reims-graphics-skip-MADV_COLLAPSE-on-Linux-7.2-and-a.patch
-@@ -0,0 +1,83 @@
-+From f0db1fd877bf4db353ce77cb62b140a3c950ecc7 Mon Sep 17 00:00:00 2001
-+From: minpeter <minpeterx@gmail.com>
-+Date: Fri, 27 Nov 2026 16:29:56 +0900
-+Subject: [PATCH] reims-graphics: skip MADV_COLLAPSE on Linux < 7.2 and allow
-+ shmem_enabled=[never] (reims-vgpu#185)
+@@ -0,0 +1,112 @@
++From 694f05ff4901b2bbc377d2ebbf5b3089f651fb7f Mon Sep 17 00:00:00 2001
++From: minpeter <minpeter@users.noreply.github.com>
++Date: Fri, 27 Nov 2026 08:35:11 +0000
++Subject: [PATCH] reims-graphics: skip MADV_COLLAPSE on Linux < 7.2 and verify
++ shmem THP/mTHP disabled (reims-vgpu#185)
 +
 +---
-+ backends/hostmem.c              | 12 ++++++++++++
-+ hw/display/reims-graphics-pci.c | 21 ++++++++++++++++++++-
-+ 2 files changed, 32 insertions(+), 1 deletion(-)
++ backends/hostmem.c              | 14 ++++++++++
++ hw/display/reims-graphics-pci.c | 48 ++++++++++++++++++++++++++++++++-
++ 2 files changed, 61 insertions(+), 1 deletion(-)
 +
 +diff --git a/backends/hostmem.c b/backends/hostmem.c
-+index d5fa574..384afb6 100644
++index d5fa5747db..b21e78712b 100644
 +--- a/backends/hostmem.c
 ++++ b/backends/hostmem.c
 +@@ -24,6 +24,9 @@
@@ -277,10 +323,11 @@ index 0000000..6c9b210
 + #include "qemu/error-report.h"
 + #include "qemu/units.h"
 + #include "hw/core/qdev.h"
-+@@ -364,6 +367,15 @@ static void host_memory_backend_collapse(HostMemoryBackend *backend,
++@@ -364,6 +367,17 @@ static void host_memory_backend_collapse(HostMemoryBackend *backend,
 +     int64_t t0;
 +     int err = 0;
 + 
+++#ifdef CONFIG_LINUX
 ++    /* Skip MADV_COLLAPSE on Linux < 7.2: udmabuf over 2 MiB shmem folios
 ++     * produces malformed scatterlists on AMD GPUs (reims-vgpu#185, Linux 5bf888673e0d). */
 ++    {
@@ -290,22 +337,49 @@ index 0000000..6c9b210
 ++            return;
 ++        }
 ++    }
+++#endif
 +     /* A 2 MiB page is a huge page only over 4 KiB base pages. */
 +     if (!backend->prealloc || !backend->share ||
 +         (async && backend->prealloc_context) ||
 +diff --git a/hw/display/reims-graphics-pci.c b/hw/display/reims-graphics-pci.c
-+index db10858..773471d 100644
++index db10858b65..15e0dc2271 100644
 +--- a/hw/display/reims-graphics-pci.c
 ++++ b/hw/display/reims-graphics-pci.c
-+@@ -2457,6 +2457,24 @@ static void reims_graphics_pci_at_exit(void)
++@@ -2457,6 +2457,51 @@ static void reims_graphics_pci_at_exit(void)
 +  * large pages is malformed, so an AMD GPU's import binds the wrong pages
 +  * (qemu_linux_release_meets_floor; reims-vgpu issue 185). True off Linux.
 +  */
+++#ifdef CONFIG_LINUX
 ++static bool reims_graphics_shmem_thp_disabled(void)
 ++{
+++    const char *thp_dir = "/sys/kernel/mm/transparent_hugepage";
 ++    g_autofree char *s = NULL;
-++    return g_file_get_contents("/sys/kernel/mm/transparent_hugepage/shmem_enabled", &s, NULL, NULL)
-++        && (strstr(s, "[never]") != NULL || strstr(s, "[deny]") != NULL);
+++    g_autoptr(GDir) dir = NULL;
+++    const char *name;
+++
+++    if (!g_file_get_contents("/sys/kernel/mm/transparent_hugepage/shmem_enabled", &s, NULL, NULL) ||
+++        (strstr(s, "[never]") == NULL && strstr(s, "[deny]") == NULL)) {
+++        return false;
+++    }
+++    dir = g_dir_open(thp_dir, 0, NULL);
+++    if (!dir) {
+++        return false;
+++    }
+++    while ((name = g_dir_read_name(dir)) != NULL) {
+++        if (!g_str_has_prefix(name, "hugepages-")) {
+++            continue;
+++        }
+++        g_autofree char *p = g_build_filename(thp_dir, name, "shmem_enabled", NULL);
+++        g_autofree char *m = NULL;
+++        if (g_file_test(p, G_FILE_TEST_EXISTS)) {
+++            if (!g_file_get_contents(p, &m, NULL, NULL) ||
+++                (strstr(m, "[never]") == NULL && strstr(m, "[deny]") == NULL &&
+++                 strstr(m, "[inherit]") == NULL)) {
+++                return false;
+++            }
+++        }
+++    }
+++    return true;
 ++}
 ++
 ++static bool reims_graphics_release_at_least(const char *release, unsigned long want_maj, unsigned long want_min)
@@ -318,11 +392,12 @@ index 0000000..6c9b210
 ++    min = strtoul(end + 1, &end, 10);
 ++    return maj > want_maj || (maj == want_maj && min >= want_min);
 ++}
+++#endif
 ++
 + static bool reims_graphics_linux_floor(Error **errp)
 + {
 + #ifdef CONFIG_LINUX
-+@@ -2465,7 +2483,8 @@ static bool reims_graphics_linux_floor(Error **errp)
++@@ -2465,7 +2510,8 @@ static bool reims_graphics_linux_floor(Error **errp)
 +     if (uname(&uts) != 0) {
 +         pstrcpy(uts.release, sizeof(uts.release), "unknown");
 +     }
@@ -333,7 +408,7 @@ index 0000000..6c9b210
 +                    "Linux 7.2 or later: before 7.2 a udmabuf over large pages "
 +                    "is malformed, and an AMD GPU is bound to the wrong pages "
 +-- 
-+2.53.0
++2.55.0
 +
 diff --git a/src/patches/upstream-qemu/0002-usb-kbd-x-ignore-idle-an-idle-keyboard-reports-only-on.patch b/src/patches/upstream-qemu/0002-usb-kbd-x-ignore-idle-an-idle-keyboard-reports-only-on.patch
 new file mode 100644
@@ -457,32 +532,57 @@ index 0000000..02abe89
 +
 diff --git a/src/patches/upstream-reims/0001-reims-ctl-allow-Linux-6.13-when-shmem_enabled-is-nev.patch b/src/patches/upstream-reims/0001-reims-ctl-allow-Linux-6.13-when-shmem_enabled-is-nev.patch
 new file mode 100644
-index 0000000..3406ba6
+index 0000000..c2a5cc3
 --- /dev/null
 +++ b/src/patches/upstream-reims/0001-reims-ctl-allow-Linux-6.13-when-shmem_enabled-is-nev.patch
-@@ -0,0 +1,34 @@
-+From 54a0ca4d767828c6d95f9565a829928a6ac66ed0 Mon Sep 17 00:00:00 2001
-+From: minpeter <minpeterx@gmail.com>
-+Date: Fri, 27 Nov 2026 16:30:26 +0900
-+Subject: [PATCH] reims-ctl: allow Linux >= 6.13 when shmem_enabled is
-+ [never]/[deny] (paired with no MADV_COLLAPSE)
+@@ -0,0 +1,66 @@
++From 75151cda796b48f4ae108a541a7e0f53c289f0bb Mon Sep 17 00:00:00 2001
++From: minpeter <minpeter@users.noreply.github.com>
++Date: Fri, 27 Nov 2026 08:34:48 +0000
++Subject: [PATCH] reims-ctl: allow Linux >= 6.13 when shmem THP and per-size
++ mTHP are disabled
 +
 +---
-+ crates/reims-ctl/src/runtime.rs | 9 ++++++++-
-+ 1 file changed, 8 insertions(+), 1 deletion(-)
++ crates/reims-ctl/src/runtime.rs | 38 +++++++++++++++++++++++++++++++--
++ 2 files changed, 37 insertions(+), 3 deletions(-)
 +
 +diff --git a/crates/reims-ctl/src/runtime.rs b/crates/reims-ctl/src/runtime.rs
-+index 4361c5e..ba4db2d 100644
++index 4361c5e0a..afc8c782d 100644
 +--- a/crates/reims-ctl/src/runtime.rs
 ++++ b/crates/reims-ctl/src/runtime.rs
-+@@ -164,8 +164,15 @@ fn kernel_version(release: &str) -> Option<(u32, u32)> {
++@@ -164,13 +164,47 @@ fn kernel_version(release: &str) -> Option<(u32, u32)> {
 + }
 + 
 + /// Why a kernel of version `v` runs no VM on reims-vgpu's GPU, if it does not ([`MIN_LINUX`]).
 ++fn shmem_thp_disabled() -> bool {
-++    std::fs::read_to_string("/sys/kernel/mm/transparent_hugepage/shmem_enabled")
-++        .map(|s| s.contains("[never]") || s.contains("[deny]"))
-++        .unwrap_or(false)
+++    let top = match std::fs::read_to_string("/sys/kernel/mm/transparent_hugepage/shmem_enabled") {
+++        Ok(s) if s.contains("[never]") || s.contains("[deny]") => true,
+++        _ => return false,
+++    };
+++    if !top {
+++        return false;
+++    }
+++    let entries = match std::fs::read_dir("/sys/kernel/mm/transparent_hugepage") {
+++        Ok(e) => e,
+++        Err(_) => return false,
+++    };
+++    for entry in entries.flatten() {
+++        let name = entry.file_name();
+++        let Some(name) = name.to_str() else { continue };
+++        if !name.starts_with("hugepages-") {
+++            continue;
+++        }
+++        let path = entry.path().join("shmem_enabled");
+++        if path.exists() {
+++            let ok = std::fs::read_to_string(&path)
+++                .map(|s| s.contains("[never]") || s.contains("[deny]") || s.contains("[inherit]"))
+++                .unwrap_or(false);
+++            if !ok {
+++                return false;
+++            }
+++        }
+++    }
+++    true
 ++}
 ++
 + pub fn kernel_problem(v: (u32, u32)) -> Option<String> {
@@ -492,38 +592,55 @@ index 0000000..3406ba6
 +         let min = format!("{}.{}", MIN_LINUX.0, MIN_LINUX.1);
 +         format!(
 +             "this host runs Linux {}.{}, and a VM on reims-vgpu's GPU needs Linux {min} or later: \
++              before {min} a udmabuf over large pages is malformed, and an AMD GPU is bound to the \
++-             wrong pages of the guest's memory. Install a newer kernel, then start the VM again",
+++             wrong pages of the guest's memory. Install a newer kernel (or on Linux >= 6.13, set \
+++             transparent_hugepage/shmem_enabled=never with per-size mTHP shmem_enabled=never|inherit), \
+++             then start the VM again",
++             v.0, v.1
++         )
++     })
 +-- 
 +2.53.0
-+
 diff --git a/src/patches/upstream-reims/0002-pool-extend-RELEASE_DELAY-to-120s-to-prevent-KVM-mem.patch b/src/patches/upstream-reims/0002-pool-extend-RELEASE_DELAY-to-120s-to-prevent-KVM-mem.patch
 new file mode 100644
-index 0000000..0756aaa
+index 0000000..d817eb7
 --- /dev/null
 +++ b/src/patches/upstream-reims/0002-pool-extend-RELEASE_DELAY-to-120s-to-prevent-KVM-mem.patch
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,44 @@
 +From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 +From: minpeter <minpeter@users.noreply.github.com>
-+Date: Fri, 27 Nov 2026 16:40:00 +0900
-+Subject: [PATCH 2/2] pool: extend RELEASE_DELAY to 120s to prevent KVM memslot
-+ thrashing
++Date: Fri, 27 Nov 2026 17:35:00 +0900
++Subject: [PATCH 2/2] pool: raise HEADROOM to 128 MiB and RELEASE_DELAY to 120s
++ to prevent KVM memslot thrashing
 +
-+Under active macOS desktop and iOS Simulator bursts, the default 5 s
-+RELEASE_DELAY causes hundreds of KVM memslot teardowns and re-maps
-+(334 mapped / 327 returned in 29 min on RX 570), each triggering KVM
-+SRCU synchronization and TDP/TLB shootdowns across all vCPUs.
++Under active macOS desktop and iOS Simulator bursts, the default 64 MiB
++HEADROOM (4 x 16 MiB pieces) and 5 s RELEASE_DELAY cause frequent KVM
++memslot teardowns and re-maps (334/327 in 29 min with defaults; still
++67/60 in 34 min with 64 MiB + 120 s), each triggering KVM SRCU
++synchronization and nested TDP/TLB shootdowns across all vCPUs.
 +
-+Extending RELEASE_DELAY to 120 s keeps hot Shared pool blocks mapped
-+across interactive bursts while still reclaiming idle blocks after two
-+minutes of real inactivity. Unit tests construct pools via
-+Pool::with_delay with short synthetic delays and remain unaffected.
++Raising HEADROOM to 128 MiB (8 x 16 MiB pieces) alongside RELEASE_DELAY=120 s
++absorbs simulator + benchmark allocation bursts without dropping hot
++memslots, while still reclaiming excess blocks after two minutes of idle.
++Unit tests pass synthetic delays via Pool::with_delay and remain unaffected.
 +---
-+ crates/reims-vgpu/src/pool.rs | 2 +-
-+ 1 file changed, 1 insertion(+), 1 deletion(-)
++ crates/reims-vgpu/src/pool.rs | 4 ++--
++ 1 file changed, 2 insertions(+), 2 deletions(-)
 +
 +diff --git a/crates/reims-vgpu/src/pool.rs b/crates/reims-vgpu/src/pool.rs
 +index 1111111..2222222 100644
 +--- a/crates/reims-vgpu/src/pool.rs
 ++++ b/crates/reims-vgpu/src/pool.rs
++@@ -229,7 +229,7 @@ pub const BLOCK_LEN: u64 = metal2vulkan_runtime::MemoryClass::Shared.block_len()
++ /// and a Radeon 780M, walks of the desktop, browser scroll, WebGL and 4K video, a GL scene and
++ /// two 3D benchmarks raised the guest's carved memory by at most 28 MiB net within a window, and
++ /// no take waited on a growth, with one 64 MiB piece kept (**measured**, 11-19).
++-pub const HEADROOM: u64 = 64 << 20;
+++pub const HEADROOM: u64 = 128 << 20;
++ 
++ /// The alignment of a piece's guest physical address and of a pool's range: 2 MiB, a large page of
++ /// the guest's and of the hypervisors' second-level tables. A piece's length need not be a multiple
 +@@ -240,7 +240,7 @@ pub const PIECE_ALIGN: u64 = 2 << 20;
 + 
 + /// How long a piece stays empty, with a lower piece empty too, before its block goes back to the
@@ -535,3 +652,17 @@ index 0000000..0756aaa
 + /// `MemoryClass`).
 +-- 
 +2.53.0
+diff --git a/src/versions.env b/src/versions.env
+index f478d42..c9ebbce 100644
+--- a/src/versions.env
++++ b/src/versions.env
+@@ -5,6 +5,9 @@
+ # master instead, with no patches.
+ REIMS_REPO=https://github.com/steelbrain/reims-vgpu
+ REIMS_REF=7198fe60c9df14593e86d090cb4640c3e45ac65b
++# Pinned upstream Reims vGPU commit for `macbox build --upstream` (pairs with metal2vulkan fc9c9991
++# via Cargo.lock and native ReimsGraphics.kext VA-API VideoToolbox; --latest overrides to master).
++UPSTREAM_REIMS_REF=bef77deafdf4d057a06133743fbb872c180395e0
+ # vendor/qemu (github.com/steelbrain/qemu-reims-vgpu)
+ QEMU_REF=bd95509aa307f48b13fe8497d8a1b64267cb4c3e
+ M2V_REPO=https://github.com/steelbrain/metal2vulkan

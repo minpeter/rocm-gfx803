@@ -1,26 +1,36 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: minpeter <minpeter@users.noreply.github.com>
-Date: Fri, 27 Nov 2026 16:40:00 +0900
-Subject: [PATCH 2/2] pool: extend RELEASE_DELAY to 120s to prevent KVM memslot
- thrashing
+Date: Fri, 27 Nov 2026 17:35:00 +0900
+Subject: [PATCH 2/2] pool: raise HEADROOM to 128 MiB and RELEASE_DELAY to 120s
+ to prevent KVM memslot thrashing
 
-Under active macOS desktop and iOS Simulator bursts, the default 5 s
-RELEASE_DELAY causes hundreds of KVM memslot teardowns and re-maps
-(334 mapped / 327 returned in 29 min on RX 570), each triggering KVM
-SRCU synchronization and TDP/TLB shootdowns across all vCPUs.
+Under active macOS desktop and iOS Simulator bursts, the default 64 MiB
+HEADROOM (4 x 16 MiB pieces) and 5 s RELEASE_DELAY cause frequent KVM
+memslot teardowns and re-maps (334/327 in 29 min with defaults; still
+67/60 in 34 min with 64 MiB + 120 s), each triggering KVM SRCU
+synchronization and nested TDP/TLB shootdowns across all vCPUs.
 
-Extending RELEASE_DELAY to 120 s keeps hot Shared pool blocks mapped
-across interactive bursts while still reclaiming idle blocks after two
-minutes of real inactivity. Unit tests construct pools via
-Pool::with_delay with short synthetic delays and remain unaffected.
+Raising HEADROOM to 128 MiB (8 x 16 MiB pieces) alongside RELEASE_DELAY=120 s
+absorbs simulator + benchmark allocation bursts without dropping hot
+memslots, while still reclaiming excess blocks after two minutes of idle.
+Unit tests pass synthetic delays via Pool::with_delay and remain unaffected.
 ---
- crates/reims-vgpu/src/pool.rs | 2 +-
- 1 file changed, 1 insertion(+), 1 deletion(-)
+ crates/reims-vgpu/src/pool.rs | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
 
 diff --git a/crates/reims-vgpu/src/pool.rs b/crates/reims-vgpu/src/pool.rs
 index 1111111..2222222 100644
 --- a/crates/reims-vgpu/src/pool.rs
 +++ b/crates/reims-vgpu/src/pool.rs
+@@ -229,7 +229,7 @@ pub const BLOCK_LEN: u64 = metal2vulkan_runtime::MemoryClass::Shared.block_len()
+ /// and a Radeon 780M, walks of the desktop, browser scroll, WebGL and 4K video, a GL scene and
+ /// two 3D benchmarks raised the guest's carved memory by at most 28 MiB net within a window, and
+ /// no take waited on a growth, with one 64 MiB piece kept (**measured**, 11-19).
+-pub const HEADROOM: u64 = 64 << 20;
++pub const HEADROOM: u64 = 128 << 20;
+ 
+ /// The alignment of a piece's guest physical address and of a pool's range: 2 MiB, a large page of
+ /// the guest's and of the hypervisors' second-level tables. A piece's length need not be a multiple
 @@ -240,7 +240,7 @@ pub const PIECE_ALIGN: u64 = 2 << 20;
  
  /// How long a piece stays empty, with a lower piece empty too, before its block goes back to the

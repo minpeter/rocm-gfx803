@@ -1,5 +1,16 @@
+From 694f05ff4901b2bbc377d2ebbf5b3089f651fb7f Mon Sep 17 00:00:00 2001
+From: minpeter <minpeter@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 08:35:11 +0000
+Subject: [PATCH] reims-graphics: skip MADV_COLLAPSE on Linux < 7.2 and verify
+ shmem THP/mTHP disabled (reims-vgpu#185)
+
+---
+ backends/hostmem.c              | 14 ++++++++++
+ hw/display/reims-graphics-pci.c | 48 ++++++++++++++++++++++++++++++++-
+ 2 files changed, 61 insertions(+), 1 deletion(-)
+
 diff --git a/backends/hostmem.c b/backends/hostmem.c
-index d5fa5747db..384afb631d 100644
+index d5fa5747db..b21e78712b 100644
 --- a/backends/hostmem.c
 +++ b/backends/hostmem.c
 @@ -24,6 +24,9 @@
@@ -12,10 +23,11 @@ index d5fa5747db..384afb631d 100644
  #include "qemu/error-report.h"
  #include "qemu/units.h"
  #include "hw/core/qdev.h"
-@@ -364,6 +367,15 @@ static void host_memory_backend_collapse(HostMemoryBackend *backend,
+@@ -364,6 +367,17 @@ static void host_memory_backend_collapse(HostMemoryBackend *backend,
      int64_t t0;
      int err = 0;
  
++#ifdef CONFIG_LINUX
 +    /* Skip MADV_COLLAPSE on Linux < 7.2: udmabuf over 2 MiB shmem folios
 +     * produces malformed scatterlists on AMD GPUs (reims-vgpu#185, Linux 5bf888673e0d). */
 +    {
@@ -25,22 +37,49 @@ index d5fa5747db..384afb631d 100644
 +            return;
 +        }
 +    }
++#endif
      /* A 2 MiB page is a huge page only over 4 KiB base pages. */
      if (!backend->prealloc || !backend->share ||
          (async && backend->prealloc_context) ||
 diff --git a/hw/display/reims-graphics-pci.c b/hw/display/reims-graphics-pci.c
-index db10858b65..773471d926 100644
+index db10858b65..15e0dc2271 100644
 --- a/hw/display/reims-graphics-pci.c
 +++ b/hw/display/reims-graphics-pci.c
-@@ -2457,6 +2457,24 @@ static void reims_graphics_pci_at_exit(void)
+@@ -2457,6 +2457,51 @@ static void reims_graphics_pci_at_exit(void)
   * large pages is malformed, so an AMD GPU's import binds the wrong pages
   * (qemu_linux_release_meets_floor; reims-vgpu issue 185). True off Linux.
   */
++#ifdef CONFIG_LINUX
 +static bool reims_graphics_shmem_thp_disabled(void)
 +{
++    const char *thp_dir = "/sys/kernel/mm/transparent_hugepage";
 +    g_autofree char *s = NULL;
-+    return g_file_get_contents("/sys/kernel/mm/transparent_hugepage/shmem_enabled", &s, NULL, NULL)
-+        && (strstr(s, "[never]") != NULL || strstr(s, "[deny]") != NULL);
++    g_autoptr(GDir) dir = NULL;
++    const char *name;
++
++    if (!g_file_get_contents("/sys/kernel/mm/transparent_hugepage/shmem_enabled", &s, NULL, NULL) ||
++        (strstr(s, "[never]") == NULL && strstr(s, "[deny]") == NULL)) {
++        return false;
++    }
++    dir = g_dir_open(thp_dir, 0, NULL);
++    if (!dir) {
++        return false;
++    }
++    while ((name = g_dir_read_name(dir)) != NULL) {
++        if (!g_str_has_prefix(name, "hugepages-")) {
++            continue;
++        }
++        g_autofree char *p = g_build_filename(thp_dir, name, "shmem_enabled", NULL);
++        g_autofree char *m = NULL;
++        if (g_file_test(p, G_FILE_TEST_EXISTS)) {
++            if (!g_file_get_contents(p, &m, NULL, NULL) ||
++                (strstr(m, "[never]") == NULL && strstr(m, "[deny]") == NULL &&
++                 strstr(m, "[inherit]") == NULL)) {
++                return false;
++            }
++        }
++    }
++    return true;
 +}
 +
 +static bool reims_graphics_release_at_least(const char *release, unsigned long want_maj, unsigned long want_min)
@@ -53,11 +92,12 @@ index db10858b65..773471d926 100644
 +    min = strtoul(end + 1, &end, 10);
 +    return maj > want_maj || (maj == want_maj && min >= want_min);
 +}
++#endif
 +
  static bool reims_graphics_linux_floor(Error **errp)
  {
  #ifdef CONFIG_LINUX
-@@ -2465,7 +2483,8 @@ static bool reims_graphics_linux_floor(Error **errp)
+@@ -2465,7 +2510,8 @@ static bool reims_graphics_linux_floor(Error **errp)
      if (uname(&uts) != 0) {
          pstrcpy(uts.release, sizeof(uts.release), "unknown");
      }
@@ -67,3 +107,6 @@ index db10858b65..773471d926 100644
          error_setg(errp, "%s: this host runs Linux %s, and the device needs "
                     "Linux 7.2 or later: before 7.2 a udmabuf over large pages "
                     "is malformed, and an AMD GPU is bound to the wrong pages "
+-- 
+2.55.0
+

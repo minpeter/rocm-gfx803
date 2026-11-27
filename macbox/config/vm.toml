@@ -1,7 +1,7 @@
 name = "mac"
 profile = "q35-x86_64"
 cpus = 12
-memory_mib = 24576
+memory_mib = 16384
 disk = "disk.qcow2"
 disk_format = "qcow2"
 stop_timeout_secs = 90
@@ -13,7 +13,7 @@ extra_args = [
     "-set",
     "drive.disk.cache=none",
     "-set",
-    "drive.disk.discard=unmap",
+    "drive.disk.discard=ignore",
     "-global",
     "usb-kbd.x-ignore-idle=on",
 ]
