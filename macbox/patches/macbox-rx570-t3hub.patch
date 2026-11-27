@@ -1,16 +1,91 @@
 diff --git a/macbox b/macbox
-index 1c1825a..90741df 100755
+index 1c1825a..bb7e4e0 100755
 --- a/macbox
 +++ b/macbox
-@@ -166,7 +166,7 @@ group_deadline_us=500
- group_keep=0
- group_events=0
+@@ -116,6 +116,15 @@ gpu_is_arl() {  # Intel Arrow Lake (Core Ultra 200S/HX/H graphics): PCI device 0
+   case "$dev" in 0x7d67|0x7dd1|0x7d41|0x7d51|0x7d45) return 0 ;; esac
+   return 1
+ }
++gpu_is_amd() {  # AMD GPU on MACBOX_RENDER_NODE (Mesa RADV)
++  local vendor
++  vendor=$(cat "/sys/class/drm/$(basename "$MACBOX_RENDER_NODE")/device/vendor" 2>/dev/null || true)
++  [ "$vendor" = "0x1002" ]
++}
++gpu_has_host_image_copy() {  # VK_EXT_host_image_copy on the hardware GPU (required for Coherent traps)
++  gpu_is_arl && return 0
++  docker exec "$MACBOX_CONTAINER" sh -c 'vulkaninfo 2>/dev/null | awk "/^GPU[0-9]+:/{f=1; hw=1} /deviceName.*llvmpipe/{hw=0} f && hw && /VK_EXT_host_image_copy/{found=1} END{exit !found}"' 2>/dev/null
++}
+ tuning_on() {
+   case "$MACBOX_GPU_TUNING" in
+     on) return 0 ;; off) return 1 ;;
+@@ -125,8 +134,8 @@ tuning_on() {
+ # Coherent with the switches measured on top of it, the build that runs day to day on the Arrow
+ # Lake iGPU ("production I", docs/performance.md): metal2vulkan's live lines, then Reims's switches
+ # (each of the file-named ones is on while its file exists, so it can be flipped without a restart).
+-COHERENT_LIVE="surface_lazy surface_lazy_scoped surface_lazy_max_texels surface_coherent surface_twin_reader_first surface_coherent_own_back surface_lazy_open_ids surface_twin_make_once inline_lazy inline_checks group_batches group_deadline_us group_keep group_events facts_on"
+-COHERENT_ENV="REIMS_VGPU_CENSUS REIMS_VGPU_COHERENT REIMS_VGPU_CENSUS_FLUSH_MS REIMS_VGPU_GROUPED REIMS_VGPU_STAGED_PAGE_UP REIMS_VGPU_STAGED_ZERO REIMS_VGPU_PIPELINE_EXEC REIMS_VGPU_IRQ_MODERATE"
++COHERENT_LIVE="surface_lazy surface_lazy_scoped surface_lazy_min_texels surface_lazy_max_texels surface_coherent surface_twin_reader_first surface_coherent_own_back surface_lazy_open_ids surface_twin_make_once inline_lazy inline_checks group_batches group_deadline_us group_keep group_events group_wake facts_on"
++COHERENT_ENV="REIMS_VGPU_CENSUS REIMS_VGPU_COHERENT REIMS_VGPU_CENSUS_FLUSH_MS REIMS_VGPU_GROUPED REIMS_VGPU_STAGED_PAGE_UP REIMS_VGPU_STAGED_ZERO REIMS_VGPU_PIPELINE_EXEC REIMS_VGPU_IRQ_MODERATE APPLE_GFX_IRQFD APPLE_GFX_IOEVENTFD MESA_VK_ENABLE_SUBMIT_THREAD REIMS_VGPU_RENDER_LOWERING"
+ coherent_on() {  # auto: on with the Arrow Lake iGPU it was measured on
+   case "$MACBOX_COHERENT" in
+     on) return 0 ;; off) return 1 ;;
+@@ -146,32 +155,44 @@ apply_tuning() {  # before each start
+     local env=(--env "M2V_LIVE=$live" --env REIMS_VGPU_PRIVATE_SKIP_PAGE_UP=1)
+     if gpu_is_arl; then env+=(--env "M2V_ARL_FACTS=$ARL_FACTS"); else env+=(--env "M2V_ARL_FACTS="); fi
+     if coherent_on; then
+-      # QEMU's census traps the guest CPU's touches of the surfaces metal2vulkan renders in place.
+-      # A run that doesn't end well leaves coherent/coherent.running, and every later start then
+-      # boots without Coherent until that file is removed (macbox coherent reset).
+-      mkdir -p "$RUN/coherent" "$RUN/switches"
++      mkdir -p "$RUN/switches"
+       cat >>"$live" <<'LIVE'
+ surface_lazy=1
+ surface_lazy_scoped=1
+ surface_lazy_max_texels=6000000
+-surface_coherent=1
+ surface_twin_reader_first=1
+-surface_coherent_own_back=1
+ surface_lazy_open_ids=1
+ surface_twin_make_once=1
+ inline_lazy=1
+ inline_checks=1
+ group_batches=64
+ group_deadline_us=500
+-group_keep=0
+-group_events=0
  LIVE
 -      gpu_is_arl && echo 'facts_on=SubmissionsWithoutSignalsMerge' >>"$live"
-+      echo 'facts_on=SubmissionsWithoutSignalsMerge' >>"$live"
++      if gpu_is_arl; then
++        printf 'group_keep=0\ngroup_events=0\nfacts_on=SubmissionsWithoutSignalsMerge\n' >>"$live"
++        env+=(--env "MESA_VK_ENABLE_SUBMIT_THREAD=" --env "REIMS_VGPU_RENDER_LOWERING=")
++      elif gpu_is_amd; then
++        printf 'surface_lazy_min_texels=300000\ngroup_keep=1\ngroup_events=1\ngroup_wake=1\nfacts_on=SubmissionsWithoutSignalsMerge,DontCareStoreIsOneOfMetals,SampledFetchRecoversCodes,PointerImportsFollowTheirAddress\n' >>"$live"
++        env+=(--env MESA_VK_ENABLE_SUBMIT_THREAD=1 --env REIMS_VGPU_RENDER_LOWERING=worker)
++      else
++        printf 'group_keep=0\ngroup_events=0\n' >>"$live"
++        env+=(--env "MESA_VK_ENABLE_SUBMIT_THREAD=" --env "REIMS_VGPU_RENDER_LOWERING=")
++      fi
        for k in staged-page-up staged-zero pipeline-exec irq-moderate; do : >"$RUN/switches/$k"; done
-       env+=(--env "REIMS_VGPU_CENSUS=$RUN/coherent" --env REIMS_VGPU_COHERENT=1 --env REIMS_VGPU_CENSUS_FLUSH_MS=60000
-         --env REIMS_VGPU_GROUPED=1 --env "REIMS_VGPU_STAGED_PAGE_UP=$RUN/switches/staged-page-up"
+-      env+=(--env "REIMS_VGPU_CENSUS=$RUN/coherent" --env REIMS_VGPU_COHERENT=1 --env REIMS_VGPU_CENSUS_FLUSH_MS=60000
+-        --env REIMS_VGPU_GROUPED=1 --env "REIMS_VGPU_STAGED_PAGE_UP=$RUN/switches/staged-page-up"
++      env+=(--env REIMS_VGPU_GROUPED=1 --env "REIMS_VGPU_STAGED_PAGE_UP=$RUN/switches/staged-page-up"
+         --env "REIMS_VGPU_STAGED_ZERO=$RUN/switches/staged-zero" --env "REIMS_VGPU_PIPELINE_EXEC=$RUN/switches/pipeline-exec"
+-        --env "REIMS_VGPU_IRQ_MODERATE=$RUN/switches/irq-moderate")
++        --env "REIMS_VGPU_IRQ_MODERATE=$RUN/switches/irq-moderate"
++        --env APPLE_GFX_IRQFD=1 --env APPLE_GFX_IOEVENTFD=1)
++      # QEMU's census traps guest CPU touches of surfaces metal2vulkan keeps on the GPU; it
++      # requires VK_EXT_host_image_copy. Skip the 24 GiB userfaultfd KVM alias when absent.
++      if gpu_has_host_image_copy; then
++        mkdir -p "$RUN/coherent"
++        printf 'surface_coherent=1\nsurface_coherent_own_back=1\n' >>"$live"
++        env+=(--env "REIMS_VGPU_CENSUS=$RUN/coherent" --env REIMS_VGPU_COHERENT=1 --env REIMS_VGPU_CENSUS_FLUSH_MS=60000)
++      else
++        printf 'surface_coherent=0\n' >>"$live"
++        env+=(--env "REIMS_VGPU_CENSUS=" --env "REIMS_VGPU_COHERENT=" --env "REIMS_VGPU_CENSUS_FLUSH_MS=")
++      fi
+     else
+       for k in $COHERENT_ENV; do env+=(--env "$k="); done
+     fi
 diff --git a/src/guest/bin/build-serve-sim-x86.sh b/src/guest/bin/build-serve-sim-x86.sh
 index 5ebfdb1..6d1ada4 100755
 --- a/src/guest/bin/build-serve-sim-x86.sh

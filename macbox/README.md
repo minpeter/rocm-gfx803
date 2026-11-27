@@ -6,18 +6,21 @@ Production configuration, patches, and benchmark findings for running **macOS Ta
 
 ```text
 macbox/
-├── README.md                              # Architecture, tuning, benchmarks, and research notes
+├── README.md                              # Architecture, Council R1->Phase 2 tuning, benchmarks, and hardware limits
 ├── patches/
-│   ├── macbox-rx570-t3hub.patch           # Diff on 0xdaniell/macbox (5fbe5f5): SubmissionsWithoutSignalsMerge + expo-device-hub 0.26.1
-│   └── patch-vtwait-25g342.py             # Reproducible binary patcher for VtWaitPatch.kext (macOS 26.7.3 / 25G342)
+│   ├── macbox-rx570-t3hub.patch           # Diff on 0xdaniell/macbox (5fbe5f5): census-free RADV Polaris profile, IRQFD/IOEVENTFD, expo-device-hub 0.26.1
+│   └── patch-vtwait-25g342.py             # Hardened Mach-O binary patcher for VtWaitPatch.kext (macOS 26.7.3 / 25G342)
 ├── config/
 │   ├── macbox.env                         # 12 vCPU / 24 GiB / MACBOX_COHERENT=on / MACBOX_VIDEO=off
-│   ├── vm.toml                            # REIMS_VGPU_NON_APPLE_GPU="families,tile,imageblocks,rog,xr10", video_acceleration active
-│   └── live.conf                          # metal2vulkan live switches (incl. SubmissionsWithoutSignalsMerge + view_render_direct=1)
+│   ├── vm.toml                            # REIMS_VGPU_NON_APPLE_GPU, IRQFD/IOEVENTFD, MESA_VK_ENABLE_SUBMIT_THREAD, RENDER_LOWERING=worker
+│   └── live.conf                          # Census-free RADV live switches (4 DriverFacts, group_keep/events/wake, surface_lazy_min_texels=300000)
+├── guest/
+│   └── simlock-worker-launch.sh           # Guest LaunchAgent preflight wrapper (CoreSimulator readiness + safe stale lock cleanup)
 └── systemd/
-    ├── macbox.service                     # ~/.config/systemd/user/macbox.service
-    ├── simlock-port-firewall.sh           # /usr/local/sbin/simlock-port-firewall.sh (TCP 4701 -> lo + docker0 only)
-    └── simlock-port-firewall.service      # /etc/systemd/system/simlock-port-firewall.service
+    ├── macbox.service                     # ~/.config/systemd/user/macbox.service (Docker readiness loop + 300s graceful stop)
+    ├── udmabuf.conf                       # /etc/modprobe.d/udmabuf.conf (list_limit=16384, size_limit_mb=1024)
+    ├── simlock-port-firewall.sh           # /usr/local/sbin/simlock-port-firewall.sh (IPv4 lo+docker0, IPv6 lo only)
+    └── simlock-port-firewall.service      # /etc/systemd/system/simlock-port-firewall.service (Before=docker.service)
 ```
 
 ## Key Patches & Tuning Applied
@@ -36,44 +39,74 @@ REIMS_VGPU_NON_APPLE_GPU = "families,tile,imageblocks,rog,xr10"
 - OpenCore's `VtWaitPatch.kext` (unsigned Mach-O, no `LC_CODE_SIGNATURE`) rejected macOS `26.7.3 (25G342)` (`VtWaitPagesRejected = 1`) because its 3-slot `kPageDigests` table (`0x12c0`, `0x12e0`, `0x1300`) did not include `25G342`'s VideoToolbox convert page SHA-256:
   - `dyld_shared_cache_x86_64h` offset: `0x15481000`
   - SHA-256: `6974c5ec449c3b240640455766a669be340dc280a23708efa4dc0bf303d335ee`
-- Patch slot #2 (`0x1300..0x1320`) using `patches/patch-vtwait-25g342.py`.
+- Patch slot #2 (`0x1300..0x1320`) using `patches/patch-vtwait-25g342.py`:
+  - Validates 64-bit Mach-O magic (`0xfeedfacf`), verifies the full 32-byte original slot #2 digest (`1b0be51263c69f03d5cd0a2af4d6c44f1b7efdbc8038dbe032810cc541b82a47`) before writing, writes the backup outside `.kext` (`~/VtWaitPatch.orig`), and commits via temp file + `fsync` + atomic `os.replace`.
 - Verified in guest kernel after reboot:
   - `VtWaitConvertPageSeen = 1`, `VtWaitPagesPatched = 1`, `VtWaitPagesRejected = 0`
   - `AppleVideoToolboxParavirtualizationDriver` & `AppleM2ScalerParavirtDriver`: registered, matched, active.
 
-### 3. `MACBOX_COHERENT=on` + RADV Pipeline & Scheduler Tuning
-- Setting `MACBOX_COHERENT=on` enables 8 pipeline switches that `MACBOX_COHERENT=auto` normally restricts to Intel Arrow Lake:
-  - `REIMS_VGPU_PIPELINE_EXEC`, `REIMS_VGPU_IRQ_MODERATE`, `REIMS_VGPU_STAGED_PAGE_UP`, `REIMS_VGPU_STAGED_ZERO`, `REIMS_VGPU_GROUPED=1`, `surface_lazy`, `inline_lazy`, `inline_checks`.
-- Patched `macbox` (`patches/macbox-rx570-t3hub.patch`) so `facts_on=SubmissionsWithoutSignalsMerge` persists on RX 570 (otherwise `REIMS_VGPU_GROUPED=1` falls back to 1 `vkQueueSubmit` per batch and saturates the `metal2vulkan` scheduler thread).
-- Added `view_render_direct=1` in `live.conf` to avoid ~2,400/s Liquid Glass `A8Unorm -> R8Unorm` render shadow copies.
-- **Do NOT enable** `ShadowCopyBackDispatchFaster`, `ShadowCopyInDispatchFaster`, or `RowCopiesDispatchFaster` on RADV Polaris 10 — measured regression (`42.6 -> 38.1 fps`; RADV native DMA copy commands are faster than compute-shader copies on Polaris).
+### 3. Census-Free RX 570 Pipeline Profile (Council Round 1 -> Phase 2)
+On Polaris 10 (`gfx803`), Mesa RADV does **not** expose `VK_EXT_host_image_copy`, so QEMU's `REIMS_VGPU_CENSUS` / `REIMS_VGPU_COHERENT` write-protect trap path cannot activate `surface_coherent` — instead, keeping it enabled on a 24 GiB VM created an unused 24 GiB `userfaultfd` KVM memory alias that directly caused a fatal `UDMABUF_CREATE_LIST failed: Cannot allocate memory (os error 12)` QEMU crash and coincided with an XNU `pmap_page_protect()` panic (`Kernel-2026-11-27-122126.panic`).
+
+`patches/macbox-rx570-t3hub.patch` now splits hardware-dependent Coherent traps (`gpu_has_host_image_copy()`) from the Polaris/RADV pipeline switches:
+
+1. **Census-free on GPUs without `VK_EXT_host_image_copy`**:
+   - Sets `surface_coherent=0` and unsets `REIMS_VGPU_CENSUS`, `REIMS_VGPU_COHERENT`, `REIMS_VGPU_CENSUS_FLUSH_MS` on RX 570 while retaining all working pipeline switches (`REIMS_VGPU_PIPELINE_EXEC`, `REIMS_VGPU_IRQ_MODERATE`, `REIMS_VGPU_STAGED_PAGE_UP`, `REIMS_VGPU_STAGED_ZERO`, `REIMS_VGPU_GROUPED=1`, `surface_lazy`, `inline_lazy`, `inline_checks`).
+   - Cold boot time dropped to **~52s** with zero `userfaultfd` KVM alias overhead.
+2. **KVM in-kernel IRQ/doorbell bypass (`APPLE_GFX_IRQFD=1`, `APPLE_GFX_IOEVENTFD=1`)**:
+   - Eliminates QEMU BQL bottom-half interrupt overhead (`x-irq-stats: irqfd=17773, bh=0, armed=1`).
+   - Folds **56%** of guest doorbells directly in KVM (`x-db-stats: kicks=26984, folded=15280, attached=1`).
+3. **RADV `udmabuf` submit & scheduler bottleneck elimination**:
+   - Profiling `/proc/<qemu>/task/*/stat` revealed `metal2vulkan-sc` spent **70% of its CPU in kernel `amdgpu_cs_ioctl`** (`90%` total CPU) submitting ~2,360 small batches/s over `udmabuf` imports.
+   - Enabled 4 verified RADV `DriverFact`s in `live.conf` (gated on AMD `0x1002`):
+     `facts_on=SubmissionsWithoutSignalsMerge,DontCareStoreIsOneOfMetals,SampledFetchRecoversCodes,PointerImportsFollowTheirAddress`
+   - Enabled RADV batch grouping (`group_keep=1`, `group_events=1`, `group_wake=1`, `group_deadline_us=500`), Mesa async submit thread (`MESA_VK_ENABLE_SUBMIT_THREAD=1`), and Reims render-lowering worker (`REIMS_VGPU_RENDER_LOWERING=worker`).
+   - Result: `metal2vulkan-sc` dropped from **90.0% CPU (70% kernel sys) -> 37.3% CPU (28% kernel sys)**, `CPU 0/KVM` dropped from **82% -> 60.8%**, and `m2v groups` batching improved from **1.91–1.99 -> 3.01–3.94 batches/submit** with zero `CallRefused` or hangs.
+4. **1x iOS Simulator `surface_lazy` coverage (`surface_lazy_min_texels=300000`)**:
+   - Default `surface_lazy` threshold (`400,000` texels) excluded `1x` iOS Simulator framebuffers (`402x874 = 351,348` texels). Lowering `surface_lazy_min_texels=300000` brought freshly booted `1x` simulator framebuffers under `surface_lazy` (`taken 92,843`, main surfaces `~25,100 taken / ~350 copy-in` = **98.6% copy-in elimination**).
+5. **Removed `view_render_direct=1`**:
+   - Dropped after audit identified a strong `Arc` ownership cycle in `view_shadow.rs` and repeatability A/B showed negligible gain (`44.6 vs 44.7 fps`).
+6. **Raised host `udmabuf` module limits** (`systemd/udmabuf.conf`):
+   - `options udmabuf list_limit=16384 size_limit_mb=1024` persisted in `/etc/modprobe.d/udmabuf.conf` and applied live to `/sys/module/udmabuf/parameters/` to prevent `ENOMEM` under heavy multi-simulator `udmabuf` churn.
+7. **Do NOT enable** `ShadowCopyBackDispatchFaster`, `ShadowCopyInDispatchFaster`, or `RowCopiesDispatchFaster` on RADV Polaris 10 — measured regression (`42.6 -> 38.1 fps`; RADV native DMA copy commands outperform compute-shader copies on Polaris).
 
 ### 4. `expo-device-hub@0.26.1` Intel x86_64 Build Fix
 Included in `patches/macbox-rx570-t3hub.patch` for `src/guest/bin/build-serve-sim-x86.sh`:
 - Patches all `Sources/CoreDeviceShim/*.S` files (including `CoreDeviceDisplayStateTrampoline.S`) with x86_64 local jump thunks.
 - Updates `H264Encoder.swift` regex to match both `returning: nil` and `returning: .failed`.
 
-### 5. VM Sizing & Unified Simlock Gateway
-- `12 vCPU / 24 GiB RAM` (`vm.max_map_count = 2097152` supports up to `24G` = `1,654,784` maps).
-- Simlock Gateway listens on `0.0.0.0:4701`, restricted via `systemd/simlock-port-firewall.sh` to `lo` and `docker0` (`172.17.0.0/16`).
-- `macbox` guest reaches host gateway at `ws://<HOST_LAN_IP>:4701` (`passt` host alias).
-- Warm pools: 1x `Pixel 9` (Android 35) + 1x `iPhone 17 Pro (1x)` (iOS 26.5, slim mode).
+### 5. Service Reliability, Cold-Boot Recovery & Firewall Hardening
+- **`systemd/macbox.service`**: Removed invalid user-unit `After=docker.service` dependency, added `ExecStartPre` loop waiting up to 30s for `docker info`, and raised `TimeoutStopSec=300` for clean macOS ACPI shutdown.
+- **`guest/simlock-worker-launch.sh`** (wired into guest `~/Library/LaunchAgents/com.callstack.simlock.worker.plist`): Waits up to 90s for `xcrun simctl list -j runtimes` (eliminating cold-boot `CoreSimulator` timeouts) and safely cleans stale `agent-device/daemon.reclaim.lock` only when no `agent-device` daemon process is alive. Verified hands-free on cold boot (`macbox-ios: connected`, `iPhone 17 Pro (1x)` warm pool `ready`).
+- **`systemd/simlock-port-firewall.sh` & `.service`**: Restricts Simlock Gateway TCP `4701` on both IPv4 (`lo` + `docker0 172.17.0.0/16`) and IPv6 (`lo` only), ordered `Before=docker.service`.
+- **VM Sizing**: `12 vCPU / 24 GiB RAM` (`vm.max_map_count = 2097152`), `6` concurrent iOS Simlock capacity (`20 GiB` budget), warm pools `Pixel 9` (Android 35) + `iPhone 17 Pro (1x)` (iOS 26.5, slim mode).
 
 ## Measured Benchmarks (RX 570 8GB, Mesa 26.2.4, macOS 26.7.3, iOS 26.5)
 
-| Benchmark | Before (Defaults / SW) | After (RX 570 Tuned) | Delta |
+### Phase 1 (Base VA-API + Initial Pipeline Tuning, Idle Host)
+| Benchmark | Before (Defaults / SW) | After Phase 1 (Idle Host) | Delta |
 |---|---|---|---|
 | **VideoToolbox H.264 720p (60 frames)** | CPU SW encode | **VA-API HW** (`0.25 ms` copy + `8.66 ms` enc, `115.5 fps` backend) | `UsingHardwareAcceleratedVideoEncoder=1` |
 | **VideoToolbox HEVC 720p (60 frames)** | CPU SW encode | **VA-API HW** (`0.26 ms` copy + `6.68 ms` enc, `149.8 fps` backend) | `UsingHardwareAcceleratedVideoEncoder=1` |
 | **Live iOS 26.5 Sim Recording (`VTEncoderXPCService`)** | ~615 MB RSS / ~75% CPU | **9.1 MB RSS / 0.0% CPU** (VA-API HEVC 402x874) | **67x less RAM, 0% CPU** |
 | **`GlassBench` 1x (`402x874`) Liquid Glass FPS** | **27.3 fps** (`p50 36.5 ms`, `p99 50.4 ms`) | **45.3–47.4 fps** (`p50 20.8–21.6 ms`, `p99 25.7–27.9 ms`) | **+66% to +73% FPS, -41% p50** |
-| **Simlock iOS Capacity / Warm Open** | 4 concurrent / cold boot | **6 concurrent (20 GiB budget)** / **~6s warm open** | Ready for multi-agent |
+
+### Phase 2 (Council R1 Optimizations — Under Heavy Contended Host Load `28–33` with 3x Blender + `clang-19`)
+| Metric | Phase 1 (Before Council Fixes) | Phase 2 (Census-Free + RADV + IRQFD + Worker) | Delta |
+|---|---|---|---|
+| **`metal2vulkan-sc` Scheduler Thread CPU** | **90.0% CPU** (**70% kernel `sys`**) | **37.3% CPU** (**28% kernel `sys`**) | **-58.5% CPU, -42 pp kernel sys** |
+| **`CPU 0/KVM` Thread CPU** | **82.0% CPU** | **60.8% CPU** | **-25.9% CPU** |
+| **KVM IRQ / Doorbell Offload (`QMP`)** | QEMU BQL BHs (`irqfd=false`) | **`irqfd=17773, bh=0`**, **`folded=15280/26984 (56%)`** | **0 BQL BHs, 56% doorbells folded** |
+| **RADV Submit Batching (`m2v groups`)** | `1.91–1.99` batches/submit | **`3.01–3.94` batches/submit** | **~1.8x larger batches** |
+| **`1x` Simulator (`402x874`) `surface_lazy`** | Excluded (`< 400k` texels) | **Active (`92,843` taken, ~98.6% copy-in skip)** | **Near-zero framebuffer copy-in** |
+| **`GlassBench` 1x Under Host Load `28–33`** | **10.1–18.1 fps** (`gt50ms` spikes) | **43.3 fps** (`p50 22.5 ms`, `max 44.1 ms`, `gt50ms=0`) | **+139% to +328% FPS under load** |
+| **QEMU 24 GiB `userfaultfd` Census Alias** | Active (`UDMABUF_CREATE_LIST ENOMEM` crash) | **Disabled (`surface_coherent=0`)** | **Crash eliminated, ~52s cold boot** |
 
 ## Hardware Limits & Architectural Alternatives (Verified via Mesa/RADV & Community Research)
 
 ### True Polaris 10 (`gfx803`) Limits under `reims-vgpu` + RADV
 Verified via `vulkaninfo` (including `RADV_PERFTEST=hic`) on Mesa 26.2.4:
-1. **No `VK_EXT_host_image_copy`** — RADV `addrlib` only enables HIC on GFX10+ (experimental GFX9), never GFX8/Polaris. Therefore `surface_coherent` cannot perform host trap sync (`coherent false/false`), though all other `MACBOX_COHERENT=on` pipeline switches work and deliver the +66–73% FPS gain.
+1. **No `VK_EXT_host_image_copy`** — RADV `addrlib` only enables HIC on GFX10+ (experimental GFX9), never GFX8/Polaris. Therefore `surface_coherent` cannot perform host trap sync, so the census/coherent KVM alias is explicitly disabled on Polaris.
 2. **No `VK_EXT_fragment_shader_interlock` / `VK_EXT_rasterization_order_attachment_access`** — Polaris 10 ISA lacks hardware pixel interlock (requires Vega/GFX9 or RDNA2+).
 3. **No `VK_EXT_image_drm_format_modifier`** — RADV exposes modifiers only on GFX9+.
 
@@ -83,5 +116,5 @@ Verified via `vulkaninfo` (including `RADV_PERFTEST=hic`) on Mesa 26.2.4:
    - Running `macbox` on L1 bare-metal Linux removes nested VM-exit / NPT overhead on `apple-gfx-pci` doorbells and IRQs.
 2. **Direct VFIO RX 570 Passthrough to a Proxmox macOS VM (Native Metal)**
    - Confirmed directly inside macOS Tahoe `26.7.3 (25G342)`: `/System/Library/Extensions/AMDRadeonX4000.kext` (`AMDEllesmereGraphicsAccelerator`) and `AMD9500Controller.kext` still list PCI ID **`0x67DF1002`** (RX 570/580) alongside `AMDMTLBronzeDriver.bundle` and `AMDRadeonVADriver2.bundle`.
-   - With Proxmox VFIO (`proxmox/rx570-4100.rom`), `MacPro7,1` SMBIOS, `WhateverGreen` (handling Tahoe connector-patch quirks) / OCLP 3.0+, `vendor-reset` (Polaris reset bug), and an HDMI dummy plug, RX 570 achieves **~95–100% native Metal** with zero Metal→Vulkan overhead.
+   - With Proxmox VFIO (`proxmox/rx570-4100.rom`), `MacPro7,1` SMBIOS, `WhateverGreen` (handling Tahoe connector-patch quirks) / OCLP 3.0+, `vendor-reset` (Polaris reset bug), and an HDMI dummy plug, RX 570 achieves **~95–100% native Metal** with zero Metal->Vulkan overhead.
    - **Trade-off**: Exclusively binds RX 570 to macOS — `workstation` Linux loses RX 570 for simultaneous ROCm 10.1 / Blender HIP / Android Vulkan. Keep `reims-vgpu` (`macbox`) whenever GPU sharing with Linux is required.
