@@ -1,0 +1,14 @@
+built_at=2026-11-27T13:43:59+09:00
+rocm_dir=/opt/rocm-6.4.4
+code_object_version=4
+block_threads=256
+max_registers=84
+shim_sha256=b40454b11dba0c5c4b4d2bd3f56f8a72b3f98145aca0449c9206bf49cbfbac6a
+kernel_sha256=3fe02324ea0cb67937a4038f8242eebe23682ea5a342f761945f66aeeeba73c8
+--- blender --version ---
+Blender 5.2.2 LTS
+	build date: 2026-09-15
+	build time: 01:34:58
+	build commit date: 2026-09-14
+	build commit time: 15:14
+	build hash: d13f752e3b9c
