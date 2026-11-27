@@ -1,5 +1,5 @@
 diff --git a/macbox b/macbox
-index 1c1825a..6ed7643 100755
+index 1c1825a..f4fbd1b 100755
 --- a/macbox
 +++ b/macbox
 @@ -13,8 +13,8 @@ eval "$_env"
@@ -13,7 +13,7 @@ index 1c1825a..6ed7643 100755
  : "${MACBOX_COHERENT:=auto}" "${MACBOX_VIDEO:=off}" "${MACBOX_VIEW_SWITCH:=off}"
  : "${MACBOX_SIM_PREFIX:=macbox}" "${MACBOX_POOL:=full slim-1 slim-2 sharp small}"
  : "${MACBOX_T3_HOST_ID:=$MACBOX_SSH_HOST}" "${MACBOX_T3_SETTINGS:=$HOME/.t3/userdata/settings.json}"
-@@ -56,16 +56,20 @@ container_start() {
+@@ -56,16 +56,24 @@ container_start() {
    container_up && return 0
    image_built || die "the image $MACBOX_IMAGE isn't built: run macbox build"
    $DOCKER rm -f "$C" >/dev/null 2>&1 || true
@@ -22,8 +22,12 @@ index 1c1825a..6ed7643 100755
    mapfile -t e < <(cenv)
    [ -e /dev/udmabuf ] && dev+=(--device /dev/udmabuf)   # AMD GPUs import guest memory through it
 +  [ -n "${MACBOX_CPU_SHARES:-}" ] && [ "$MACBOX_CPU_SHARES" -gt 0 ] 2>/dev/null && sched+=(--cpu-shares "$MACBOX_CPU_SHARES")
-+  if [ -n "${MACBOX_CGROUP_PARENT:-}" ] && systemctl cat "$MACBOX_CGROUP_PARENT" >/dev/null 2>&1; then
-+    sched+=(--cgroup-parent "$MACBOX_CGROUP_PARENT")
++  if [ -n "${MACBOX_CGROUP_PARENT:-}" ]; then
++    if systemctl cat "$MACBOX_CGROUP_PARENT" >/dev/null 2>&1; then
++      sched+=(--cgroup-parent "$MACBOX_CGROUP_PARENT")
++    else
++      warn "cgroup slice $MACBOX_CGROUP_PARENT is not installed; container will run in default system.slice"
++    fi
 +  fi
    # With MACBOX_VIEW_SWITCH=on the host's desktop is reachable whatever the view, for a later move.
    if [ "$(view)" = local ] || [ "$MACBOX_VIEW_SWITCH" = on ]; then
@@ -36,7 +40,7 @@ index 1c1825a..6ed7643 100755
      --security-opt seccomp=unconfined --security-opt apparmor=unconfined "${dev[@]}" \
      -v "$MACBOX_HOME:$MACBOX_HOME" -v "$REPO:$REPO:ro" "${vol[@]}" \
      -p "127.0.0.1:$MACBOX_SSH_PORT:22" -p "127.0.0.1:$MACBOX_SCREEN_PORT:6080" \
-@@ -116,6 +120,15 @@ gpu_is_arl() {  # Intel Arrow Lake (Core Ultra 200S/HX/H graphics): PCI device 0
+@@ -116,6 +124,15 @@ gpu_is_arl() {  # Intel Arrow Lake (Core Ultra 200S/HX/H graphics): PCI device 0
    case "$dev" in 0x7d67|0x7dd1|0x7d41|0x7d51|0x7d45) return 0 ;; esac
    return 1
  }
@@ -52,7 +56,7 @@ index 1c1825a..6ed7643 100755
  tuning_on() {
    case "$MACBOX_GPU_TUNING" in
      on) return 0 ;; off) return 1 ;;
-@@ -125,8 +138,8 @@ tuning_on() {
+@@ -125,8 +142,8 @@ tuning_on() {
  # Coherent with the switches measured on top of it, the build that runs day to day on the Arrow
  # Lake iGPU ("production I", docs/performance.md): metal2vulkan's live lines, then Reims's switches
  # (each of the file-named ones is on while its file exists, so it can be flipped without a restart).
@@ -63,7 +67,7 @@ index 1c1825a..6ed7643 100755
  coherent_on() {  # auto: on with the Arrow Lake iGPU it was measured on
    case "$MACBOX_COHERENT" in
      on) return 0 ;; off) return 1 ;;
-@@ -146,40 +159,54 @@ apply_tuning() {  # before each start
+@@ -146,40 +163,54 @@ apply_tuning() {  # before each start
      local env=(--env "M2V_LIVE=$live" --env REIMS_VGPU_PRIVATE_SKIP_PAGE_UP=1)
      if gpu_is_arl; then env+=(--env "M2V_ARL_FACTS=$ARL_FACTS"); else env+=(--env "M2V_ARL_FACTS="); fi
      if coherent_on; then
@@ -131,7 +135,7 @@ index 1c1825a..6ed7643 100755
      ctl set "$MACBOX_VM" "${env[@]}" >/dev/null
    fi
  }
-@@ -189,7 +216,7 @@ qemu_extra() {  # the network (passt, SSH forwarded by Docker) and the disk's op
+@@ -189,7 +220,7 @@ qemu_extra() {  # the network (passt, SSH forwarded by Docker) and the disk's op
    mac=$(cat "$RUN/mac")
    for a in -netdev '{"type":"passt","id":"net0","tcp-ports":[{"str":"22"}],"ipv6":false}' \
      -device "virtio-net-pci,netdev=net0,id=net0,mac=$mac,addr=0x3" \
@@ -140,7 +144,7 @@ index 1c1825a..6ed7643 100755
      out+=("$(printf '%q' "$a")")
    done
    # QEMU 0015: do not send unchanged keyboard reports at idle. Only a build with the patch has the
-@@ -231,6 +258,8 @@ MACBOX_RESOLUTION=$MACBOX_RESOLUTION
+@@ -231,12 +262,15 @@ MACBOX_RESOLUTION=$MACBOX_RESOLUTION
  MACBOX_REFRESH=$MACBOX_REFRESH
  # Host CPUs to pin QEMU to (taskset list, e.g. 0-7 for the performance cores); empty: no pinning
  MACBOX_CPUSET=$MACBOX_CPUSET
@@ -149,7 +153,14 @@ index 1c1825a..6ed7643 100755
  # Host CPUs for macbox build (taskset list, e.g. the efficiency cores); empty: all
  MACBOX_BUILD_CPUSET=${MACBOX_BUILD_CPUSET:-}
  MACBOX_RENDER_NODE=${node:-$MACBOX_RENDER_NODE}
-@@ -676,7 +705,10 @@ PY
+ # none (the default: macOS's NVMe driver panicked under heavy swap with writeback), writeback, or
+ # unsafe (faster; a crash of the host itself can corrupt the VM's disk)
+ MACBOX_DISK_CACHE=$MACBOX_DISK_CACHE
++MACBOX_DISK_DISCARD=$MACBOX_DISK_DISCARD
+ # auto: macbox's metal2vulkan tuning with the macbox build; on; off
+ MACBOX_GPU_TUNING=$MACBOX_GPU_TUNING
+ # auto (on with an Arrow Lake iGPU, where it runs day to day), on, off: Coherent, zero-copy
+@@ -676,7 +710,10 @@ PY
  }
  
  coherent_state() {
@@ -161,11 +172,32 @@ index 1c1825a..6ed7643 100755
    elif [ -e "$RUN/coherent/coherent.running" ] && ! vm_running; then
      echo "on, but held off: the last coherent run did not end well (macbox coherent reset)"
    else echo "on"; fi
+@@ -723,7 +760,7 @@ macbox: a full macOS VM with GPU acceleration, Xcode, iOS Simulators and T3 Code
+ Setup (docs/setup.md):
+   macbox init                 config ($CONF), an SSH key and the ssh alias $MACBOX_SSH_HOST
+   macbox doctor               check the host
+-  macbox build [--upstream]   the image, then Reims vGPU + metal2vulkan + QEMU (patched; --upstream: as upstream)
++  macbox build [--upstream [--latest]]   the image, then Reims vGPU + metal2vulkan + QEMU (patched; --upstream: pinned upstream + upstream patches; --latest: floating master)
+   macbox create [--macos tahoe] [--offline]   a new VM; macOS downloads from Apple
+   macbox next                 where the setup stands, and the next step
+   macbox recovery-fix [--ssh|--user]   type the Metal error-mode line into Recovery's Terminal;
 diff --git a/src/container/build-reims.sh b/src/container/build-reims.sh
-index a817641..9c0e9b8 100755
+index a817641..0230e29 100755
 --- a/src/container/build-reims.sh
 +++ b/src/container/build-reims.sh
-@@ -15,12 +15,13 @@
+@@ -6,8 +6,9 @@
+ #   - the reims-vgpu library on the Vulkan platform, and QEMU on it, installed as
+ #     ~/.local/share/reims-ctl/qemu/<date>-<commit><suffix> with qemu/current pointing at it.
+ #
+-#   build-reims.sh [--upstream] [--no-switch]
+-#     --upstream    Reims vGPU's master as it is (its own metal2vulkan and QEMU), no patches
++#   build-reims.sh [--upstream [--latest]] [--no-switch]
++#     --upstream    Reims vGPU at pinned UPSTREAM_REIMS_REF (+ src/patches/upstream-{reims,qemu})
++#     --latest      with --upstream, check out floating origin/master instead of UPSTREAM_REIMS_REF
+ #     --no-switch   install the new QEMU beside the others without moving qemu/current
+ #
+ # Needs about 25 GB free in MACBOX_HOME and 20 to 60 minutes. Build trees stay in
+@@ -15,12 +16,13 @@
  set -euo pipefail
  : "${MACBOX_HOME:?}" "${MACBOX_REPO:?}"
  . "$MACBOX_REPO/src/versions.env"
@@ -181,7 +213,7 @@ index a817641..9c0e9b8 100755
    esac
  done
  say() { printf '== %s %s\n' "$(date +%H:%M:%S)" "$*"; }
-@@ -43,9 +44,15 @@ fi
+@@ -43,9 +45,15 @@ fi
  checkout() {
    local dir=$1 repo=$2 ref=$3
    [ -d "$dir/.git" ] || git clone -q "$repo" "$dir"
@@ -198,7 +230,7 @@ index a817641..9c0e9b8 100755
    git -C "$dir" reset -q --hard
  }
  apply() {  # apply <dir> <patch dir>
-@@ -59,9 +66,15 @@ apply() {  # apply <dir> <patch dir>
+@@ -59,9 +67,15 @@ apply() {  # apply <dir> <patch dir>
  
  R="$SRC/reims-vgpu"
  if [ "$UPSTREAM" = 1 ]; then
@@ -217,7 +249,7 @@ index a817641..9c0e9b8 100755
    SUFFIX=-upstream
  else
    say "Reims vGPU ${REIMS_REF:0:7} + patches/reims-vgpu"
-@@ -101,21 +114,29 @@ PC="$TARGET/dist-vulkan/lib/pkgconfig"
+@@ -101,21 +115,29 @@ PC="$TARGET/dist-vulkan/lib/pkgconfig"
  [ -f "$PC/reims-vgpu.pc" ] || { echo "the library's build left no $PC/reims-vgpu.pc" >&2; exit 1; }
  
  QB="$BUILD/qemu"
@@ -653,11 +685,17 @@ index 0000000..d817eb7
 +-- 
 +2.53.0
 diff --git a/src/versions.env b/src/versions.env
-index f478d42..c9ebbce 100644
+index f478d42..184af83 100644
 --- a/src/versions.env
 +++ b/src/versions.env
-@@ -5,6 +5,9 @@
- # master instead, with no patches.
+@@ -1,10 +1,13 @@
+ # Pinned sources for `macbox build`. With the patches in patches/ they make the build that has run day
+ # to day since 2026-11-09 on an Intel Arrow Lake iGPU (Core Ultra 200S, Mesa 26.2.4 ANV), "production I":
+ # Reims vGPU 7198fe6 + src/patches/reims-vgpu, its QEMU at bd95509 + src/patches/qemu, and metal2vulkan's
+-# development branch at 0db5825a + src/patches/metal2vulkan. `macbox build --upstream` takes Reims's
+-# master instead, with no patches.
++# development branch at 0db5825a + src/patches/metal2vulkan. `macbox build --upstream` builds the
++# pinned UPSTREAM_REIMS_REF below (+ src/patches/upstream-{reims,qemu}); add `--latest` for master.
  REIMS_REPO=https://github.com/steelbrain/reims-vgpu
  REIMS_REF=7198fe60c9df14593e86d090cb4640c3e45ac65b
 +# Pinned upstream Reims vGPU commit for `macbox build --upstream` (pairs with metal2vulkan fc9c9991

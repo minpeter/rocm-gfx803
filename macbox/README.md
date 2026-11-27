@@ -56,10 +56,10 @@ macbox/
 ### 3. CPU, Memory, Storage & Pool Optimizations (Rounds 4–5 + Council Fixes)
 1. **True Cgroup v2 Contention Isolation (`systemd/macbox.slice`)**:
    - Docker containers default to `/system.slice/docker-*.scope`. Because `/system.slice` (`cpu.weight=100`) and `/user.slice` (`cpu.weight=100`, where Blender/builds/Android run) are top-level siblings, `--cpu-shares 4096` alone could not out-prioritize `user.slice`.
-   - Placing the `macbox` container in top-level **`--cgroup-parent macbox.slice`** (`CPUWeight=400`, `IOWeight=500`, `MemoryLow=18G`) gives macOS a true **4:1 (`80%`)** scheduling share directly against `user.slice` and protects QEMU's preallocated memfd RAM from host swap eviction.
+   - Placing the `macbox` container in top-level **`--cgroup-parent macbox.slice`** (`CPUWeight=400`, `IOWeight=500`, `MemoryLow=18G`) gives macOS a true **4:1 (`80%`)** scheduling share against `user.slice` alone (or `400/600 ≈ 67%` if `system.slice` is also saturated) and protects QEMU's preallocated memfd RAM from host swap eviction (`memory.swap.current=0`).
 2. **Right-Sized Guest RAM (`24 GiB` → `16 GiB`)**:
    - macOS has no balloon driver, so preallocated `24 GiB` memfd held `24.35 GiB` PSS permanently even while macOS left `21+ GiB` unused and the host swapped `9.9 GiB`.
-   - Right-sizing to **`16 GiB`** (`MACBOX_MEMORY=16G`, `16.13 GiB` PSS) immediately returns **8.2 GiB** to the host while keeping **`10.6 GiB` free/reclaimable** inside macOS (`0` throttled pages, `0 B` swap).
+   - Right-sizing to **`16 GiB`** (`MACBOX_MEMORY=16G`, `16.13–16.34 GiB` PSS) immediately returns **~8 GiB** to the host while keeping **`13.3 GiB / 16.0 GiB` (83%)** available inside macOS with a warm iOS 26.5 simulator running (`0` throttled pages, `0 B` swap, pressure normal).
 3. **Zero Idle USB HID Polling (`patches/qemu-usb-kbd-ignore-idle.patch`)**:
    - Ports `-global usb-kbd.x-ignore-idle=on` to upstream `qemu-reims-vgpu` (`hw/usb/dev-hid.c`), dropping guest `com.apple.AppleUserHIDDrivers` from **40–113% CPU → `0.0%` CPU**.
 4. **KVM Memslot Pool Hysteresis (`patches/reims-vgpu-pool-release-delay-120s.patch`)**:
@@ -88,10 +88,10 @@ macbox/
 |---|---|---|---|
 | **Cold Boot to SSH** | ~31–52 s | **`14 s`** | **~2–3× faster boot** |
 | **Host Cgroup v2 Placement** | `/system.slice/docker-*.scope` (`100` vs `user.slice 100`) | **`/macbox.slice/docker-*.scope`** (`CPUWeight=400`, `IOWeight=500`, `MemoryLow=18G`) | **True 4:1 CPU weight vs `user.slice`** |
-| **QEMU Host Memory (PSS)** | `24.35 GiB` (`24 GiB` prealloc) | **`16.13 GiB`** (`16 GiB` prealloc, `10.6 GiB` free/reclaimable in guest) | **8.2 GiB RAM returned to host** |
+| **QEMU Host Memory (PSS)** | `24.35 GiB` (`24 GiB` prealloc) | **`16.13–16.34 GiB`** (`16 GiB` prealloc, **`13.3 GiB / 16.0 GiB`** available in guest) | **~8 GiB RAM returned to host** |
 | **Linux 7.0 `udmabuf` Safety** | `ShmemPmdMapped: 0` (top-level check only) | **`ShmemPmdMapped: 0 kB`** (top-level + all `hugepages-*/shmem_enabled` mTHP verified) | **0 panics, 0 `gpuRestart`** |
 | **Guest Idle `AppleUserHIDDrivers` CPU** | **40–113% CPU** (24 ms empty HID polls) | **`0.0% CPU`** (`0:00.61` cumulative) | **~1 full vCPU saved** |
-| **KVM Memslot Churn (`pool mapped/back`)** | **334 / 327** (29 min, `64 MiB / 5s`) | **`13 / 0`** (boot + full `GlassBench`, `128 MiB / 120s`) | **Zero returns during burst** |
+| **KVM Memslot Churn (`pool mapped/back`)** | **334 / 327** (29 min, `64 MiB / 5s`) | **`13 / 0`** (boot + bench) / **`40 / 26`** (12.5m incl. post-120s cooldown) | **Burst thrashing eliminated** |
 | **4K Aerial Wallpaper `NoModifier` Copies** | Active (`3840×2160` NV12 copies) | **`0`** (`WindowServer 0.2% CPU`) | **Static `Black.png` desktop** |
 | **`GlassBench` 1x (`402×874`) FPS** | 5–12 fps (heavy load) | **`27.1 fps`** (`p50 35.7 ms`, `p99 57.6 ms`, `max 65.0 ms`, `gt100ms=0`, host load `12–15`) | **Smooth, zero >100 ms stalls** |
 | **Native `ReimsGraphics.kext` VA-API Encode** | `30 fps / 6000 kbps / maxDim 900` | **`60 fps / 8000 kbps / maxDim 1800`** (`3,341` GPU frames @ **`0.946 ms`** avg, `0` CPU uploads) | **2× frame cadence, native 1x & 2x** |
@@ -132,6 +132,7 @@ sudo install -m 0644 macbox/systemd/simlock-port-firewall.service /etc/systemd/s
 sudo systemctl daemon-reload && sudo systemctl enable --now simlock-port-firewall.service
 
 install -Dm 0644 macbox/config/macbox.env ~/.config/macbox/macbox.env
+~/github.com/0xdaniell/macbox/macbox init   # creates run/mac, SSH key, and ~/.ssh/config entry (keeps macbox.env)
 install -Dm 0644 macbox/systemd/macbox.service ~/.config/systemd/user/macbox.service
 systemctl --user daemon-reload && systemctl --user enable macbox.service
 
@@ -139,6 +140,8 @@ systemctl --user daemon-reload && systemctl --user enable macbox.service
 ~/github.com/0xdaniell/macbox/macbox build --upstream
 ~/github.com/0xdaniell/macbox/macbox create
 ~/github.com/0xdaniell/macbox/macbox up
+# After initial macOS installation completes, switch system disk from AHCI to NVMe:
+# ~/github.com/0xdaniell/macbox/macbox down && ~/github.com/0xdaniell/macbox/macbox disk nvme && ~/github.com/0xdaniell/macbox/macbox up
 
 # 6. Inside macOS guest: trim 4K Aerial wallpaper / desktop bloat & install Simlock worker LaunchAgent
 scp macbox/guest/trim-desktop-overhead.sh macbox:~/.local/bin/trim-desktop-overhead.sh

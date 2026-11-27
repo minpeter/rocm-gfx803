@@ -3,13 +3,12 @@ set -u
 export PATH="/Users/dev/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export SIMLOCK_HOME="/Users/dev/.simlock"
 
-# Wait up to a true monotonic 90s deadline for CoreSimulator / simdiskimaged to mount an available
-# iOS runtime. Each probe is bounded by the remaining budget (max 10s).
-DEADLINE=$(( $(date +%s) + 90 ))
+# Wait up to a true monotonic 90s deadline (using bash's monotonic $SECONDS) for CoreSimulator /
+# simdiskimaged to mount an available iOS runtime. Each probe and sleep is bounded by remaining time.
+SECONDS=0
 ready=0
 while :; do
-  NOW=$(date +%s)
-  REM=$(( DEADLINE - NOW ))
+  REM=$(( 90 - SECONDS ))
   [ "$REM" -gt 0 ] || break
   TO=$(( REM < 10 ? REM : 10 ))
   if /usr/bin/python3 - "$TO" <<'PY' >/dev/null 2>&1
@@ -26,9 +25,9 @@ PY
     ready=1
     break
   fi
-  NOW=$(date +%s)
-  [ $(( DEADLINE - NOW )) -gt 0 ] || break
-  sleep 3
+  REM=$(( 90 - SECONDS ))
+  [ "$REM" -gt 0 ] || break
+  sleep $(( REM < 3 ? REM : 3 ))
 done
 
 if [ "$ready" -ne 1 ]; then
