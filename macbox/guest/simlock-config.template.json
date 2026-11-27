@@ -10,9 +10,9 @@
   "capabilities": {
     "stream": {
       "enabled": true,
-      "bitrateKbps": 6000,
-      "fps": 30,
-      "maxDimension": 900
+      "bitrateKbps": 8000,
+      "fps": 60,
+      "maxDimension": 1800
     },
     "input": {
       "enabled": true

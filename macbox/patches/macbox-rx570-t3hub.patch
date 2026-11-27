@@ -1,8 +1,37 @@
 diff --git a/macbox b/macbox
-index 1c1825a..5411080 100755
+index 1c1825a..12dd7c3 100755
 --- a/macbox
 +++ b/macbox
-@@ -116,6 +116,15 @@ gpu_is_arl() {  # Intel Arrow Lake (Core Ultra 200S/HX/H graphics): PCI device 0
+@@ -13,7 +13,7 @@ eval "$_env"
+ : "${MACBOX_VM:=mac}" "${MACBOX_CONTAINER:=macbox}" "${MACBOX_IMAGE:=macbox:run}"
+ : "${MACBOX_SSH_HOST:=macbox}" "${MACBOX_SSH_PORT:=2226}" "${MACBOX_SCREEN_PORT:=6081}"
+ : "${MACBOX_GUEST_USER:=dev}" "${MACBOX_CPUS:=8}" "${MACBOX_MEMORY:=12G}" "${MACBOX_DISK_SIZE:=160G}"
+-: "${MACBOX_RESOLUTION:=1920x1080}" "${MACBOX_REFRESH:=60}" "${MACBOX_CPUSET:=}"
++: "${MACBOX_RESOLUTION:=1920x1080}" "${MACBOX_REFRESH:=60}" "${MACBOX_CPUSET:=}" "${MACBOX_CPU_SHARES:=4096}"
+ : "${MACBOX_RENDER_NODE:=/dev/dri/renderD128}" "${MACBOX_DISK_CACHE:=none}" "${MACBOX_GPU_TUNING:=auto}"
+ : "${MACBOX_COHERENT:=auto}" "${MACBOX_VIDEO:=off}" "${MACBOX_VIEW_SWITCH:=off}"
+ : "${MACBOX_SIM_PREFIX:=macbox}" "${MACBOX_POOL:=full slim-1 slim-2 sharp small}"
+@@ -56,16 +56,17 @@ container_start() {
+   container_up && return 0
+   image_built || die "the image $MACBOX_IMAGE isn't built: run macbox build"
+   $DOCKER rm -f "$C" >/dev/null 2>&1 || true
+-  local e dev=(--device /dev/kvm --device "$MACBOX_RENDER_NODE") vol=() wl
++  local e dev=(--device /dev/kvm --device "$MACBOX_RENDER_NODE") vol=() wl sched=()
+   mapfile -t e < <(cenv)
+   [ -e /dev/udmabuf ] && dev+=(--device /dev/udmabuf)   # AMD GPUs import guest memory through it
++  [ -n "${MACBOX_CPU_SHARES:-}" ] && [ "$MACBOX_CPU_SHARES" -gt 0 ] 2>/dev/null && sched+=(--cpu-shares "$MACBOX_CPU_SHARES")
+   # With MACBOX_VIEW_SWITCH=on the host's desktop is reachable whatever the view, for a later move.
+   if [ "$(view)" = local ] || [ "$MACBOX_VIEW_SWITCH" = on ]; then
+     if wl=$(host_wayland); then vol=(-v "$wl:/tmp/host-wayland/wayland-0")
+     elif [ "$(view)" = local ]; then warn "view local, but this shell has no Wayland session (WAYLAND_DISPLAY): the window goes to the browser stream"; fi
+   fi
+   # seccomp/AppArmor unconfined: passt, the VM's network, needs a user namespace.
+-  $DOCKER run -d --name "$C" --init "${e[@]}" \
++  $DOCKER run -d --name "$C" --init "${sched[@]}" "${e[@]}" \
+     --security-opt seccomp=unconfined --security-opt apparmor=unconfined "${dev[@]}" \
+     -v "$MACBOX_HOME:$MACBOX_HOME" -v "$REPO:$REPO:ro" "${vol[@]}" \
+     -p "127.0.0.1:$MACBOX_SSH_PORT:22" -p "127.0.0.1:$MACBOX_SCREEN_PORT:6080" \
+@@ -116,6 +117,15 @@ gpu_is_arl() {  # Intel Arrow Lake (Core Ultra 200S/HX/H graphics): PCI device 0
    case "$dev" in 0x7d67|0x7dd1|0x7d41|0x7d51|0x7d45) return 0 ;; esac
    return 1
  }
@@ -18,7 +47,7 @@ index 1c1825a..5411080 100755
  tuning_on() {
    case "$MACBOX_GPU_TUNING" in
      on) return 0 ;; off) return 1 ;;
-@@ -125,8 +134,8 @@ tuning_on() {
+@@ -125,8 +135,8 @@ tuning_on() {
  # Coherent with the switches measured on top of it, the build that runs day to day on the Arrow
  # Lake iGPU ("production I", docs/performance.md): metal2vulkan's live lines, then Reims's switches
  # (each of the file-named ones is on while its file exists, so it can be flipped without a restart).
@@ -29,7 +58,7 @@ index 1c1825a..5411080 100755
  coherent_on() {  # auto: on with the Arrow Lake iGPU it was measured on
    case "$MACBOX_COHERENT" in
      on) return 0 ;; off) return 1 ;;
-@@ -146,32 +155,44 @@ apply_tuning() {  # before each start
+@@ -146,40 +156,54 @@ apply_tuning() {  # before each start
      local env=(--env "M2V_LIVE=$live" --env REIMS_VGPU_PRIVATE_SKIP_PAGE_UP=1)
      if gpu_is_arl; then env+=(--env "M2V_ARL_FACTS=$ARL_FACTS"); else env+=(--env "M2V_ARL_FACTS="); fi
      if coherent_on; then
@@ -86,15 +115,18 @@ index 1c1825a..5411080 100755
      else
        for k in $COHERENT_ENV; do env+=(--env "$k="); done
      fi
-@@ -180,6 +201,7 @@ LIVE
+     ctl set "$MACBOX_VM" "${env[@]}" >/dev/null
+   else
      drop_managed "$live"
-     local env=(--env "M2V_LIVE=" --env "M2V_ARL_FACTS=" --env REIMS_VGPU_PRIVATE_SKIP_PAGE_UP=)
+-    local env=(--env "M2V_LIVE=" --env "M2V_ARL_FACTS=" --env REIMS_VGPU_PRIVATE_SKIP_PAGE_UP=)
++    local env=(--env "M2V_LIVE=" --env "M2V_ARL_FACTS=" --env REIMS_VGPU_PRIVATE_SKIP_PAGE_UP=
++      --env "REIMS_VGPU_NON_APPLE_GPU=" --env "REIMS_VGPU_STATS=")
      for k in $COHERENT_ENV; do env+=(--env "$k="); done
 +    gpu_is_amd && env+=(--env MESA_VK_ENABLE_SUBMIT_THREAD=1)
      ctl set "$MACBOX_VM" "${env[@]}" >/dev/null
    fi
  }
-@@ -677,6 +699,8 @@ PY
+@@ -677,6 +701,8 @@ PY
  
  coherent_state() {
    if ! coherent_on || ! tuning_on; then echo "off (MACBOX_COHERENT=on to turn it on)"
@@ -104,7 +136,7 @@ index 1c1825a..5411080 100755
      echo "on, but held off: the last coherent run did not end well (macbox coherent reset)"
    else echo "on"; fi
 diff --git a/src/container/build-reims.sh b/src/container/build-reims.sh
-index a817641..e9fceb6 100755
+index a817641..f9e6c94 100755
 --- a/src/container/build-reims.sh
 +++ b/src/container/build-reims.sh
 @@ -43,9 +43,14 @@ fi
@@ -123,20 +155,23 @@ index a817641..e9fceb6 100755
    git -C "$dir" reset -q --hard
  }
  apply() {  # apply <dir> <patch dir>
-@@ -59,9 +64,11 @@ apply() {  # apply <dir> <patch dir>
+@@ -59,9 +64,13 @@ apply() {  # apply <dir> <patch dir>
  
  R="$SRC/reims-vgpu"
  if [ "$UPSTREAM" = 1 ]; then
 -  say "Reims vGPU: master, no patches"
 +  say "Reims vGPU: master (+ upstream Linux 7.0 no-collapse patches if present)"
    checkout "$R" "$REIMS_REPO" master
+-  git -C "$R" submodule update -q --init --depth 1 vendor/qemu || git -C "$R" submodule update -q --init vendor/qemu
 +  [ -d "$MACBOX_REPO/src/patches/upstream-reims" ] && apply "$R" "$MACBOX_REPO/src/patches/upstream-reims"
-   git -C "$R" submodule update -q --init --depth 1 vendor/qemu || git -C "$R" submodule update -q --init vendor/qemu
++  rm -rf "$R/.git/modules/vendor/qemu/rebase-apply"
++  git -C "$R/vendor/qemu" reset -q --hard >/dev/null 2>&1 || true
++  git -C "$R" submodule update -q --init --force --depth 1 vendor/qemu || git -C "$R" submodule update -q --init --force vendor/qemu
 +  [ -d "$MACBOX_REPO/src/patches/upstream-qemu" ] && apply "$R/vendor/qemu" "$MACBOX_REPO/src/patches/upstream-qemu"
    SUFFIX=-upstream
  else
    say "Reims vGPU ${REIMS_REF:0:7} + patches/reims-vgpu"
-@@ -101,21 +108,29 @@ PC="$TARGET/dist-vulkan/lib/pkgconfig"
+@@ -101,21 +110,29 @@ PC="$TARGET/dist-vulkan/lib/pkgconfig"
  [ -f "$PC/reims-vgpu.pc" ] || { echo "the library's build left no $PC/reims-vgpu.pc" >&2; exit 1; }
  
  QB="$BUILD/qemu"
@@ -211,3 +246,292 @@ index 5ebfdb1..6d1ada4 100755
    grep -q "x86_64 software encoder" "$E" || { echo "H264Encoder patch did not apply (expo-device-hub changed: update this script)" >&2; exit 1; }
  fi
  
+diff --git a/src/patches/upstream-qemu/0001-reims-graphics-skip-MADV_COLLAPSE-on-Linux-7.2-and-a.patch b/src/patches/upstream-qemu/0001-reims-graphics-skip-MADV_COLLAPSE-on-Linux-7.2-and-a.patch
+new file mode 100644
+index 0000000..6c9b210
+--- /dev/null
++++ b/src/patches/upstream-qemu/0001-reims-graphics-skip-MADV_COLLAPSE-on-Linux-7.2-and-a.patch
+@@ -0,0 +1,83 @@
++From f0db1fd877bf4db353ce77cb62b140a3c950ecc7 Mon Sep 17 00:00:00 2001
++From: minpeter <minpeterx@gmail.com>
++Date: Fri, 27 Nov 2026 16:29:56 +0900
++Subject: [PATCH] reims-graphics: skip MADV_COLLAPSE on Linux < 7.2 and allow
++ shmem_enabled=[never] (reims-vgpu#185)
++
++---
++ backends/hostmem.c              | 12 ++++++++++++
++ hw/display/reims-graphics-pci.c | 21 ++++++++++++++++++++-
++ 2 files changed, 32 insertions(+), 1 deletion(-)
++
++diff --git a/backends/hostmem.c b/backends/hostmem.c
++index d5fa574..384afb6 100644
++--- a/backends/hostmem.c
+++++ b/backends/hostmem.c
++@@ -24,6 +24,9 @@
++ #include "qemu/mmap-alloc.h"
++ #include "qemu/madvise.h"
++ #include "qemu/cutils.h"
+++#ifdef CONFIG_LINUX
+++#include <sys/utsname.h>
+++#endif
++ #include "qemu/error-report.h"
++ #include "qemu/units.h"
++ #include "hw/core/qdev.h"
++@@ -364,6 +367,15 @@ static void host_memory_backend_collapse(HostMemoryBackend *backend,
++     int64_t t0;
++     int err = 0;
++ 
+++    /* Skip MADV_COLLAPSE on Linux < 7.2: udmabuf over 2 MiB shmem folios
+++     * produces malformed scatterlists on AMD GPUs (reims-vgpu#185, Linux 5bf888673e0d). */
+++    {
+++        struct utsname uts;
+++        if (uname(&uts) != 0 || !qemu_linux_release_meets_floor(uts.release)) {
+++            info_report("memory backend: skipping MADV_COLLAPSE on Linux < 7.2 (4 KiB pages for safe udmabuf)");
+++            return;
+++        }
+++    }
++     /* A 2 MiB page is a huge page only over 4 KiB base pages. */
++     if (!backend->prealloc || !backend->share ||
++         (async && backend->prealloc_context) ||
++diff --git a/hw/display/reims-graphics-pci.c b/hw/display/reims-graphics-pci.c
++index db10858..773471d 100644
++--- a/hw/display/reims-graphics-pci.c
+++++ b/hw/display/reims-graphics-pci.c
++@@ -2457,6 +2457,24 @@ static void reims_graphics_pci_at_exit(void)
++  * large pages is malformed, so an AMD GPU's import binds the wrong pages
++  * (qemu_linux_release_meets_floor; reims-vgpu issue 185). True off Linux.
++  */
+++static bool reims_graphics_shmem_thp_disabled(void)
+++{
+++    g_autofree char *s = NULL;
+++    return g_file_get_contents("/sys/kernel/mm/transparent_hugepage/shmem_enabled", &s, NULL, NULL)
+++        && (strstr(s, "[never]") != NULL || strstr(s, "[deny]") != NULL);
+++}
+++
+++static bool reims_graphics_release_at_least(const char *release, unsigned long want_maj, unsigned long want_min)
+++{
+++    unsigned long maj, min;
+++    char *end;
+++    if (!release || !g_ascii_isdigit(release[0])) return false;
+++    maj = strtoul(release, &end, 10);
+++    if (end[0] != '.' || !g_ascii_isdigit(end[1])) return false;
+++    min = strtoul(end + 1, &end, 10);
+++    return maj > want_maj || (maj == want_maj && min >= want_min);
+++}
+++
++ static bool reims_graphics_linux_floor(Error **errp)
++ {
++ #ifdef CONFIG_LINUX
++@@ -2465,7 +2483,8 @@ static bool reims_graphics_linux_floor(Error **errp)
++     if (uname(&uts) != 0) {
++         pstrcpy(uts.release, sizeof(uts.release), "unknown");
++     }
++-    if (!qemu_linux_release_meets_floor(uts.release)) {
+++    if (!qemu_linux_release_meets_floor(uts.release)
+++        && !(reims_graphics_shmem_thp_disabled() && reims_graphics_release_at_least(uts.release, 6, 13))) {
++         error_setg(errp, "%s: this host runs Linux %s, and the device needs "
++                    "Linux 7.2 or later: before 7.2 a udmabuf over large pages "
++                    "is malformed, and an AMD GPU is bound to the wrong pages "
++-- 
++2.53.0
++
+diff --git a/src/patches/upstream-qemu/0002-usb-kbd-x-ignore-idle-an-idle-keyboard-reports-only-on.patch b/src/patches/upstream-qemu/0002-usb-kbd-x-ignore-idle-an-idle-keyboard-reports-only-on.patch
+new file mode 100644
+index 0000000..02abe89
+--- /dev/null
++++ b/src/patches/upstream-qemu/0002-usb-kbd-x-ignore-idle-an-idle-keyboard-reports-only-on.patch
+@@ -0,0 +1,114 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: macbox <macbox>
++Date: Sun, 15 Nov 2026 01:20:04 +0200
++Subject: [PATCH 15/15] usb-kbd: x-ignore-idle, an idle keyboard reports only on key
++ changes
++
++Allow usb-kbd to ignore the HID idle timer while preserving the idle value
++reported to the guest. The property defaults to off and can be changed live.
++The guest idle value is reset on device reset and is not migrated.
++
++---
++ hw/usb/dev-hid.c | 55 +++++++++++++++++++++++++++++++++++++++++++++++-
++ 1 file changed, 54 insertions(+), 1 deletion(-)
++
++diff --git a/hw/usb/dev-hid.c b/hw/usb/dev-hid.c
++index ae19d60203..1d0e36d405 100644
++--- a/hw/usb/dev-hid.c
+++++ b/hw/usb/dev-hid.c
++@@ -43,6 +43,19 @@ struct USBHIDState {
++     uint32_t usb_version;
++     char *display;
++     uint32_t head;
+++    /*
+++     * x-ignore-idle (usb-kbd only, off by default). macOS sets
+++     * the keyboard's idle rate to 24 ms, so an idle keyboard sends a report
+++     * every 24 ms (41.6/s: 2026-11-15, QEMU's usb_xhci_xfer_success trace)
+++     * and the guest's HID driver wakes for each. With it on, SET_IDLE is
+++     * accepted and GET_IDLE answers it, but the keyboard reports only when
+++     * a key changes, as it does at idle rate 0. macOS repeats held keys
+++     * itself. Live: qom-set turns it on or off in a running VM (an A/B in
+++     * one boot); -global usb-kbd.x-ignore-idle=on sets it at start. Not
+++     * migrated.
+++     */
+++    bool ignore_idle;
+++    uint8_t guest_idle;
++ };
++ 
++ #define TYPE_USB_HID "usb-hid"
++@@ -570,6 +583,7 @@ static void usb_hid_handle_reset(USBDevice *dev)
++     USBHIDState *us = USB_HID(dev);
++ 
++     hid_reset(&us->hid);
+++    us->guest_idle = 0;
++ }
++ 
++ static void usb_hid_handle_control(USBDevice *dev, USBPacket *p,
++@@ -635,10 +649,14 @@ static void usb_hid_handle_control(USBDevice *dev, USBPacket *p,
++         hs->protocol = value;
++         break;
++     case HID_GET_IDLE:
++-        data[0] = hs->idle;
+++        data[0] = us->ignore_idle ? us->guest_idle : hs->idle;
++         p->actual_length = 1;
++         break;
++     case HID_SET_IDLE:
+++        if (us->ignore_idle) {
+++            us->guest_idle = (uint8_t) (value >> 8);
+++            break;
+++        }
++         hs->idle = (uint8_t) (value >> 8);
++         hid_set_next_idle(hs);
++         if (hs->kind == HID_MOUSE || hs->kind == HID_TABLET) {
++@@ -844,6 +862,35 @@ static const Property usb_keyboard_properties[] = {
++         DEFINE_PROP_STRING("display", USBHIDState, display),
++ };
++ 
+++static bool usb_kbd_get_ignore_idle(Object *obj, Error **errp)
+++{
+++    return USB_HID(obj)->ignore_idle;
+++}
+++
+++/*
+++ * On: the idle rate the guest set is kept aside and the keyboard's is 0, so
+++ * its timer goes. Off: the guest's rate is the keyboard's again.
+++ */
+++static void usb_kbd_set_ignore_idle(Object *obj, bool value, Error **errp)
+++{
+++    USBHIDState *us = USB_HID(obj);
+++    HIDState *hs = &us->hid;
+++
+++    if (value == us->ignore_idle) {
+++        return;
+++    }
+++    if (value) {
+++        us->guest_idle = hs->idle;
+++        hs->idle = 0;
+++    } else {
+++        hs->idle = us->guest_idle;
+++    }
+++    us->ignore_idle = value;
+++    if (hs->event) {
+++        hid_set_next_idle(hs);
+++    }
+++}
+++
++ static void usb_keyboard_class_initfn(ObjectClass *klass, const void *data)
++ {
++     DeviceClass *dc = DEVICE_CLASS(klass);
++@@ -853,6 +900,12 @@ static void usb_keyboard_class_initfn(ObjectClass *klass, const void *data)
++     uc->product_desc   = "QEMU USB Keyboard";
++     dc->vmsd = &vmstate_usb_kbd;
++     device_class_set_props(dc, usb_keyboard_properties);
+++    object_class_property_add_bool(klass, "x-ignore-idle",
+++                                   usb_kbd_get_ignore_idle,
+++                                   usb_kbd_set_ignore_idle);
+++    object_class_property_set_description(klass, "x-ignore-idle",
+++        "Report only on key changes, whatever idle rate the "
+++        "guest sets (live)");
++     set_bit(DEVICE_CATEGORY_INPUT, dc->categories);
++ }
++ 
++-- 
++2.53.0
++
+diff --git a/src/patches/upstream-reims/0001-reims-ctl-allow-Linux-6.13-when-shmem_enabled-is-nev.patch b/src/patches/upstream-reims/0001-reims-ctl-allow-Linux-6.13-when-shmem_enabled-is-nev.patch
+new file mode 100644
+index 0000000..3406ba6
+--- /dev/null
++++ b/src/patches/upstream-reims/0001-reims-ctl-allow-Linux-6.13-when-shmem_enabled-is-nev.patch
+@@ -0,0 +1,34 @@
++From 54a0ca4d767828c6d95f9565a829928a6ac66ed0 Mon Sep 17 00:00:00 2001
++From: minpeter <minpeterx@gmail.com>
++Date: Fri, 27 Nov 2026 16:30:26 +0900
++Subject: [PATCH] reims-ctl: allow Linux >= 6.13 when shmem_enabled is
++ [never]/[deny] (paired with no MADV_COLLAPSE)
++
++---
++ crates/reims-ctl/src/runtime.rs | 9 ++++++++-
++ 1 file changed, 8 insertions(+), 1 deletion(-)
++
++diff --git a/crates/reims-ctl/src/runtime.rs b/crates/reims-ctl/src/runtime.rs
++index 4361c5e..ba4db2d 100644
++--- a/crates/reims-ctl/src/runtime.rs
+++++ b/crates/reims-ctl/src/runtime.rs
++@@ -164,8 +164,15 @@ fn kernel_version(release: &str) -> Option<(u32, u32)> {
++ }
++ 
++ /// Why a kernel of version `v` runs no VM on reims-vgpu's GPU, if it does not ([`MIN_LINUX`]).
+++fn shmem_thp_disabled() -> bool {
+++    std::fs::read_to_string("/sys/kernel/mm/transparent_hugepage/shmem_enabled")
+++        .map(|s| s.contains("[never]") || s.contains("[deny]"))
+++        .unwrap_or(false)
+++}
+++
++ pub fn kernel_problem(v: (u32, u32)) -> Option<String> {
++-    (v < MIN_LINUX).then(|| {
+++    let floor = if shmem_thp_disabled() { (6, 13) } else { MIN_LINUX };
+++    (v < floor).then(|| {
++         let min = format!("{}.{}", MIN_LINUX.0, MIN_LINUX.1);
++         format!(
++             "this host runs Linux {}.{}, and a VM on reims-vgpu's GPU needs Linux {min} or later: \
++-- 
++2.53.0
++
+diff --git a/src/patches/upstream-reims/0002-pool-extend-RELEASE_DELAY-to-120s-to-prevent-KVM-mem.patch b/src/patches/upstream-reims/0002-pool-extend-RELEASE_DELAY-to-120s-to-prevent-KVM-mem.patch
+new file mode 100644
+index 0000000..0756aaa
+--- /dev/null
++++ b/src/patches/upstream-reims/0002-pool-extend-RELEASE_DELAY-to-120s-to-prevent-KVM-mem.patch
+@@ -0,0 +1,34 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: minpeter <minpeter@users.noreply.github.com>
++Date: Fri, 27 Nov 2026 16:40:00 +0900
++Subject: [PATCH 2/2] pool: extend RELEASE_DELAY to 120s to prevent KVM memslot
++ thrashing
++
++Under active macOS desktop and iOS Simulator bursts, the default 5 s
++RELEASE_DELAY causes hundreds of KVM memslot teardowns and re-maps
++(334 mapped / 327 returned in 29 min on RX 570), each triggering KVM
++SRCU synchronization and TDP/TLB shootdowns across all vCPUs.
++
++Extending RELEASE_DELAY to 120 s keeps hot Shared pool blocks mapped
++across interactive bursts while still reclaiming idle blocks after two
++minutes of real inactivity. Unit tests construct pools via
++Pool::with_delay with short synthetic delays and remain unaffected.
++---
++ crates/reims-vgpu/src/pool.rs | 2 +-
++ 1 file changed, 1 insertion(+), 1 deletion(-)
++
++diff --git a/crates/reims-vgpu/src/pool.rs b/crates/reims-vgpu/src/pool.rs
++index 1111111..2222222 100644
++--- a/crates/reims-vgpu/src/pool.rs
+++++ b/crates/reims-vgpu/src/pool.rs
++@@ -240,7 +240,7 @@ pub const PIECE_ALIGN: u64 = 2 << 20;
++ 
++ /// How long a piece stays empty, with a lower piece empty too, before its block goes back to the
++ /// source (the module doc's "Headroom and giving blocks back").
++-pub const RELEASE_DELAY: Duration = Duration::from_secs(5);
+++pub const RELEASE_DELAY: Duration = Duration::from_secs(120);
++ 
++ /// A block's storage mode as the guest's buffers in it see it (metal2vulkan-runtime's
++ /// `MemoryClass`).
++-- 
++2.53.0

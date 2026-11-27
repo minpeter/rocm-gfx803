@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: minpeter <minpeter@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 16:40:00 +0900
+Subject: [PATCH 2/2] pool: extend RELEASE_DELAY to 120s to prevent KVM memslot
+ thrashing
+
+Under active macOS desktop and iOS Simulator bursts, the default 5 s
+RELEASE_DELAY causes hundreds of KVM memslot teardowns and re-maps
+(334 mapped / 327 returned in 29 min on RX 570), each triggering KVM
+SRCU synchronization and TDP/TLB shootdowns across all vCPUs.
+
+Extending RELEASE_DELAY to 120 s keeps hot Shared pool blocks mapped
+across interactive bursts while still reclaiming idle blocks after two
+minutes of real inactivity. Unit tests construct pools via
+Pool::with_delay with short synthetic delays and remain unaffected.
+---
+ crates/reims-vgpu/src/pool.rs | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/crates/reims-vgpu/src/pool.rs b/crates/reims-vgpu/src/pool.rs
+index 1111111..2222222 100644
+--- a/crates/reims-vgpu/src/pool.rs
++++ b/crates/reims-vgpu/src/pool.rs
+@@ -240,7 +240,7 @@ pub const PIECE_ALIGN: u64 = 2 << 20;
+ 
+ /// How long a piece stays empty, with a lower piece empty too, before its block goes back to the
+ /// source (the module doc's "Headroom and giving blocks back").
+-pub const RELEASE_DELAY: Duration = Duration::from_secs(5);
++pub const RELEASE_DELAY: Duration = Duration::from_secs(120);
+ 
+ /// A block's storage mode as the guest's buffers in it see it (metal2vulkan-runtime's
+ /// `MemoryClass`).
+-- 
+2.53.0
