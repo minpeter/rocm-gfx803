@@ -1,15 +1,50 @@
+From 75151cda796b48f4ae108a541a7e0f53c289f0bb Mon Sep 17 00:00:00 2001
+From: minpeter <minpeter@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 08:34:48 +0000
+Subject: [PATCH] reims-ctl: allow Linux >= 6.13 when shmem THP and per-size
+ mTHP are disabled
+
+---
+ crates/reims-ctl/src/runtime.rs | 38 +++++++++++++++++++++++++++++++--
+ 2 files changed, 37 insertions(+), 3 deletions(-)
+
 diff --git a/crates/reims-ctl/src/runtime.rs b/crates/reims-ctl/src/runtime.rs
-index 4361c5e0a..ba4db2d83 100644
+index 4361c5e0a..afc8c782d 100644
 --- a/crates/reims-ctl/src/runtime.rs
 +++ b/crates/reims-ctl/src/runtime.rs
-@@ -164,8 +164,15 @@ fn kernel_version(release: &str) -> Option<(u32, u32)> {
+@@ -164,13 +164,47 @@ fn kernel_version(release: &str) -> Option<(u32, u32)> {
  }
  
  /// Why a kernel of version `v` runs no VM on reims-vgpu's GPU, if it does not ([`MIN_LINUX`]).
 +fn shmem_thp_disabled() -> bool {
-+    std::fs::read_to_string("/sys/kernel/mm/transparent_hugepage/shmem_enabled")
-+        .map(|s| s.contains("[never]") || s.contains("[deny]"))
-+        .unwrap_or(false)
++    let top = match std::fs::read_to_string("/sys/kernel/mm/transparent_hugepage/shmem_enabled") {
++        Ok(s) if s.contains("[never]") || s.contains("[deny]") => true,
++        _ => return false,
++    };
++    if !top {
++        return false;
++    }
++    let entries = match std::fs::read_dir("/sys/kernel/mm/transparent_hugepage") {
++        Ok(e) => e,
++        Err(_) => return false,
++    };
++    for entry in entries.flatten() {
++        let name = entry.file_name();
++        let Some(name) = name.to_str() else { continue };
++        if !name.starts_with("hugepages-") {
++            continue;
++        }
++        let path = entry.path().join("shmem_enabled");
++        if path.exists() {
++            let ok = std::fs::read_to_string(&path)
++                .map(|s| s.contains("[never]") || s.contains("[deny]") || s.contains("[inherit]"))
++                .unwrap_or(false);
++            if !ok {
++                return false;
++            }
++        }
++    }
++    true
 +}
 +
  pub fn kernel_problem(v: (u32, u32)) -> Option<String> {
@@ -19,3 +54,13 @@ index 4361c5e0a..ba4db2d83 100644
          let min = format!("{}.{}", MIN_LINUX.0, MIN_LINUX.1);
          format!(
              "this host runs Linux {}.{}, and a VM on reims-vgpu's GPU needs Linux {min} or later: \
+              before {min} a udmabuf over large pages is malformed, and an AMD GPU is bound to the \
+-             wrong pages of the guest's memory. Install a newer kernel, then start the VM again",
++             wrong pages of the guest's memory. Install a newer kernel (or on Linux >= 6.13, set \
++             transparent_hugepage/shmem_enabled=never with per-size mTHP shmem_enabled=never|inherit), \
++             then start the VM again",
+             v.0, v.1
+         )
+     })
+-- 
+2.53.0

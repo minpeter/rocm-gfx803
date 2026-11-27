@@ -1,0 +1,8 @@
+[Unit]
+Description=Top-level slice for macbox macOS VM (direct sibling of user.slice)
+Before=slices.target
+
+[Slice]
+CPUWeight=400
+IOWeight=500
+MemoryLow=18G
