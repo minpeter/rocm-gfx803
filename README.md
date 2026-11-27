@@ -7,7 +7,7 @@ Unified private repository for AMD Polaris (`gfx803` / PowerColor RX 570) ROCm 1
 ```text
 rocm-gfx803/
 ├── rocm/             # Custom ROCm 10.1 (ROCm/rocm-systems) 18-file patch (+608/-112), upstream refs, build-rocr10.sh
-├── blender/          # Blender Cycles HIP on gfx803 (shim/hipshim.c, kernel tuning, opendata-bench, tests, README)
+├── blender/          # Blender Cycles HIP on gfx803 (llm-lab wrapper + workstation-5.2/ zero-wrapper $ORIGIN/lib COV4 setup)
 ├── torch/            # PyTorch on gfx803 (gfx803_ops, Hunyuan3D-2.1/TripoSG/TripoSR/InstantMesh/Idol patches, bakeoff & scripts)
 ├── macbox/           # macOS Tahoe 26.7.3 (reims-vgpu) + RX 570 VA-API VideoToolbox (VtWaitPatch 25G342), RADV tuning, Simlock
 ├── proxmox/          # PVE VM 130 config, host VFIO modprobe config, RX 570 VBIOS (rx570-4100.rom)

@@ -4,6 +4,8 @@ Blender Cycles를 HIP으로 AMD Polaris(gfx803: RX 470/480/570/580/590)에서 �
 
 대상 머신: Proxmox VM `llm-lab`(VM 130, Ubuntu 24.04, 커널 6.8) + PowerColor RX 570 8GB 패스스루.
 
+> **Ubuntu 26.04.1 + Blender 5.2.2 LTS (`workstation`, ROCm 6.4.4/7.1 공존) 최신 구성**: 래퍼·환경변수 없는 `$ORIGIN/lib/libamdhip64.so` 심, OIDN ROCm 7.1 플러그인 격리, 사전 컴파일 COV4(`256`스레드/`84` VGPR) 커널, Council R1/R2 검증 내역은 [`workstation-5.2/`](workstation-5.2/README.md)를 참고하세요.
+
 ## 진행 상황
 
 | 단계 | 상태 | 내용 |
@@ -103,7 +105,7 @@ CYCLES_GFX803_TUNED=0 CYCLES_HIP_ADAPTIVE_COMPILE=0 scripts/opendata-bench.sh   
 - flat 포인터로 private 메모리 접근도 정상: `tests/flatpriv.hip` (COV4/COV5 모두).
 - 단계별 조기 반환(`scripts/bisect_insert.py`, `-DGFX803_STAGE=N`): 셰이더 평가 직후(2)까지 정상, `surface_shader_prepare_closures` 직후(21)부터 오류. 단계 2는 결과에 의존하는 전역 atomic을 남겨 컴파일러가 셰이더 평가를 지우지 못하게 해서 확인.
 - 결정적 단서: `amdgpu vm_fault_stop=2`로 폴트 순간 GPU를 멈추고 umr(`-g polaris10@0 -O halt_waves,bits -wa`)로 웨이브 66개를 덤프. 웨이브의 PC와 현재 명령 바이트를 코드 오브젝트에서 찾아(`scripts/map_pcs.py`) 모든 웨이브가 인라인되지 않은 `integrate_surface<1979>` 안에 있음을 확인. 이 함수는 스크래치를 `s33`(프레임 포인터) 기준 큰 오프셋(`0x6aa00` 등)으로 쓰는 비진입(non-kernel) 함수.
-- 해결: 코드 오브젝트 v4로 컴파일하면 정상 렌더. v5에서 gfx803의 스크래치/flat 주소 설정(구 세대에 필요한 private aperture·flat scratch 초기화)이 빠지거나 다르게 처리되는 것으로 보임 `[추정: v4/v5 차이로 해결됐지만 정확한 원인 명령은 확정하지 않음]`.
+- 해결: 코드 오브젝트 v4로 컴파일하면 정상 렌더. (이후 `workstation-5.2` 감사에서 정확한 원인 명령 확정: LLVM 19 COV5가 `src_private_base`가 없는 GCN3 `gfx803`의 `noinline` 함수에서 `implicitarg_ptr` 베이스를 누락해 `s_mov_b64 s[4:5], 0xc0; s_load_dword s6, s[4:5], 0x0`로 0번 페이지를 직접 역참조함. COV4에서는 HSA `queue_ptr` SGPR `0x44`에서 정상 로드.)
 - 주의: `vm_fault_stop=2` 상태에서 폴트가 나면 KFD가 GPU를 리셋하고 다음 프로세스가 멈출 수 있음. 실험 후 `sudo modprobe -r amdgpu && sudo modprobe amdgpu`로 정상 모드 복귀.
 
 ## GPU 성능 튜닝 기록 (room-wp26 9846, 756×1008, 128샘플)
