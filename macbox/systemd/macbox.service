@@ -1,0 +1,16 @@
+[Unit]
+Description=macbox macOS VM (Reims vGPU)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/home/<USER>/github.com/0xdaniell/macbox
+ExecStart=/home/<USER>/github.com/0xdaniell/macbox/macbox up
+ExecStop=/home/<USER>/github.com/0xdaniell/macbox/macbox down
+TimeoutStartSec=180
+TimeoutStopSec=120
+
+[Install]
+WantedBy=default.target
