@@ -22,10 +22,12 @@ llm/
 │   ├── llama-vulkan.service.template          # User systemd unit template for Vulkan llama-server
 │   └── vllm-gfx803.service.template           # User systemd unit template for ROCm 10.1 chroot vLLM
 ├── patches/                                   # 6 files: REPOS.txt, ik_llama.cpp/llama.cpp/decision-index patches, dg-readout.cpp
-└── archive/                                   # Retired Proxmox VM 130 (llm-lab, Ubuntu 24.04) read-only reference archive
-    ├── bin/                                   # 66 historical benchmark, queue, download & quantization scripts
-    ├── system/                                # 5 files: retired llama-server units, sanitized dotfiles, models-inventory.txt
-    └── misc/                                  # 18 files across 4 archived experiments (blender-bench, bw, kb360, maru60-coupon)
+└── archive/                                   # Curated reusable diagnostic utilities
+    ├── bin/
+    │   ├── gguf-meta.py                       # Zero-dependency GGUF header & KV metadata inspector
+    │   └── hybrid-diag.sh                     # Vulkan hybrid MoE (-ncmoe) sweep & per-op Vulkan perf profiler
+    └── misc/bw/
+        └── stream.c                           # OpenMP STREAM host RAM bandwidth microbenchmark (CPU/hybrid MoE bounds)
 ```
 
 ---
@@ -182,8 +184,8 @@ The RX 570 provides **8,192 MiB** of GDDR5 VRAM. Match your model class and back
 | Scenario | VRAM Budget | Recommended Backend & Models | Practical Settings |
 |---|---|---|---|
 | **Coexistence** (alongside ASR / `macbox` / Blender) | **~1.5 – 2.5 GiB** | **Vulkan `llama.cpp`**: 0.5B–3B dense (`Q4_K_M` / `Q8_0` GGUF)<br>**vLLM FP16**: 0.5B–1.5B | `CTX_SIZE=4096` (`llama.cpp`), or `GPU_MEM_UTIL=0.25–0.30` / `MAX_MODEL_LEN=2048` (`vLLM`) |
-| **Dedicated RX 570** (other GPU services paused) | **~5.0 – 7.0 GiB** | **Vulkan `llama.cpp`**: 7B–9B dense (`Q4_K_M` / `UD-Q4_K_XL` GGUF)<br>**vLLM FP16**: ~3B dense | Full GPU offload `-ngl 99 -fa on`, `CTX_SIZE=8192–16384` (see retired `Qwen3-8B` config in [`archive/system/llama-server-8b.service`](archive/system/llama-server-8b.service)) |
-| **Large Sparse MoE** (26B–35B total, A3B/A4B active) | **System RAM + optional partial GPU offload** | **CPU / Hybrid `ik_llama.cpp`**: `Q4_0` repack (`-rtr`) + fused MoE | 12+ CPU threads, `-rtr -rea off -fa on`, `GGML_VK_VISIBLE_DEVICES=99` for pure CPU or selective layer offload (see [`patches/ik_llama.cpp.patch`](patches/ik_llama.cpp.patch) and [`archive/system/llama-server.service`](archive/system/llama-server.service)) |
+| **Dedicated RX 570** (other GPU services paused) | **~5.0 – 7.0 GiB** | **Vulkan `llama.cpp`**: 7B–9B dense (`Q4_K_M` / `UD-Q4_K_XL` GGUF)<br>**vLLM FP16**: ~3B dense | Full GPU offload `-ngl 99 -fa on`, `CTX_SIZE=8192–16384` (see [`systemd/llama-vulkan.service.template`](systemd/llama-vulkan.service.template)) |
+| **Large Sparse MoE** (26B–35B total, A3B/A4B active) | **System RAM + optional partial GPU offload** | **CPU / Hybrid `ik_llama.cpp`**: `Q4_0` repack (`-rtr`) + fused MoE | 12+ CPU threads, `-rtr -rea off -fa on`, `GGML_VK_VISIBLE_DEVICES=99` for pure CPU or `-ncmoe` selective layer offload (see [`patches/ik_llama.cpp.patch`](patches/ik_llama.cpp.patch) and [`archive/bin/hybrid-diag.sh`](archive/bin/hybrid-diag.sh)) |
 
 > Check real-time VRAM availability before loading larger models:
 > ```bash
@@ -207,12 +209,12 @@ The RX 570 provides **8,192 MiB** of GDDR5 VRAM. Match your model class and back
 
 ---
 
-## Retired VM 130 `llm-lab` Archive (`archive/`)
+## Curated Diagnostic Utilities (`archive/`)
 
-[`archive/`](archive/) is the read-only historical archive of former Proxmox VE **VM 130 (`llm-lab`, Ubuntu 24.04)** captured before migrating RX 570 passthrough to `workstation` (VM 1053, Ubuntu 26.04.1 LTS). Files here target the retired VM 130 layout and are kept strictly for reference and reproducibility:
+[`archive/`](archive/) retains 3 standalone diagnostic utilities from the earlier Proxmox VE VM 130 (`llm-lab`) bring-up that remain useful for GGUF inspection, Vulkan hybrid MoE tuning, and host memory bandwidth measurement:
 
-| Directory | Contents | Description |
-|---|---|---|
-| [`archive/bin/`](archive/bin/) | 66 shell & Python scripts | Historical LLM serving/benchmark harnesses (`llama-server-cpu`, `ik-cpu.sh`, `llm-bench.sh`, `agent-bench.sh`, `spec-bench.sh`, `clef-*`, `hybrid-diag.sh`), `decision-index`/`S1MB` queue runners (`di-*`, `s1-*`, `dm-*`, `sieve-chain.sh`), and model download/quantization helpers (`dl*.sh`, `convert-big.sh`, `requant-exps.sh`, `gguf-meta.py`). |
-| [`archive/system/`](archive/system/) | 5 files | Retired systemd units ([`llama-server.service`](archive/system/llama-server.service) for `ik_llama.cpp` CPU 12T `-rtr` `Qwen3.6-35B-A3B` and [`llama-server-8b.service`](archive/system/llama-server-8b.service) for Vulkan RX 570 `-ngl 99` `Qwen3-8B`), sanitized shell dotfiles (`dot-bashrc`, `dot-profile`), and [`models-inventory.txt`](archive/system/models-inventory.txt) (526 GiB GGUF/HF model inventory snapshot). |
-| [`archive/misc/`](archive/misc/) | 18 files (4 folders) | Standalone archived experiments preserved as-is: `blender-bench/` (Blender Open Data queue runner & logs), `bw/` (OpenMP STREAM host memory bandwidth microbenchmark `stream.c`), `kb360/` (multi-view keyboard capture/segmentation/matting scripts), and `maru60-coupon/` (Cycles HIP coupon render script & receipt). |
+| File | Description |
+|---|---|
+| [`archive/bin/gguf-meta.py`](archive/bin/gguf-meta.py) | Zero-dependency Python GGUF header and key-value metadata inspector (`python3 llm/archive/bin/gguf-meta.py model.gguf`). |
+| [`archive/bin/hybrid-diag.sh`](archive/bin/hybrid-diag.sh) | Vulkan hybrid MoE (`-ncmoe`) parameter sweep and `GGML_VK_PERF_LOGGER=1` per-op timing summary helper. |
+| [`archive/misc/bw/stream.c`](archive/misc/bw/stream.c) | Minimal OpenMP STREAM-style host RAM copy/triad/read microbenchmark (`gcc -O3 -fopenmp stream.c -o stream`) for bounding CPU/hybrid MoE token throughput. |
