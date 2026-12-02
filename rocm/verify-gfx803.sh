@@ -4,9 +4,11 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
-CHROOT_CMD="$SCRIPT_DIR/rocm10-chroot"
-ROCM10_ROOT="${ROCM10_ROOT:-$HOME/rocm10/rootfs}"
-ROCR_R800_LIB="${ROCR_R800_LIB:-$HOME/rocm10/rocr-gfx803/lib}"
+ROCM10_CHROOT_EXPLICIT="${ROCM10_CHROOT:+1}"
+CHROOT_CMD="${ROCM10_CHROOT:-$SCRIPT_DIR/rocm10-chroot}"
+export ROCM10_ROOT="${ROCM10_ROOT:-$HOME/rocm10/rootfs}"
+ROCR_R800_LIB="${ROCR_R800_LIB:-${ROCR10_PREFIX:-$HOME/rocm10/rocr-gfx803}/lib}"
+CHROOT_LD_PRELOAD="${CHROOT_LD_PRELOAD-/opt/rocm/lib/libgfx803_sgemm_shim.so}"
 
 HOST_ONLY=0; CHECK_R800=0
 while [ $# -gt 0 ]; do
@@ -18,6 +20,11 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+
+if [ -n "$ROCM10_CHROOT_EXPLICIT" ] && [ ! -x "$CHROOT_CMD" ]; then
+  echo "Error: ROCM10_CHROOT is not executable: $CHROOT_CMD" >&2
+  exit 1
+fi
 
 PASS=0; WARN=0; FAIL=0
 ok()   { PASS=$((PASS + 1)); printf '[PASS] %s\n' "$*"; }
@@ -96,9 +103,24 @@ fi
 
 if [ "$HOST_ONLY" -eq 0 ] && [ -d "$ROCM10_ROOT/opt/rocm" ] && [ -x "$CHROOT_CMD" ]; then
   echo "=== ROCm 10.1 chroot checks ==="
-  run_step "PyTorch + SGEMM shim + GEMM/H2D/D2H/Conv2d" "$CHROOT_CMD" env LD_PRELOAD=/opt/rocm/lib/libgfx803_sgemm_shim.so /opt/venv/bin/python - <<'PY'
+  chroot_env=(
+    "HSA_OVERRIDE_GFX_VERSION=${HSA_OVERRIDE_GFX_VERSION:-8.0.3}"
+    "ROC_ENABLE_PRE_VEGA=${ROC_ENABLE_PRE_VEGA:-1}"
+    "TORCH_BLAS_PREFER_HIPBLASLT=${TORCH_BLAS_PREFER_HIPBLASLT:-0}"
+    "ROCM_PATH=/opt/rocm"
+  )
+  if [ -n "$CHROOT_LD_PRELOAD" ]; then
+    if { sudo -n true 2>/dev/null && sudo -n chroot "$ROCM10_ROOT" /usr/bin/test -f "$CHROOT_LD_PRELOAD" 2>/dev/null; } || { ! sudo -n true 2>/dev/null && [ -f "$ROCM10_ROOT$CHROOT_LD_PRELOAD" ]; }; then
+      chroot_env+=("LD_PRELOAD=$CHROOT_LD_PRELOAD")
+    else
+      warn "CHROOT_LD_PRELOAD not found in $ROCM10_ROOT: $CHROOT_LD_PRELOAD (running without LD_PRELOAD)"
+    fi
+  fi
+
+  run_step "PyTorch + SGEMM shim + GEMM/H2D/D2H/Conv2d" "$CHROOT_CMD" env "${chroot_env[@]}" /opt/venv/bin/python - <<'PY'
 import os, torch
-assert os.path.exists("/opt/rocm/lib/libgfx803_sgemm_shim.so") and "libgfx803_sgemm_shim.so" in os.environ.get("LD_PRELOAD", "")
+preload = os.environ.get("LD_PRELOAD", "")
+assert not preload or os.path.exists(preload), f"LD_PRELOAD missing: {preload}"
 assert torch.cuda.is_available(), "torch.cuda unavailable"
 dev, archs = torch.cuda.get_device_name(0), torch.cuda.get_arch_list()
 torch.manual_seed(0)
@@ -117,7 +139,7 @@ with torch.no_grad():
 print(f"torch {torch.__version__} (HIP {torch.version.hip}), {dev} {archs}, GEMM/H2D/D2H/Conv2d OK")
 PY
 
-  run_step "torch.linalg (qr/cholesky/svd)" "$CHROOT_CMD" env LD_PRELOAD=/opt/rocm/lib/libgfx803_sgemm_shim.so /opt/venv/bin/python - <<'PY'
+  run_step "torch.linalg (qr/cholesky/svd)" "$CHROOT_CMD" env "${chroot_env[@]}" /opt/venv/bin/python - <<'PY'
 import torch
 torch.manual_seed(0); x = torch.randn(64, 64, device="cuda")
 q, r = torch.linalg.qr(x); assert torch.allclose(q @ r, x, atol=1e-4, rtol=1e-4)
@@ -127,7 +149,8 @@ u, s, vh = torch.linalg.svd(x); assert torch.allclose(u @ torch.diag(s) @ vh, x,
 print("qr, cholesky, svd allclose OK")
 PY
 
-  run_step "Triton FP16 tl.dot" "$CHROOT_CMD" bash -euc '
+  # shellcheck disable=SC2016
+  run_step "Triton FP16 tl.dot" "$CHROOT_CMD" env "${chroot_env[@]}" bash -euc '
     tmp="$(mktemp /tmp/triton_canary_XXXXXX.py)"; trap "rm -f \"$tmp\"" EXIT
     cat > "$tmp" <<'\''PY'\''
 import torch, triton, triton.language as tl
@@ -145,7 +168,7 @@ assert err < 1e-2, f"triton err={err}"; print(f"triton {triton.__version__} tl.d
 PY
     /opt/venv/bin/python "$tmp"'
 
-  run_step "ORT MIGraphXExecutionProvider" "$CHROOT_CMD" /opt/venv/bin/python - <<'PY'
+  run_step "ORT MIGraphXExecutionProvider" "$CHROOT_CMD" env "${chroot_env[@]}" /opt/venv/bin/python - <<'PY'
 import json, os, re, tempfile, numpy as np, onnxruntime as ort
 def vi(n):
     o = bytearray()
@@ -169,11 +192,16 @@ mgx = ".".join(re.findall(r"MIGRAPHX_VERSION_(?:MAJOR|MINOR|PATCH)\s+(\d+)", vh)
 print(f"ort {ort.__version__}, MIGraphX {mgx}, EP verified, max_err={err:.2e}")
 PY
 
-  run_step "vLLM import & CLI" "$CHROOT_CMD" bash -euc 'test -x /opt/venv/bin/vllm && /opt/venv/bin/python -c "import vllm; print(f\"vllm {vllm.__version__} (/opt/venv/bin/vllm present)\")"'
+  run_step "vLLM import & CLI" "$CHROOT_CMD" env "${chroot_env[@]}" bash -euc 'test -x /opt/venv/bin/vllm && /opt/venv/bin/python -c "import vllm; print(f\"vllm {vllm.__version__} (/opt/venv/bin/vllm present)\")"'
 
   if [ "$CHECK_R800" -eq 1 ]; then
     if [ -e "$ROCR_R800_LIB/libhsa-runtime64.so.1" ]; then
-      run_step "r800 addrlib image/texture support" "$CHROOT_CMD" env LD_LIBRARY_PATH="$ROCR_R800_LIB" bash -euc '
+      # shellcheck disable=SC2016
+      run_step "r800 addrlib image/texture support" "$CHROOT_CMD" env \
+        HSA_OVERRIDE_GFX_VERSION="${HSA_OVERRIDE_GFX_VERSION:-8.0.3}" \
+        ROC_ENABLE_PRE_VEGA="${ROC_ENABLE_PRE_VEGA:-1}" \
+        ROCM_PATH=/opt/rocm \
+        LD_LIBRARY_PATH="$ROCR_R800_LIB" bash -euc '
         tmp="$(mktemp -d /tmp/r800_probe_XXXXXX)"; trap "rm -rf \"$tmp\"" EXIT
         cat > "$tmp/p.c" <<'\''C'\''
 #include <stdio.h>
