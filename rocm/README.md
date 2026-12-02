@@ -208,9 +208,11 @@ All commands below reuse the ROCm 10.1 `/opt/venv` already unpacked in `~/rocm10
 
 ```bash
 rocm/rocm10-chroot env \
+  PYTHONPATH=/opt/rocm/share/amd_smi \
   HSA_OVERRIDE_GFX_VERSION=8.0.3 \
   ROC_ENABLE_PRE_VEGA=1 \
   TORCH_BLAS_PREFER_HIPBLASLT=0 \
+  VLLM_USE_TRITON_FLASH_ATTN=0 \
   LD_PRELOAD=/opt/rocm/lib/libgfx803_sgemm_shim.so \
   /opt/venv/bin/vllm serve <hf-model-id> \
     --dtype float16 \

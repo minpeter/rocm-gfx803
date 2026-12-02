@@ -27,11 +27,13 @@ Environment variables (defaults tuned for RX 570 8GB):
   MAX_MODEL_LEN               vLLM --max-model-len (default: 4096)
   ENFORCE_EAGER               Set 1 to pass --enforce-eager, 0 to disable (default: 1)
   GPU_PINNED_MIN_XFER_SIZE    Linux 7.0 KFD H2D hang mitigation threshold (default: 4096)
-  LD_PRELOAD                  SGEMM shim inside chroot (default: /opt/rocm/lib/libgfx803_sgemm_shim.so)
+  CHROOT_LD_PRELOAD           SGEMM shim inside chroot (default: /opt/rocm/lib/libgfx803_sgemm_shim.so; host LD_PRELOAD is not inherited)
   VLLM_USE_TRITON_FLASH_ATTN  Disable Triton flash attn on gfx803 (default: 0)
   HSA_OVERRIDE_GFX_VERSION    ROCm target override (default: 8.0.3)
   ROC_ENABLE_PRE_VEGA         Enable pre-Vega Polaris support (default: 1)
   TORCH_BLAS_PREFER_HIPBLASLT Disable hipBLASLt on Polaris (default: 0)
+  HIP_VISIBLE_DEVICES         Optional GPU filter forwarded into chroot if set
+  ROCR_VISIBLE_DEVICES        Optional ROCr GPU filter forwarded into chroot if set
 EOF
 }
 
@@ -70,7 +72,7 @@ ENFORCE_EAGER="${ENFORCE_EAGER:-1}"
 
 export GPU_PINNED_MIN_XFER_SIZE="${GPU_PINNED_MIN_XFER_SIZE:-4096}"
 
-CHROOT_LD_PRELOAD="${LD_PRELOAD:-/opt/rocm/lib/libgfx803_sgemm_shim.so}"
+CHROOT_LD_PRELOAD="${CHROOT_LD_PRELOAD:-/opt/rocm/lib/libgfx803_sgemm_shim.so}"
 CHROOT_PYTHONPATH="/opt/rocm/share/amd_smi${PYTHONPATH:+:$PYTHONPATH}"
 VLLM_USE_TRITON_FLASH_ATTN="${VLLM_USE_TRITON_FLASH_ATTN:-0}"
 HSA_OVERRIDE_GFX_VERSION="${HSA_OVERRIDE_GFX_VERSION:-8.0.3}"
@@ -87,8 +89,8 @@ env_args=(
   "TORCH_BLAS_PREFER_HIPBLASLT=$TORCH_BLAS_PREFER_HIPBLASLT"
 )
 
-# Pass through optional Hugging Face cache/auth env vars if set by the caller.
-for var in HF_HOME HF_HUB_CACHE HF_TOKEN HUGGING_FACE_HUB_TOKEN; do
+# Pass through optional Hugging Face cache/auth and ROCm GPU selection env vars if set by the caller.
+for var in HF_HOME HF_HUB_CACHE HF_TOKEN HUGGING_FACE_HUB_TOKEN HIP_VISIBLE_DEVICES ROCR_VISIBLE_DEVICES; do
   if [ -n "${!var:-}" ]; then
     env_args+=("$var=${!var}")
   fi

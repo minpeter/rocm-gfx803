@@ -42,7 +42,7 @@ Polaris (GCN 3 / `gfx803`) lacks the hardware `v_dot4` (`dp4a`) and `v_add3_u32`
 
 ### 1. Build `llama.cpp` with Vulkan (`build-llama-vulkan.sh`)
 
-[`build-llama-vulkan.sh`](build-llama-vulkan.sh) checks build prerequisites (`cmake`, `g++`/`c++`, `glslc`, `libvulkan-dev`, `spirv-headers`, `ninja-build`), shallow-clones `ggml-org/llama.cpp` into `$HOME/src/llama.cpp` if absent, compiles `llama-server`, `llama-cli`, and `llama-bench` with `-DGGML_VULKAN=ON -DGGML_NATIVE=ON -DCMAKE_BUILD_TYPE=Release`, and runs a zero-VRAM `--list-devices` verification.
+[`build-llama-vulkan.sh`](build-llama-vulkan.sh) checks required build prerequisites (`cmake`, `g++`/`c++`, `glslc`, `libvulkan-dev`, `spirv-headers`; `ninja-build` is optional and recommended, falling back to Make if absent), shallow-clones `ggml-org/llama.cpp` into `$HOME/src/llama.cpp` if absent, compiles `llama-server`, `llama-cli`, and `llama-bench` with `-DGGML_VULKAN=ON -DGGML_NATIVE=ON -DBUILD_SHARED_LIBS=OFF -DCMAKE_BUILD_TYPE=Release`, and runs a zero-VRAM `--list-devices` verification.
 
 ```bash
 # Install prerequisites on Ubuntu 24.04 / 26.04 (if not already present)
@@ -81,10 +81,10 @@ bash llm/run-llama-vulkan.sh /path/to/model.gguf
 PORT=8081 CTX_SIZE=16384 ALIAS=local-llm bash llm/run-llama-vulkan.sh /path/to/model.gguf --cache-type-k q8_0 --cache-type-v q8_0
 ```
 
-Quick OpenAI API check:
+Quick OpenAI API check (matching the `PORT=8081` / `ALIAS=local-llm` launch above):
 
 ```bash
-curl -s http://127.0.0.1:8080/v1/chat/completions \
+curl -s http://127.0.0.1:8081/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{"model":"local-llm","messages":[{"role":"user","content":"Say hello in one sentence."}]}'
 ```
@@ -134,11 +134,11 @@ rocm/rocm10-chroot env \
 
 [`run-vllm.sh`](run-vllm.sh) invokes `/opt/venv/bin/vllm serve` inside [`../rocm/rocm10-chroot`](../rocm/rocm10-chroot) with all required Polaris workarounds preconfigured:
 
-- `LD_PRELOAD=/opt/rocm/lib/libgfx803_sgemm_shim.so`: loads the `gfx803` SGEMM shim inside `/opt/rocm/lib`.
+- `LD_PRELOAD=/opt/rocm/lib/libgfx803_sgemm_shim.so`: loads the `gfx803` SGEMM shim inside `/opt/rocm/lib` (override via `CHROOT_LD_PRELOAD`; ambient host `LD_PRELOAD` is not inherited into the chroot).
 - `GPU_PINNED_MIN_XFER_SIZE=4096`: mitigates Linux 7.0 KFD H2D hangs on the `8fdcf7b1` rootfs (see [`../rocm/README.md`](../rocm/README.md#4-linux-70-kfd-h2d-hang-mitigation-and-rootfs-upgrade-path)).
 - `PYTHONPATH=/opt/rocm/share/amd_smi`: exposes `amdsmi` inside `rocm10-chroot`'s clean `env -i` environment so vLLM detects the ROCm platform.
 - `VLLM_USE_TRITON_FLASH_ATTN=0`, `HSA_OVERRIDE_GFX_VERSION=8.0.3`, `ROC_ENABLE_PRE_VEGA=1`, `TORCH_BLAS_PREFER_HIPBLASLT=0`.
-- RX 570 8GB defaults: `HOST=127.0.0.1`, `PORT=8000`, `DTYPE=float16`, `GPU_MEM_UTIL=0.85`, `MAX_MODEL_LEN=4096`, `ENFORCE_EAGER=1` (`--enforce-eager`). Optional `HF_HOME`, `HF_HUB_CACHE`, `HF_TOKEN`, and `HUGGING_FACE_HUB_TOKEN` are forwarded when set.
+- RX 570 8GB defaults: `HOST=127.0.0.1`, `PORT=8000`, `DTYPE=float16`, `GPU_MEM_UTIL=0.85`, `MAX_MODEL_LEN=4096`, `ENFORCE_EAGER=1` (`--enforce-eager`). Optional `HF_HOME`, `HF_HUB_CACHE`, `HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN`, `HIP_VISIBLE_DEVICES`, and `ROCR_VISIBLE_DEVICES` are forwarded when set.
 
 ```bash
 # Serve a Hugging Face model ID or local checkpoint path visible under $HOME
@@ -170,7 +170,7 @@ systemctl --user enable --now vllm-gfx803.service
 ```
 
 > **Notes**:
-> - `rocm/rocm10-chroot` invokes `sudo unshare --mount ... chroot ...`, so non-interactive systemd startup requires passwordless `sudo` for that command (or running as a root system unit).
+> - `rocm/rocm10-chroot` uses `sudo` (`cp`, `tee`, and `unshare --mount ... chroot ...`), so non-interactive systemd startup requires passwordless `sudo` for those commands (or running as a root system unit).
 > - For gated Hugging Face checkpoints, store `HF_TOKEN=...` in a `chmod 600 ~/.config/vllm.env` file and uncomment `EnvironmentFile=-%h/.config/vllm.env` in the unit rather than embedding tokens directly.
 
 ---
