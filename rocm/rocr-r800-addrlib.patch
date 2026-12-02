@@ -1,0 +1,55 @@
+diff --git a/projects/rocr-runtime/runtime/hsa-runtime/CMakeLists.txt b/projects/rocr-runtime/runtime/hsa-runtime/CMakeLists.txt
+index b89cc46b00..cc6559858a 100644
+--- a/projects/rocr-runtime/runtime/hsa-runtime/CMakeLists.txt
++++ b/projects/rocr-runtime/runtime/hsa-runtime/CMakeLists.txt
+@@ -330,6 +330,9 @@ if(${IMAGE_SUPPORT})
+                    image/addrlib/src/core/addrlib3.cpp
+                    image/addrlib/src/core/addrobject.cpp
+                    image/addrlib/src/core/addrelemlib.cpp
++                   image/addrlib/src/r800/ciaddrlib.cpp
++                   image/addrlib/src/r800/egbaddrlib.cpp
++                   image/addrlib/src/r800/siaddrlib.cpp
+                    image/addrlib/src/gfx9/gfx9addrlib.cpp
+                    image/addrlib/src/gfx10/gfx10addrlib.cpp
+                    image/addrlib/src/gfx11/gfx11addrlib.cpp
+diff --git a/projects/rocr-runtime/runtime/hsa-runtime/image/addrlib/src/core/addrlib.cpp b/projects/rocr-runtime/runtime/hsa-runtime/image/addrlib/src/core/addrlib.cpp
+index 26a12a52ab..416e17e39d 100644
+--- a/projects/rocr-runtime/runtime/hsa-runtime/image/addrlib/src/core/addrlib.cpp
++++ b/projects/rocr-runtime/runtime/hsa-runtime/image/addrlib/src/core/addrlib.cpp
+@@ -185,6 +185,23 @@ ADDR_E_RETURNCODE Lib::Create(
+ 
+         switch (pCreateIn->chipEngine)
+         {
++            case CIASICIDGFXENGINE_SOUTHERNISLAND:  // gfx803: r800 backend restored
++                switch (pCreateIn->chipFamily)
++                {
++                    case FAMILY_SI:
++                        pLib = SiHwlInit(&client);
++                        break;
++                    case FAMILY_VI:
++                    case FAMILY_CZ: // VI based fusion
++                    case FAMILY_CI:
++                    case FAMILY_KV: // CI based fusion
++                        pLib = CiHwlInit(&client);
++                        break;
++                    default:
++                        ADDR_ASSERT_ALWAYS();
++                        break;
++                }
++                break;
+             case CIASICIDGFXENGINE_ARCTICISLAND:
+                 switch (pCreateIn->chipFamily)
+                 {
+diff --git a/projects/rocr-runtime/runtime/hsa-runtime/image/addrlib/src/core/addrlib.h b/projects/rocr-runtime/runtime/hsa-runtime/image/addrlib/src/core/addrlib.h
+index 3add88218a..cce002ab19 100644
+--- a/projects/rocr-runtime/runtime/hsa-runtime/image/addrlib/src/core/addrlib.h
++++ b/projects/rocr-runtime/runtime/hsa-runtime/image/addrlib/src/core/addrlib.h
+@@ -403,6 +403,8 @@ private:
+     ElemLib*    m_pElemLib;             ///< Element Lib pointer
+ };
+ 
++Lib* SiHwlInit   (const Client* pClient);
++Lib* CiHwlInit   (const Client* pClient);
+ Lib* Gfx9HwlInit (const Client* pClient);
+ Lib* Gfx10HwlInit(const Client* pClient);
+ Lib* Gfx11HwlInit(const Client* pClient);
