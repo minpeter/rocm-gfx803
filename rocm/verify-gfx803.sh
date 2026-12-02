@@ -126,11 +126,16 @@ assert not preload or os.path.exists(preload), f"LD_PRELOAD missing: {preload}"
 assert torch.cuda.is_available(), "torch.cuda unavailable"
 dev, archs = torch.cuda.get_device_name(0), torch.cuda.get_arch_list()
 torch.manual_seed(0)
-for m, k, n in [(512, 512, 512), (1024, 1024, 1024), (2048, 2048, 2048), (1024, 64, 1024)]:
+# Cover tiny/non-aligned shapes (Small-GEMM regressions) and large shapes with immediate SGEMM->HGEMM cross-type checks.
+shapes = [
+    (1, 1, 1), (3, 5, 7), (15, 31, 33), (33, 65, 17), (127, 255, 63),
+    (512, 512, 512), (1024, 1024, 1024), (2048, 2048, 2048), (1024, 64, 1024),
+]
+for m, k, n in shapes:
     a, b = torch.randn(m, k), torch.randn(k, n); r32 = a.double() @ b.double()
-    e32 = ((a.cuda() @ b.cuda()).cpu().double() - r32).abs().max().item() / r32.abs().max().item()
+    e32 = ((a.cuda() @ b.cuda()).cpu().double() - r32).abs().max().item() / max(r32.abs().max().item(), 1e-9)
     a16, b16 = a.half(), b.half(); r16 = a16.double() @ b16.double()
-    e16 = ((a16.cuda() @ b16.cuda()).cpu().double() - r16).abs().max().item() / r16.abs().max().item()
+    e16 = ((a16.cuda() @ b16.cuda()).cpu().double() - r16).abs().max().item() / max(r16.abs().max().item(), 1e-9)
     assert e32 < 1e-4 and e16 < 5e-3, f"GEMM {m}x{k}x{n}: e32={e32} e16={e16}"
 buf = torch.arange(4096, dtype=torch.float32); g = buf.cuda()
 assert torch.equal(g[13:1037].cpu(), buf[13:1037]) and torch.equal(buf[17:1041].cuda().cpu(), buf[17:1041])
@@ -138,7 +143,66 @@ conv, inp = torch.nn.Conv2d(16, 16, 3, padding=1).cuda().eval(), torch.randn(2, 
 with torch.no_grad():
     ref = conv(inp).cpu()
     for _ in range(5): assert torch.equal(conv(inp).cpu(), ref)
-print(f"torch {torch.__version__} (HIP {torch.version.hip}), {dev} {archs}, GEMM/H2D/D2H/Conv2d OK")
+print(f"torch {torch.__version__} (HIP {torch.version.hip}), {dev} {archs}, {len(shapes)} GEMM shapes/H2D/D2H/Conv2d OK")
+PY
+
+  run_step "PyTorch LayerNorm & RMSNorm (fp32/fp16, 64..1280)" "$CHROOT_CMD" env "${chroot_env[@]}" /opt/venv/bin/python - <<'PY'
+import torch, torch.nn.functional as F
+torch.manual_seed(0)
+max_e32, max_e16 = 0.0, 0.0
+# Guards against gfx803 silent 28-48% LayerNorm/RMSNorm corruption at widths >= 256 (contiguous and unaligned strided views).
+for w in (64, 320, 640, 768, 1024, 1280):
+    wide = torch.randn(128, w + 3) * 2
+    weight, bias = torch.randn(w), torch.randn(w)
+    for dtype, tol in ((torch.float32, 1e-5), (torch.float16, 3e-3)):
+        wd, bd, wg = weight.to(dtype).cuda(), bias.to(dtype).cuda(), wide.to(dtype).cuda()
+        for off in (0, 3):
+            xc = wide.to(dtype)[:, off:off + w]
+            xg = wg[:, off:off + w]
+            for name, ref, got in (
+                ("layer_norm", F.layer_norm(xc.float(), (w,), weight.float(), bias.float()), F.layer_norm(xg, (w,), wd, bd)),
+                ("rms_norm", F.rms_norm(xc.float(), (w,), weight.float(), 1e-6), F.rms_norm(xg, (w,), wd, 1e-6)),
+            ):
+                err = ((got.float().cpu() - ref).abs().max() / ref.abs().max()).item()
+                assert err < tol, f"{name} w={w} {dtype} off={off}: err={err:.2e}"
+                if dtype == torch.float32: max_e32 = max(max_e32, err)
+                else: max_e16 = max(max_e16, err)
+print(f"LayerNorm & RMSNorm 64..1280 OK (max_fp32={max_e32:.2e}, max_fp16={max_e16:.2e})")
+PY
+
+  run_step "Interleaved Conv2d switching & sort-TopK" "$CHROOT_CMD" env "${chroot_env[@]}" /opt/venv/bin/python - <<'PY'
+import torch, torch.nn as nn
+torch.manual_seed(42)
+# 1. Interleaved Conv2d/ConvTranspose2d state-poisoning probe (MIOpen coherence across 50 switches).
+monitor = nn.Conv2d(64, 64, 1).cuda().eval()
+xm = torch.randn(1, 64, 16, 16, device="cuda")
+convs = [
+    nn.Conv2d(32, 32, 3, padding=1).cuda().eval(),
+    nn.Conv2d(32, 64, 3, stride=2, padding=1).cuda().eval(),
+    nn.ConvTranspose2d(64, 32, 4, stride=2, padding=1).cuda().eval(),
+]
+xs = [
+    torch.randn(1, 32, 32, 32, device="cuda"),
+    torch.randn(1, 32, 32, 32, device="cuda"),
+    torch.randn(1, 64, 8, 8, device="cuda"),
+]
+with torch.no_grad():
+    base = monitor(xm).clone()
+    max_drift = 0.0
+    for _ in range(50):
+        for c, x in zip(convs, xs):
+            c(x)
+        max_drift = max(max_drift, (base - monitor(xm)).abs().max().item())
+assert max_drift < 1e-6, f"interleaved Conv2d drift={max_drift:.2e}"
+# 2. Verify GPU torch.sort-backed TopK path (used by gfx803_ops to avoid unpatched aten::topk page-0 VM fault).
+for shape, k, dim in (((2, 4), 2, -1), ((8, 64), 5, -1), ((32000,), 50, 0)):
+    x = torch.randn(shape)
+    rv, ri = torch.topk(x, k, dim=dim, largest=True, sorted=True)
+    sv, si = torch.sort(x.cuda(), dim=dim, descending=True, stable=True)
+    d = dim % x.ndim
+    gv, gi = sv.narrow(d, 0, k).cpu(), si.narrow(d, 0, k).cpu()
+    assert torch.equal(gv, rv) and torch.equal(torch.gather(x, d, gi), rv), f"sort-topk mismatch {shape}"
+print(f"50x interleaved Conv2d max_drift={max_drift:.2e}, sort-TopK parity OK")
 PY
 
   run_step "torch.linalg (qr/cholesky/svd)" "$CHROOT_CMD" env "${chroot_env[@]}" /opt/venv/bin/python - <<'PY'

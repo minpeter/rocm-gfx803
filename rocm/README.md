@@ -162,8 +162,10 @@ bash rocm/verify-gfx803.sh --check-r800
   - Host `/opt/rocm/bin/rocminfo` (`gfx803` agent with `KERNEL_DISPATCH`) and Ubuntu 26.04 `libxml2.so.2` shim presence.
 - **ROCm 10.1 chroot checks** (skipped with `--host-only`, or warned/skipped if `$ROCM10_ROOT/opt/rocm` is absent without `--check-r800`; passing `--check-r800` with a missing rootfs or missing `$ROCR_R800_LIB/libhsa-runtime64.so.1` fails with a non-zero exit code):
   - PyTorch HIP visibility and `LD_PRELOAD=/opt/rocm/lib/libgfx803_sgemm_shim.so` presence.
-  - FP32 and FP16 GEMM accuracy against CPU FP64 across `512×512×512`, `1024×1024×1024`, `2048×2048×2048`, and non-square `1024×64×1024`.
+  - FP32 and FP16 GEMM accuracy against CPU FP64 across 9 shapes — tiny/non-aligned (`1×1×1`, `3×5×7`, `15×31×33`, `33×65×17`, `127×255×63`) plus large (`512³`, `1024³`, `2048³`, `1024×64×1024`) — with immediate `SGEMM → HGEMM` cross-type checks.
   - H2D/D2H round-trip copies with non-zero slice offsets and repeated `Conv2d` host-readback coherence.
+  - `F.layer_norm` and `F.rms_norm` parity against CPU (`fp32`/`fp16`, widths `64`–`1280`, contiguous and unaligned strided views) guarding against `gfx803` silent normalization corruption.
+  - 50-iteration interleaved `Conv2d`/`ConvTranspose2d` state-poisoning probe (verifying zero drift on a `1×1 Conv2d` monitor) and GPU `torch.sort`-backed TopK parity.
   - `torch.linalg` (`qr`, `cholesky`, `svd`) in an isolated subprocess.
   - Triton FP16 `tl.dot` canary in an isolated subprocess.
   - ONNX Runtime `MIGraphXExecutionProvider` inference with profiling verification (catches silent CPU fallback).
@@ -176,8 +178,8 @@ bash rocm/verify-gfx803.sh --check-r800
 | Mode | Result | Key Verified Outputs |
 |---|---|---|
 | `--host-only` | **10 passed, 0 warnings, 0 failed** | `node1` KFD AtomicOps `flags=1`, MCLK max `1750 MHz`, ASPM `[default]`, host `rocminfo` `gfx803`/`KERNEL_DISPATCH`, `libxml2.so.2` shim OK, clean `journalctl -k` delta |
-| Default | **15 passed, 0 warnings, 0 failed** | PyTorch `2.14.0+gitd70fd61` (HIP `7.16.26385`), Triton `3.8.0` (FP16 `tl.dot` `max_err=0.00e+00`), ONNX Runtime `1.29.0` + MIGraphX `2.18.0` (`MIGraphXExecutionProvider` verified, `max_err=1.43e-06`), vLLM `0.29.0+gfx803` |
-| `--check-r800` | **16 passed, 0 warnings, 0 failed** | `imageSupport=1`, `maxTex2D=16384`, `hipMallocArray=0` using `~/rocm10/rocr-gfx803/lib` |
+| Default | **17 passed, 0 warnings, 0 failed** | PyTorch `2.14.0+gitd70fd61` (HIP `7.16.26385`), 9 GEMM shapes (`1×1×1`–`2048³`), LayerNorm/RMSNorm `64`–`1280` (`max_fp32=2.08e-07`, `max_fp16=6.84e-04`), 50× interleaved Conv2d (`max_drift=0.00e+00`) + sort-TopK, Triton `3.8.0` (FP16 `tl.dot` `max_err=0.00e+00`), ONNX Runtime `1.29.0` + MIGraphX `2.18.0` (`MIGraphXExecutionProvider` verified, `max_err=1.43e-06`), vLLM `0.29.0+gfx803` |
+| `--check-r800` | **18 passed, 0 warnings, 0 failed** | `imageSupport=1`, `maxTex2D=16384`, `hipMallocArray=0` using `~/rocm10/rocr-gfx803/lib` |
 
 ---
 
@@ -186,7 +188,7 @@ bash rocm/verify-gfx803.sh --check-r800
 On Linux `7.0.0`, large pinned-memory H2D transfers in ROCm 10.1 CLR (`Schaka/rocm-gfx803@8fdcf7b1`) can trigger KFD MMU-notifier queue-eviction permanent hangs.
 
 - **Immediate mitigation on `8fdcf7b1` (enabled by default)**: [`rocm10-chroot`](rocm10-chroot) exports `GPU_PINNED_MIN_XFER_SIZE="${GPU_PINNED_MIN_XFER_SIZE:-4096}"` into every chroot invocation, steering transfers away from the failing pinned H2D path without rebuilding the rootfs. Callers can override it per command (for example, `GPU_PINNED_MIN_XFER_SIZE=8192 rocm/rocm10-chroot ...`).
-- **Rootfs upgrade path (`rocm10.1-gfx803-pr13` / future `latest-gfx803`)**: Upstream `Schaka/rocm-gfx803` PR #12 / PR #13 (`8a28235d`, published on GHCR under test tag `rocm10.1-gfx803-pr13` at `790c0f92`; see [`UPSTREAM.txt`](UPSTREAM.txt)) adds:
+- **Rootfs upgrade path (`rocm10.1-gfx803-pr13` / newer `latest-gfx803`)**: Upstream `Schaka/rocm-gfx803` PR #12 (`c0cd2bae`) / PR #13 (`8a28235d`, merged `2026-11-25`, also published on GHCR under `rocm10.1-gfx803-pr13`; see [`UPSTREAM.txt`](UPSTREAM.txt)) adds:
   - `h2d-staged-copy` in CLR (eliminating the Linux 7.0 H2D hang natively without needing `GPU_PINNED_MIN_XFER_SIZE=4096`),
   - D2H non-zero offset fix (preventing silent offset-0 writes on non-zero-offset host copies),
   - ONNX Runtime `1.31.1` (built from `ROCm/onnxruntime`).
@@ -272,10 +274,11 @@ rocm/rocm10-chroot bash -euc '
   echo /opt/venv/lib/python3.12/site-packages > ~/comfyui-venv/lib/python3.12/site-packages/rootfs-torch.pth
 '
 
-# 2. Install ComfyUI dependencies while preserving prebuilt torch/torchvision/torchaudio
+# 2. Install ComfyUI dependencies while pinning rootfs torch/torchvision/torchaudio
+#    (-c /opt/pip-constraints.txt prevents transitive deps such as spandrel/kornia from pulling PyPI CUDA wheels)
 rocm/rocm10-chroot bash -euc '
   grep -Ev "^(torch|torchvision|torchaudio)($|[<>=!~])" ~/ComfyUI/requirements.txt > /tmp/comfy-reqs.txt
-  ~/comfyui-venv/bin/pip install -r /tmp/comfy-reqs.txt
+  ~/comfyui-venv/bin/pip install -c /opt/pip-constraints.txt -r /tmp/comfy-reqs.txt
 '
 
 # 3. Launch with --lowvram for 8 GiB Polaris cards
@@ -338,9 +341,9 @@ Passing `pcie_aspm=off` on the Linux kernel command line alone can be silently i
 - **Preferred fix**: disable PCIe ASPM directly in BIOS/UEFI.
 - **Fallback**: if BIOS lacks an ASPM toggle and compute workloads stall, clear bits `0..1` of PCIe Link Control (`CAP_EXP+10.w`) via `setpci` on **both** the GPU endpoint and its upstream CPU PCIe Root Port.
 
-### Multi-GPU / APU iGPU (`HIP_VISIBLE_DEVICES`)
+### Multi-GPU / APU iGPU (`HIP_VISIBLE_DEVICES`) & 16 GiB Card MMIO
 
-On systems with an integrated AMD APU GPU or multiple GPUs, KFD/HIP can enumerate the wrong device or segfault during agent initialization. Pin workloads explicitly to the Polaris card with `HIP_VISIBLE_DEVICES` (or `ROCR_VISIBLE_DEVICES`), or disable an unused iGPU in BIOS.
+On systems with an integrated AMD APU GPU or multiple GPUs, KFD/HIP can enumerate the wrong device or segfault during agent initialization. Pin workloads explicitly to the Polaris card with `HIP_VISIBLE_DEVICES` (or `ROCR_VISIBLE_DEVICES`), or disable an unused iGPU in BIOS. On aftermarket 16 GiB Polaris cards (e.g., `RX 580 2048SP 16GB`), enable **Above 4G Decoding** in BIOS/UEFI so the full BAR maps cleanly.
 
 ### Hung GPU Process Warning (Inspect Before `kill -9`)
 
@@ -355,4 +358,5 @@ Polaris (GCN 3 / `gfx803`) lacks the `v_dot4` (`dp4a`) and `v_add3_u32` instruct
 Tracked in [`UPSTREAM.txt`](UPSTREAM.txt) (informational — not yet adopted):
 
 - **`Schaka/rocm-gfx803` Draft PR #10 (ROCm 10.2 bring-up)**: Currently open and unverified on hardware. Future migration impacts to watch include ROCr `__fmm_release` and GTT AQL ring changes (which will likely require rebasing `build-rocr10.sh` and `rocr-r800-addrlib.patch`), MIOpen dropping `gfx803` Winograd and adding a LightGBM solver selector (`MIOPEN_ENABLE_LGBM_SELECTOR=0`), and Triton 3.9 changes.
-- **`Schaka/rocm-gfx803` PR #8 (`torch.topk`)**: Tracks a known ROCm 10.1 / PyTorch 2.14 GPU fault on small FP32 `torch.topk` shapes (such as `[2, 4], k=2`).
+- **`Schaka/rocm-gfx803` PR #8 (`torch.topk`)**: Tracks a live-reproduced ROCm 10.1 / PyTorch 2.14 page-0 GPU VM fault (`hipErrorIllegalAddress` / `VM fault at page 0` on `TC4`) for small FP32 `torch.topk` shapes (such as `[2, 4], k=2`). Until merged upstream, importing [`../torch/gfx803_ops/`](../torch/gfx803_ops/__init__.py) registers a pure-PyTorch GPU `torch.sort`-backed `aten::topk` / `aten::topk.values` CUDA dispatch override with full `AutogradCUDA` backward parity.
+- **Additional `d70fd61` OpInfo / MIOpen fault caveats (community-reported)**: [`chboishabba/gfx803_compat_graph`](https://github.com/chboishabba/gfx803_compat_graph)'s full 1,774-node PyTorch `d70fd61` OpInfo sweep and 23-suite MIOpen run on RX 580 additionally recorded page-0 `TC4` VM faults on `complex64` inverse-unary eager variants (`acos`, `acosh`, `asin`, `asinh`) and one MIOpen `pool_sweep` pooling case. Keep those operations off unguarded `gfx803` GPU paths unless validated on a newer upstream image.

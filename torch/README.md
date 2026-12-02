@@ -12,7 +12,7 @@ Target machine: Linux host (Ubuntu 24.04 / 26.04 LTS) with RX 570 8GB GPU passth
 | Step | Status | Details |
 |---|---|---|
 | 1. PyTorch for `gfx803` | Done | Instead of building from source, uses the [Schaka/rocm-gfx803](https://github.com/Schaka/rocm-gfx803) ROCm 10.1 + PyTorch 2.14 (`PYTORCH_ROCM_ARCH=gfx803`) rootfs pulled via `../rocm/oci_pull.py` and entered via `scripts/rocm-chroot 10` (wrapping `../rocm/rocm10-chroot`). `get_arch_list()`=`['gfx803']`. `matmul` and `conv` match CPU (relative error `2e-6`, `4e-7`). `fp16` `2.2 TFLOPS`, `fp32` `1.3 TFLOPS` (`4096²` matmul). |
-| 2. Missing GPU ops | Done | This build's `torchvision` lacks a GPU kernel for `deform_conv2d` (CPU only). `gfx803_ops` implements it with one `grid_sample` + `im2col` matmul and registers it on the CUDA (HIP) dispatch key. Max relative error vs. CPU kernel: `8e-7` (`tests/test_ops.py`). |
+| 2. Missing / faulty GPU ops | Done | `gfx803_ops` implements `torchvision::deform_conv2d` via `grid_sample` + `im2col` matmul (max rel err `8e-7`), provides query-block `chunked_sdpa` (`install_sdpa()`), and registers a GPU `torch.sort`-backed `aten::topk` / `aten::topk.values` CUDA dispatch override on ROCm builds to avoid the unpatched ROCm 10.1 / PyTorch 2.14 page-0 VM fault (`hipErrorIllegalAddress`, `Schaka/rocm-gfx803` PR #8) on small inputs like `[2, 4], k=2` while preserving `bool`/non-contiguous/`out=` and `AutogradCUDA` backward parity (`tests/test_ops.py`). |
 | 3. Idol port | Done | See "Idol" below. |
 | 4. TripoSR port | Done | See "TripoSR" below. |
 | 5. Bakeoff comparison | Done | See "Comparison Results" below. |

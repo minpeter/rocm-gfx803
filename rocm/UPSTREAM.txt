@@ -17,9 +17,12 @@ origin	https://github.com/Schaka/rocm-gfx803 (push)
 8fdcf7b [Docs] Record the 10.1 image validation, fix imgvalidate.sh on SELinux hosts
 d553502 [Build] Move to ROCm 10.1
 
-=== Upstream tracking (unmerged / watchlist) ===
-Schaka/rocm-gfx803 PR #12 / PR #13 (8a28235d; live GHCR test image tag rocm10.1-gfx803-pr13 @ 790c0f92):
+=== Upstream tracking (merged newer than pinned 8fdcf7b1 / open watchlist) ===
+Schaka/rocm-gfx803 PR #12 (c0cd2bae) / PR #13 (8a28235d) — MERGED 2026-11-25 (GHCR tag rocm10.1-gfx803-pr13 @ 790c0f92):
   - Adds Linux 7.0 h2d-staged-copy workaround (fixes KFD MMU-notifier H2D hangs without needing GPU_PINNED_MIN_XFER_SIZE=4096),
     D2H non-zero offset fix, and ONNX Runtime 1.31.1.
   - Zero ROCr (libhsa-runtime64) changes relative to 8fdcf7b1 -> 100% compatible with our r800 addrlib libhsa-runtime64.so.
-Watchlist: Schaka/rocm-gfx803 Draft PR #10 (ROCm 10.2 bring-up).
+Watchlist (open):
+  - Schaka/rocm-gfx803 PR #8 (open): Fix gfx803 TensorTopK selection fallback (small FP32 torch.topk page-0 VM fault;
+    runtime sort-backed workaround shipped in torch/gfx803_ops/__init__.py).
+  - Schaka/rocm-gfx803 Draft PR #10 (open): ROCm 10.2 bring-up.

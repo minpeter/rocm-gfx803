@@ -1,5 +1,5 @@
-"""GPU kernels the gfx803 torch/torchvision build lacks, written in plain PyTorch and registered for the CUDA (HIP)
-dispatch key. Import this module once before running a model."""
+"""GPU kernels and workarounds for the gfx803 torch/torchvision build, written in plain PyTorch and registered for the
+CUDA (HIP) dispatch key. Import this module once before running a model."""
 import functools
 import os
 
@@ -49,6 +49,51 @@ def deform_conv2d(input, weight, offset, mask, bias, stride_h, stride_w, pad_h, 
 
 
 _lib.impl('deform_conv2d', deform_conv2d, 'CUDA')
+
+
+def sort_topk(self, k, dim=-1, largest=True, sorted=True):
+    """Sort-backed aten::topk for gfx803.
+
+    On unpatched ROCm 10.1 / PyTorch 2.14 (Schaka/rocm-gfx803 PR #8), both WarpMergeSortTopK and
+    sbtopk::gatherTopK trigger a page-0 GPU VM fault (hipErrorIllegalAddress) on small inputs such as
+    float32 [2, 4], k=2. Delegating to GPU torch.sort avoids the fault while preserving values, indices,
+    and AutogradCUDA backward parity. Boolean tensors sort via uint8 because ROCm sort rejects bool."""
+    if self.ndim == 0:
+        if dim not in (0, -1):
+            raise IndexError(f'Dimension out of range (expected to be in range of [-1, 0], but got {dim})')
+        if k < 0 or k > 1:
+            raise RuntimeError('selected index k out of range')
+        return self.clone(), torch.zeros((), dtype=torch.int64, device=self.device)
+    d = dim + self.ndim if dim < 0 else dim
+    if d < 0 or d >= self.ndim:
+        raise IndexError(
+            f'Dimension out of range (expected to be in range of [{-self.ndim}, {self.ndim - 1}], but got {dim})'
+        )
+    if k < 0 or k > self.shape[d]:
+        raise RuntimeError('selected index k out of range')
+    if k == 0 or self.numel() == 0:
+        out_shape = list(self.shape)
+        out_shape[d] = k
+        return self.new_empty(out_shape), torch.empty(out_shape, dtype=torch.int64, device=self.device)
+    if self.dtype == torch.bool:
+        values, indices = torch.sort(self.to(torch.uint8), dim=d, descending=largest, stable=True)
+        values = values.to(torch.bool)
+    else:
+        values, indices = torch.sort(self, dim=d, descending=largest, stable=True)
+    return values.narrow(d, 0, k).contiguous(), indices.narrow(d, 0, k).contiguous()
+
+
+def sort_topk_out(self, k, dim=-1, largest=True, sorted=True, *, values, indices):
+    v, i = sort_topk(self, k, dim=dim, largest=largest, sorted=sorted)
+    values.resize_(v.shape).copy_(v)
+    indices.resize_(i.shape).copy_(i)
+    return values, indices
+
+
+if torch.version.hip is not None:
+    _aten_lib = torch.library.Library('aten', 'IMPL')
+    _aten_lib.impl('topk', sort_topk, 'CUDA')
+    _aten_lib.impl('topk.values', sort_topk_out, 'CUDA')
 
 _original_sdpa = F.scaled_dot_product_attention
 # GFX803_SDPA_BUDGET_MB lowers it when the weights leave little VRAM (Hunyuan3D-2.1's 3.3B DiT: 6.4 GB of 8).
