@@ -1,9 +1,9 @@
 # PyTorch 2.14 on gfx803 (ROCm 10.1 Chroot & 3D Inference)
 
-Run PyTorch models on AMD Polaris (`gfx803`: RX 470/480/570/580/590). Official ROCm/PyTorch wheels dropped `gfx803` support. Built on top of a community `gfx803` ROCm 10.1 + PyTorch 2.14 rootfs, this module replaces CUDA-only paths to run and benchmark image-to-3D models — centered on the primary `Idol` vs. `TripoSR` comparison documented below, and extended with ports, patches, and bakeoff runners for `Hunyuan3D-2.1`, `TripoSG`, `InstantMesh`, `SF3D` (via ModelScope mirror), and `SPAR3D` under [`patches/`](patches/), [`scripts/`](scripts/), [`bakeoff/`](bakeoff/), and [`work-scripts/`](work-scripts/).
+Run PyTorch models on AMD Polaris (`gfx803`: RX 470/480/570/580/590). Official ROCm/PyTorch wheels dropped `gfx803` support. Built on top of a community `gfx803` ROCm 10.1 + PyTorch 2.14 rootfs, this module replaces CUDA-only paths to run and benchmark image-to-3D models — centered on the primary `Idol` vs. `TripoSR` comparison documented below, and extended with ports, patches, and bakeoff runners for `Hunyuan3D-2.1`, `TripoSG`, `InstantMesh`, `SF3D` (via ModelScope mirror), and `SPAR3D` under [`patches/`](patches/), [`scripts/`](scripts/), and [`bakeoff/`](bakeoff/).
 
 > [!NOTE]
-> **Module Status & Context**: **Active** module usable on `workstation` (Proxmox VM 1053, Ubuntu 26.04.1 LTS) via `scripts/rocm-chroot 10` (which wraps `../rocm/rocm10-chroot` and restores the `gfx803` environment and rocBLAS SGEMM shim). The original image-to-3D benchmark numbers below were recorded on the retired Proxmox VM `llm-lab` (VM 130, Ubuntu 24.04). Historical A/B debug and probe scripts from that environment are kept under [`work-scripts/`](work-scripts/). Shared ROCm setup, chroot, and OCI pull utilities live in [`../rocm/`](../rocm/README.md) (`../rocm/rocm10-chroot`, `../rocm/oci_pull.py`).
+> **Module Status & Context**: **Active** module usable on `workstation` (Proxmox VM 1053, Ubuntu 26.04.1 LTS) via `scripts/rocm-chroot 10` (which wraps `../rocm/rocm10-chroot` and restores the `gfx803` environment and rocBLAS SGEMM shim). The original image-to-3D benchmark numbers below were recorded on the retired Proxmox VM `llm-lab` (VM 130, Ubuntu 24.04). Shared ROCm setup, chroot, and OCI pull utilities live in [`../rocm/`](../rocm/README.md) (`../rocm/rocm10-chroot`, `../rocm/oci_pull.py`).
 
 Target machine: Active on `workstation` (Proxmox VM 1053, Ubuntu 26.04.1 LTS) with RX 570 8GB passthrough; original benchmarks recorded on former `llm-lab` (VM 130, Ubuntu 24.04, retired) + RX 570 8GB passthrough. For GPU passthrough, KFD, and host ROCm runtime setup, follow [`../rocm/README.md`](../rocm/README.md) and steps 1–2 of [`../blender/README.md`](../blender/README.md).
 
@@ -17,7 +17,7 @@ Target machine: Active on `workstation` (Proxmox VM 1053, Ubuntu 26.04.1 LTS) wi
 | 4. TripoSR port | Done | See "TripoSR" below. |
 | 5. Bakeoff comparison | Done | See "Comparison Results" below. |
 
-`SAM 3D Objects` requires 32GB VRAM and was not attempted on an 8GB card. For the initial `Idol` vs. `TripoSR` comparison, Hugging Face weights for Stable Fast 3D (`SF3D`) were gated (login + license acceptance), so `TripoSR` (MIT, ungated) was chosen first as the direct-mesh baseline. Additional ports, patches, and bakeoff runners for `Hunyuan3D-2.1`, `TripoSG`, `InstantMesh`, `SF3D` (via ModelScope mirror), and `SPAR3D` are also included under [`patches/`](patches/), [`scripts/`](scripts/), [`bakeoff/`](bakeoff/), and [`work-scripts/`](work-scripts/).
+`SAM 3D Objects` requires 32GB VRAM and was not attempted on an 8GB card. For the initial `Idol` vs. `TripoSR` comparison, Hugging Face weights for Stable Fast 3D (`SF3D`) were gated (login + license acceptance), so `TripoSR` (MIT, ungated) was chosen first as the direct-mesh baseline. Additional ports, patches, and bakeoff runners for `Hunyuan3D-2.1`, `TripoSG`, `InstantMesh`, `SF3D` (via ModelScope mirror), and `SPAR3D` are also included under [`patches/`](patches/), [`scripts/`](scripts/), and [`bakeoff/`](bakeoff/).
 
 ## Usage (ROCm 10.1 Chroot)
 

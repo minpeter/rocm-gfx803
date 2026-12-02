@@ -1,5 +1,7 @@
 ![rocm-gfx803 — A $50 Polaris card running ROCm 10.1, PyTorch 2.14, Blender 5.2 LTS, and native HIP 3DGS on Radeon RX 570 8GB](assets/hero.png)
 
+*Right: rendered live on Radeon RX 570 8GB in 52.5s with Blender 5.2.2 LTS Cycles HIP (Thin-Film Interference, MNEE Shadow Caustics, Metallic F82 tint, AgX).*
+
 # rocm-gfx803
 
 A full 2026 systems-engineering toolkit and workstation stack for a single **$50 AMD Polaris (`gfx803`: RX 470 / 480 / 570 / 580 / 590 8GB)** — running on **bare-metal Linux** or **Proxmox VE VFIO**. By bridging host **ROCm 6.4.4**, a Docker-free **ROCm 10.1** (`Schaka/rocm-gfx803`) chroot with restored `r800` addrlib image support, and **Mesa RADV / `radeonsi` / VA-API**, it unlocks Blender 5.2 Cycles HIP, native HIP 3DGS/2DGS, Triton wave64 `Qwen3-ASR`, GPU-accelerated LLMs, PyTorch 2.14, and shared macOS Tahoe + Android GPU acceleration on one 8 GiB card.
@@ -14,6 +16,38 @@ A full 2026 systems-engineering toolkit and workstation stack for a single **$50
 | **GPU-Accelerated LLM Serving** | Mesa RADV Vulkan `llama.cpp` (bypassing Polaris `v_dot4` HIP gaps) + Docker-free ROCm 10.1 chroot `vLLM 0.29.0+gfx803` | Full 7B–9B `Q4_K_M` GPU offload + `ik_llama.cpp` hybrid MoE serving | [`llm/`](llm/README.md) |
 | **Docker-Free ROCm 10.1 + PyTorch 2.14** | `oci_pull.py` + `unshare -m` `rocm10-chroot` + 3-file `r800` addrlib patch + `verify-gfx803.sh` + `gfx803_ops` | **`2.2 TFLOPS`** fp16 (`1.3 TFLOPS` fp32), **`16/16`** live checks, `imageSupport=1` | [`rocm/`](rocm/README.md), [`torch/`](torch/README.md) |
 | **Shared macOS Tahoe + Android GPU** | `macbox`/`reims-vgpu` Linux 7.0 `udmabuf` mTHP guard (`ShmemPmdMapped: 0 kB`) + VA-API + headless Xwayland `-gpu host` | **`14s`** cold boot, **`27.1 fps`** GlassBench (`gt100ms=0`), **`60 fps / 8000 kbps`** VA-API | [`macbox/`](macbox/README.md) |
+
+![Measured Korean STT and Native HIP 3DGS benchmarks on Radeon RX 570 8GB](assets/benchmarks.png)
+
+## Quick Start
+
+Works directly on **bare-metal Ubuntu 24.04 / 26.04 LTS** or inside a **Proxmox VE VFIO guest** (see [Proxmox VE RX 570 (`gfx803`) Passthrough Quick Notes](#proxmox-ve-rx-570-gfx803-passthrough-quick-notes) if virtualizing):
+
+```bash
+# 1. Clone the repository
+git clone https://github.com/minpeter/rocm-gfx803.git && cd rocm-gfx803
+
+# 2. Install host ROCm 6.4.4 (Ubuntu 24.04 / 26.04)
+./rocm/setup-rocm.sh
+
+# 3. Verify host + ROCm 10.1 chroot + r800 image support (16 checks)
+./rocm/verify-gfx803.sh --check-r800
+```
+
+*To populate the Docker-free ROCm 10.1 rootfs and build the patched `r800` runtime before step 3, run `python3 rocm/oci_pull.py schaka/rocm-migraphx-ort-torch-builder latest-gfx803 ~/rocm10/rootfs && ./rocm/build-rocr10.sh` (or pass `--host-only` to validate host ROCm 6.4.4 first).*
+
+## Live RX 570 Proof — Modern Blender 5.2 Cycles
+
+![Blender 5.2.2 LTS Cycles HIP features rendered live on Radeon RX 570 8GB](assets/blender52-features.png)
+
+Both renders exercise Cycles features introduced after AMD Polaris OpenCL support ended in Blender 3.0 (2021) — Blender 4.2+ Thin-Film Interference and Ray Portal BSDF, plus Blender 5.0+ Unbiased Null-Scattering heterogeneous volumes (`volume_estimate_extrema`) — running natively on one RX 570 8GB via [`blender/workstation-5.2/`](blender/workstation-5.2/README.md).
+
+## Reproducibility Scope
+
+| Tier | Modules | What to Expect |
+|---|---|---|
+| **Out-of-the-box reproducible on Polaris 8GB Linux** | [`rocm/`](rocm/README.md), [`blender/workstation-5.2/`](blender/workstation-5.2/README.md), [`llm/`](llm/README.md) | Turnkey scripts for host ROCm 6.4.4 + Docker-free ROCm 10.1 chroot + `r800` addrlib patch + 16-check verifier, Blender 5.2.2 LTS Cycles HIP COV4 setup, and Mesa RADV Vulkan `llama.cpp` + ROCm 10.1 `vLLM` serving. |
+| **Reference engineering blueprints** *(bring your own weights, COLMAP scene, or kernel/host config)* | [`3dgs-hip/`](3dgs-hip/README.md), [`asr/`](asr/README.md), [`torch/`](torch/README.md), [`macbox/`](macbox/README.md), [`proxmox/`](proxmox/README.md) | Working source, custom HIP/Triton kernels, patches, and benchmark harnesses for native HIP 3DGS/2DGS, Triton wave64 `Qwen3-ASR`, `gfx803_ops` & 3D pipelines, Linux 7.0 `udmabuf` `macbox` vGPU, and optional Proxmox VFIO. |
 
 ## Architecture
 
@@ -55,21 +89,6 @@ flowchart TB
     Mesa --> Mac
 ```
 
-## Quick Start
-
-Works directly on **bare-metal Ubuntu 24.04 / 26.04 LTS** or inside a **Proxmox VE VFIO guest** (see [Proxmox VE RX 570 (`gfx803`) Passthrough Quick Notes](#proxmox-ve-rx-570-gfx803-passthrough-quick-notes) if virtualizing):
-
-```bash
-# 1. Install host ROCm 6.4.4 (Ubuntu 24.04 / 26.04)
-bash rocm/setup-rocm.sh
-
-# 2. Pull the ROCm 10.1 + PyTorch 2.14 rootfs Docker-free
-python3 rocm/oci_pull.py schaka/rocm-migraphx-ort-torch-builder latest-gfx803 ~/rocm10/rootfs
-
-# 3. Verify host + chroot end-to-end (add --check-r800 after `bash rocm/build-rocr10.sh`)
-bash rocm/verify-gfx803.sh
-```
-
 ## Repository Overview
 
 | Directory | Status | Summary & Verified Highlights | Docs |
@@ -82,7 +101,7 @@ bash rocm/verify-gfx803.sh
 | `asr/` | **Active** | `Qwen3-ASR` (0.6B/1.7B) Triton Wave64 FP16 Engine & OpenAI-Compatible API (`TeamUNIVA/qwen3_asr_1.7b_ko` and stock multilingual models: ~32× faster decode attention, ~199 GB/s effective bandwidth, **`14.30–15.36×` realtime** at `B=8` in `6.08–6.47 GiB` VRAM, ~12–18 s BACO reset recovery) + Korean 17-Model 8 GiB STT Bakeoff (#1 `2.08%` CER, 0 OOMs). | [asr/README.md](asr/README.md) |
 | `macbox/` | **Active** | Nested macOS Tahoe 26.7.3 (`reims-vgpu` + `metal2vulkan` + `qemu-reims-vgpu`) + Xcode 26.6 + iOS 26.5 Simulator Pool + headless Xwayland Android GPU + Simlock `0.8.0`. **`14 s`** cold boot, **`27.1 fps`** `GlassBench` 1x (`gt100ms=0`), **`60 fps / 8000 kbps`** VA-API encode (`0.946 ms` avg), `0.0%` idle HID CPU, Linux 7.0 `udmabuf` mTHP guard (`ShmemPmdMapped: 0 kB`), `macbox.slice` (`CPUWeight=400`, `16 GiB` RAM). | [macbox/README.md](macbox/README.md) |
 | `torch/` | **Active** | PyTorch 2.14 on ROCm 10.1 chroot (`2.2 TFLOPS` fp16 / `1.3 TFLOPS` fp32): `gfx803_ops` (pure-PyTorch `deform_conv2d` on HIP dispatch, `2.6s` chunked FP16 block SDPA) and image-to-3D ports/bakeoff (`Idol → TSDF` vs `TripoSR` `13.1–15.6s`). | [torch/README.md](torch/README.md) |
-| `llm/` | **Active** | GPU-accelerated LLM serving on Polaris 8GB — Mesa RADV Vulkan `llama.cpp` (`build-llama-vulkan.sh`, `run-llama-vulkan.sh`, `bench-llm.sh`) for quantized GGUFs (avoiding Polaris `v_dot4` HIP gaps), ROCm 10.1 chroot `vLLM v0.29.0+gfx803` (`run-vllm.sh`), systemd templates, `ik_llama.cpp`/decision-index patches, and legacy Ubuntu 24.04 `archive/`. | [llm/README.md](llm/README.md) |
+| `llm/` | **Active** | GPU-accelerated LLM serving on Polaris 8GB — Mesa RADV Vulkan `llama.cpp` (`build-llama-vulkan.sh`, `run-llama-vulkan.sh`, `bench-llm.sh`) for quantized GGUFs (avoiding Polaris `v_dot4` HIP gaps), ROCm 10.1 chroot `vLLM v0.29.0+gfx803` (`run-vllm.sh`), systemd templates, and `ik_llama.cpp`/decision-index patches. | [llm/README.md](llm/README.md) |
 
 ## Directory Tree
 
@@ -113,8 +132,7 @@ rocm-gfx803/
     ├── run-vllm.sh               # ROCm 10.1 chroot vLLM v0.29.0+gfx803 launcher
     ├── bench-llm.sh              # LLM throughput/latency benchmark runner
     ├── systemd/                  # Systemd service templates for Vulkan llama.cpp & vLLM
-    ├── patches/                  # llama.cpp, ik_llama.cpp & decision-index patches
-    └── archive/                  # Legacy Ubuntu 24.04 reference archive (bin/, system/, misc/)
+    └── patches/                  # llama.cpp, ik_llama.cpp & decision-index patches
 ```
 
 ## Proxmox VE RX 570 (`gfx803`) Passthrough Quick Notes
