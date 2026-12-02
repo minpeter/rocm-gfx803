@@ -1,6 +1,6 @@
-# Korean ASR Server & 17-Model 8GB STT Bakeoff (`gfx803` / RX 570)
+# Qwen3-ASR (0.6B / 1.7B) Triton Wave64 FP16 Engine & Korean 17-Model 8 GiB STT Bakeoff (`gfx803` / Polaris)
 
-An **OpenAI-compatible Korean Automatic Speech Recognition (ASR) API server** (`TeamUNIVA/qwen3_asr_1.7b_ko`), a custom **`gfx803` FP16/Triton inference engine (`FastQwen3ASREngine`)**, and a **17-model Korean STT benchmark within an 8GB VRAM budget (`bakeoff/results.json`)**, running on an AMD Radeon RX 570 8GB (Polaris 10 / `gfx803`) via the ROCm 10.1 / PyTorch 2.14 chroot (`~/rocm10/rootfs`).
+A custom **Triton wave64 FP16 inference engine (`FastQwen3ASREngine`)** for AMD Polaris GPUs (`gfx803`: RX 470/480/570/580/590 8GB) delivering **~32× faster decode attention** and **~199 GB/s effective bandwidth (~90% of theoretical peak)** across both stock multilingual `Qwen3-ASR-0.6B` / `Qwen3-ASR-1.7B` and fine-tuned checkpoints. Built on top of this engine are a **production OpenAI-compatible ASR API server** (defaulting to `TeamUNIVA/qwen3_asr_1.7b_ko`) with bounded batching and unattended **BACO GPU reset auto-recovery**, plus a **17-model Korean 8 GiB STT bakeoff (`bakeoff/results.json`)** — verified on an AMD Radeon RX 570 8GB via the ROCm 10.1 / PyTorch 2.14 chroot (`~/rocm10/rootfs`).
 
 ## Directory Structure
 

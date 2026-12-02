@@ -4,8 +4,8 @@ Run Blender Cycles via HIP on AMD Polaris (`gfx803`: RX 470/480/570/580/590). Of
 
 > [!IMPORTANT]
 > **Two Active Blender Setups**
-> - **Primary Workstation Setup (`workstation-5.2/` — `workstation` / VM 1053, Ubuntu 26.04.1 LTS)**: [`workstation-5.2/README.md`](workstation-5.2/README.md) — zero-wrapper **Blender 5.2.2 LTS** (`$ORIGIN/lib/libamdhip64.so` shim, precompiled COV4 `256` threads / `84` VGPR kernel, OIDN ROCm 7.1 plugin isolation, Council R1/R2 verified).
-> - **Adaptive Wrapper & Kernel-Tuning Toolkit (`scripts/blender-gfx803`, documented below)**: active adaptive compilation wrapper, per-kernel source tuning (`scripts/tune_kernels.py`), Blender Open Data benchmark runner (`scripts/opendata-bench.sh`), and COV5 / ROCm 10.1 debugging notes (originally built and benchmarked on retired `llm-lab` / VM 130, Ubuntu 24.04). Shared ROCm setup, chroot, and OCI utilities live in [`../rocm/`](../rocm/README.md).
+> - **Recommended for Blender 5.2+ (`workstation-5.2/`)**: [`workstation-5.2/README.md`](workstation-5.2/README.md) — zero-wrapper **Blender 5.2.2 LTS** (`$ORIGIN/lib/libamdhip64.so` shim, precompiled COV4 `256` threads / `84` VGPR kernel, OIDN ROCm 7.1 plugin isolation; works on bare-metal Linux or Proxmox VFIO, verified on Ubuntu 26.04.1 LTS / Linux 7.0).
+> - **Adaptive Wrapper & Kernel-Tuning Toolkit (`scripts/blender-gfx803`, documented below)**: active adaptive compilation wrapper, per-kernel source tuning (`scripts/tune_kernels.py`), Blender 5.0 Open Data benchmark runner (`scripts/opendata-bench.sh`), and COV5 / ROCm 10.1 debugging notes (originally built and benchmarked on retired `llm-lab` / VM 130, Ubuntu 24.04). Shared ROCm setup, chroot, and OCI utilities live in [`../rocm/`](../rocm/README.md).
 
 Target machine (for the wrapper benchmarks below): Proxmox VM `llm-lab` (VM 130, Ubuntu 24.04, kernel 6.8, retired) + PowerColor RX 570 8GB passthrough.
 

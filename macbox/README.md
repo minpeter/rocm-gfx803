@@ -6,7 +6,7 @@ Production configuration, pinned upstream patches, and verified benchmarks for r
 
 ```text
 macbox/
-├── README.md                                  # Active pinned upstream stack, Council R1->R2 fixes, benchmarks, hardware limits, and runbook
+├── README.md                                  # Active pinned upstream stack, reliability/performance fixes, benchmarks, hardware limits, and runbook
 ├── patches/
 │   ├── macbox-rx570-t3hub.patch               # Diff on 0xdaniell/macbox (5fbe5f5): pinned upstream build, macbox.slice, discard=ignore, expo-device-hub 0.26.1
 │   ├── reims-vgpu-linux70-shmem.patch         # Allow Linux >= 6.13 when shmem_enabled AND all per-size hugepages-*/shmem_enabled mTHP knobs are disabled
@@ -60,7 +60,7 @@ macbox/
   1. [`patches/qemu-linux70-no-collapse.patch`](patches/qemu-linux70-no-collapse.patch): skips `MADV_COLLAPSE` on Linux `< 7.2` (guarded by `#ifdef CONFIG_LINUX`), verified live via `ShmemPmdMapped: 0 kB`, and verifies **both** top-level `/sys/kernel/mm/transparent_hugepage/shmem_enabled` (`[never]`/`[deny]`) **and** every per-size `/sys/kernel/mm/transparent_hugepage/hugepages-*/shmem_enabled` (`[never]`/`[deny]`/`[inherit]`) before allowing Linux `>= 6.13`.
   2. [`patches/reims-vgpu-linux70-shmem.patch`](patches/reims-vgpu-linux70-shmem.patch): matching top-level + per-size mTHP verification in `crates/reims-ctl/src/runtime.rs` with actionable diagnostics.
 
-### 3. CPU, Memory, Storage & Pool Optimizations (Rounds 4–5 + Council Fixes)
+### 3. CPU, Memory, Storage & Pool Optimizations
 1. **True Cgroup v2 Contention Isolation (`systemd/macbox.slice`)**:
    - Docker containers default to `/system.slice/docker-*.scope`. Because `/system.slice` (`cpu.weight=100`) and `/user.slice` (`cpu.weight=100`, where Blender/builds/Android run) are top-level siblings, `--cpu-shares 4096` alone could not out-prioritize `user.slice`.
    - Placing the `macbox` container in top-level **`--cgroup-parent macbox.slice`** (`CPUWeight=400`, `IOWeight=500`, `MemoryLow=18G`) gives macOS a true **4:1 (`80%`)** scheduling share against `user.slice` alone (or `400/600 ≈ 67%` if `system.slice` is also saturated) and protects QEMU's preallocated memfd RAM from host swap eviction (`memory.swap.current=0`).
@@ -91,7 +91,7 @@ macbox/
 
 ### Active Production Stack (`qemu/20261127-083913-33f670938-upstream`, Pinned `bef77deaf` + `fc9c9991`)
 
-| Metric | Stock `bef77deaf` Baseline | After Round 4–5 + Council Fixes | Verified Result |
+| Metric | Stock `bef77deaf` Baseline | Tuned Production Stack | Verified Result |
 |---|---|---|---|
 | **Cold Boot to SSH** | ~31–52 s | **`14 s`** | **~2–3× faster boot** |
 | **Host Cgroup v2 Placement** | `/system.slice/docker-*.scope` (`100` vs `user.slice 100`) | **`/macbox.slice/docker-*.scope`** (`CPUWeight=400`, `IOWeight=500`, `MemoryLow=18G`) | **True 4:1 CPU weight vs `user.slice`** |
