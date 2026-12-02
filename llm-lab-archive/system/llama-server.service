@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 Environment=GGML_VK_VISIBLE_DEVICES=99
-User=minpeter
+User=<USER>
 SupplementaryGroups=render video
 # rollback: .amp/in/llama-server.service.bak-mainline (mainline llama.cpp Q4_K_M + MTP)
 ExecStart=/home/<USER>/ik_llama.cpp/build/bin/llama-server \

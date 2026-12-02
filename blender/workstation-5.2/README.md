@@ -39,7 +39,7 @@ Ubuntu 26.04.1 LTS(`workstation`, 커널 7.0, 시스템 ROCm 7.1 공존 환경)�
 Blender 5.2.x를 새로 설치하거나 패치 업데이트한 뒤 한 번 실행하면 됩니다:
 
 ```bash
-bash blender/workstation-5.2/rebuild_gfx803.sh /home/<USER>/.local/opt/blender-5.2
+bash blender/workstation-5.2/rebuild_gfx803.sh "$HOME/.local/opt/blender-5.2"
 ```
 
 Blender 사용자 설정(`userpref.blend`)에서 Cycles 연산 장치는 **HIP (RX 570 단독, CPU 체크 해제)**, EEVEE 백엔드는 **OpenGL (`radeonsi` ACO)** 를 권장합니다. CLI 헤드리스 강제 지정:

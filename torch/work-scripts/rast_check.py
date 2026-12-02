@@ -1,8 +1,8 @@
 
-import sys, math, numpy as np, torch
-sys.path.insert(0, "/home/<USER>/torch-gfx803/scripts")
+import os, sys, math, numpy as np, torch
+sys.path.insert(0, os.path.expanduser("~/torch-gfx803/scripts"))
 import importlib.util
-spec = importlib.util.spec_from_file_location("s2m", "/home/<USER>/torch-gfx803/scripts/splat2mesh.py"); s2m = importlib.util.module_from_spec(spec); spec.loader.exec_module(s2m)
+spec = importlib.util.spec_from_file_location("s2m", os.path.expanduser("~/torch-gfx803/scripts/splat2mesh.py")); s2m = importlib.util.module_from_spec(spec); spec.loader.exec_module(s2m)
 torch.manual_seed(0)
 n = 60000
 p = torch.nn.functional.normalize(torch.randn(n,3), dim=1) * 0.5

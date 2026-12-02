@@ -16,7 +16,7 @@ SMOKE_NAME=$NAME SMOKE_PORT=$PORT setsid ~/decision-index/.venv/bin/python /tmp/
 echo "$(date -u +%FT%TZ) smoke exit $?"
 cat "$LOG" | cut -c1-400
 if grep -q SMOKE-DONE "$LOG" && ! grep -q "^$LABEL|" ~/di-cpu-queue.txt; then
-  echo "$LABEL|/home/<USER>/di-engines/srv|srv_engine:LlamaServedEngine|12|--option script=/home/<USER>/di-engines/$NAME/$NAME-cpu.sh --option base_url=http://127.0.0.1:$PORT --option model=$NAME --option log=/tmp/di-served-$NAME.log" >> ~/di-cpu-queue.txt
+  echo "$LABEL|$HOME/di-engines/srv|srv_engine:LlamaServedEngine|12|--option script=$HOME/di-engines/$NAME/$NAME-cpu.sh --option base_url=http://127.0.0.1:$PORT --option model=$NAME --option log=/tmp/di-served-$NAME.log" >> ~/di-cpu-queue.txt
   echo "$(date -u +%FT%TZ) ENQUEUED $LABEL"
 else
   echo "$(date -u +%FT%TZ) SMOKE-FAILED $LABEL (not enqueued)"

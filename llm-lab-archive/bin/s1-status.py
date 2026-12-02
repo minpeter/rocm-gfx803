@@ -11,6 +11,6 @@ for L in sys.argv[1:]:
     try:
         s = json.load(open(f"/tmp/kjev-{L}-summary.json")); o.append(f"KO acc {s['acc_pooled_est']:.3f} err {s['errors']} inv {s['invalid']} p50 {s['latency_s']['p50']:.2f}s")
     except Exception: o.append("KO -")
-    d = f"/home/<USER>/S1MB/evaluator/data/results/{L}-en-lim20"
+    d = os.path.expanduser(f"~/S1MB/evaluator/data/results/{L}-en-lim20")
     o.append(f"S1MB {len([f for f in os.listdir(d) if f.endswith('.json')])}/137" if os.path.isdir(d) else "S1MB -")
     print(" | ".join(o))
