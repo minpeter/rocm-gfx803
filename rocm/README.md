@@ -223,6 +223,8 @@ rocm/rocm10-chroot env \
 
 > Lower `--gpu-memory-utilization` (or pause competing GPU services) if sharing the 8 GiB card with another workload.
 
+For the ready-to-use `vLLM` launcher ([`../llm/run-vllm.sh`](../llm/run-vllm.sh)), systemd templates, 8 GiB VRAM sizing guide, and the recommended Mesa RADV Vulkan `llama.cpp` path for quantized GGUF models, see [`../llm/README.md`](../llm/README.md).
+
 ### ONNX Runtime (`MIGraphXExecutionProvider`)
 
 ONNX Runtime (`1.29.0` + MIGraphX `2.18.0` on `8fdcf7b1`; `1.31.1` on `rocm10.1-gfx803-pr13`) is preinstalled in `/opt/venv` and verified live by [`verify-gfx803.sh`](verify-gfx803.sh) (`MIGraphXExecutionProvider` confirmed active via ORT profiling JSON, `max_err=1.43e-06`).
