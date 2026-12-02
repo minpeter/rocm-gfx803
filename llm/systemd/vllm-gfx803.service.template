@@ -8,16 +8,14 @@
 #   systemctl --user enable --now vllm-gfx803.service
 #
 # Notes:
-#   - rocm/rocm10-chroot invokes `sudo unshare --mount ... chroot ...`; non-interactive systemd startup
-#     requires passwordless sudo for that command (or run as a root system unit if preferred).
+#   - rocm/rocm10-chroot invokes `sudo` (`cp`, `tee`, and `unshare --mount ... chroot ...`); non-interactive
+#     systemd startup requires passwordless sudo for those commands (or run as a root system unit if preferred).
 #   - Pull the ROCm 10.1 rootfs first per rocm/README.md (default: %h/rocm10/rootfs).
 #   - For gated Hugging Face models, place HF_TOKEN in a chmod 600 EnvironmentFile=%h/.config/vllm.env
 #     instead of embedding tokens directly in this unit file.
 
 [Unit]
 Description=vLLM OpenAI-compatible server (ROCm 10.1 chroot on gfx803)
-After=network-online.target
-Wants=network-online.target
 
 [Service]
 Type=simple

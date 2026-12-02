@@ -10,26 +10,25 @@
 #   LLAMA_REPO      Git URL when cloning (default: https://github.com/ggml-org/llama.cpp.git)
 #   LLAMA_REF       Optional branch/tag to clone when LLAMA_DIR is absent
 #   BUILD_DIR       CMake build directory (default: $LLAMA_DIR/build-vulkan)
-#   JOBS            Parallel build jobs (default: $(nproc))
-#   INSTALL_BIN_DIR Optional directory to copy llama-server, llama-cli, llama-bench into
+#   JOBS              Parallel build jobs (default: $(nproc))
+#   BUILD_SHARED_LIBS CMake BUILD_SHARED_LIBS option (default: OFF for self-contained binaries)
+#   INSTALL_BIN_DIR   Optional directory to copy llama-server, llama-cli, llama-bench into
 set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
-readonly SCRIPT_DIR
 
 usage() {
   cat <<EOF
 Usage: $(basename "$0") [-h|--help]
 
-Build llama.cpp with Vulkan support (-DGGML_VULKAN=ON -DGGML_NATIVE=ON -DCMAKE_BUILD_TYPE=Release).
+Build llama.cpp with Vulkan support (-DGGML_VULKAN=ON -DGGML_NATIVE=ON -DBUILD_SHARED_LIBS=OFF -DCMAKE_BUILD_TYPE=Release).
 
 Environment variables:
-  LLAMA_DIR        llama.cpp source directory (default: \$HOME/src/llama.cpp)
-  LLAMA_REPO       Git clone URL if LLAMA_DIR does not exist (default: https://github.com/ggml-org/llama.cpp.git)
-  LLAMA_REF        Optional git branch/tag for initial shallow clone
-  BUILD_DIR        CMake build directory (default: \$LLAMA_DIR/build-vulkan)
-  JOBS             Build parallelism (default: nproc)
-  INSTALL_BIN_DIR  Optional directory to install llama-server, llama-cli, llama-bench
+  LLAMA_DIR          llama.cpp source directory (default: \$HOME/src/llama.cpp)
+  LLAMA_REPO         Git clone URL if LLAMA_DIR does not exist (default: https://github.com/ggml-org/llama.cpp.git)
+  LLAMA_REF          Optional git branch/tag for initial shallow clone
+  BUILD_DIR          CMake build directory (default: \$LLAMA_DIR/build-vulkan)
+  JOBS               Build parallelism (default: nproc)
+  BUILD_SHARED_LIBS  CMake BUILD_SHARED_LIBS (default: OFF for self-contained binaries)
+  INSTALL_BIN_DIR    Optional directory to install llama-server, llama-cli, llama-bench
 EOF
 }
 
@@ -45,6 +44,7 @@ LLAMA_REPO="${LLAMA_REPO:-https://github.com/ggml-org/llama.cpp.git}"
 LLAMA_REF="${LLAMA_REF:-}"
 BUILD_DIR="${BUILD_DIR:-$LLAMA_DIR/build-vulkan}"
 JOBS="${JOBS:-$(nproc)}"
+BUILD_SHARED_LIBS="${BUILD_SHARED_LIBS:-OFF}"
 INSTALL_BIN_DIR="${INSTALL_BIN_DIR:-}"
 
 # --- Preflight checks ---
@@ -128,6 +128,7 @@ cmake_args=(
   -B "$BUILD_DIR"
   -DGGML_VULKAN=ON
   -DGGML_NATIVE=ON
+  -DBUILD_SHARED_LIBS="$BUILD_SHARED_LIBS"
   -DCMAKE_BUILD_TYPE=Release
 )
 
@@ -152,6 +153,19 @@ if [ -n "$INSTALL_BIN_DIR" ]; then
       echo "Warning: expected binary not found: $BUILD_DIR/bin/$bin" >&2
     fi
   done
+  case "${BUILD_SHARED_LIBS^^}" in
+    OFF|0|FALSE|NO) ;;
+    *)
+      shopt -s nullglob
+      so_files=("$BUILD_DIR"/bin/lib*.so*)
+      shopt -u nullglob
+      if [ "${#so_files[@]}" -gt 0 ]; then
+        echo "==> Copying ${#so_files[@]} shared library files to $INSTALL_BIN_DIR (BUILD_SHARED_LIBS=$BUILD_SHARED_LIBS) ..."
+        cp -a "${so_files[@]}" "$INSTALL_BIN_DIR/"
+      fi
+      echo "Warning: BUILD_SHARED_LIBS=$BUILD_SHARED_LIBS; if binaries fail to load after removing $BUILD_DIR, set LD_LIBRARY_PATH=\"$INSTALL_BIN_DIR\" or rebuild with BUILD_SHARED_LIBS=OFF." >&2
+      ;;
+  esac
 fi
 
 # --- Post-build zero-VRAM Vulkan device verification ---
@@ -162,8 +176,13 @@ if [ ! -x "$SERVER_BIN" ]; then
 fi
 
 echo "==> Verifying Vulkan device enumeration ($SERVER_BIN --list-devices):"
-dev_out="$("$SERVER_BIN" --list-devices 2>&1)"
+dev_rc=0
+dev_out="$("$SERVER_BIN" --list-devices 2>&1)" || dev_rc=$?
 printf '%s\n' "$dev_out"
+if [ "$dev_rc" -ne 0 ]; then
+  echo "Error: $SERVER_BIN --list-devices exited with status $dev_rc" >&2
+  exit "$dev_rc"
+fi
 
 if grep -Eiq 'RADV POLARIS10|RX 570|Vulkan0' <<<"$dev_out"; then
   echo "==> OK: Vulkan GPU detected."

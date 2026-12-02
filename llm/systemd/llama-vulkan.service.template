@@ -13,8 +13,6 @@
 
 [Unit]
 Description=llama.cpp OpenAI-compatible server (Mesa RADV Vulkan on RX 570)
-After=network-online.target
-Wants=network-online.target
 
 [Service]
 Type=simple

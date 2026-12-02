@@ -36,7 +36,6 @@ EOF
 
 GPU_ONLY=0
 MODEL="${MODEL:-}"
-EXTRA_ARGS=()
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -50,23 +49,20 @@ while [ $# -gt 0 ]; do
       ;;
     --)
       shift
-      EXTRA_ARGS+=("$@")
       break
       ;;
-    -*)
-      EXTRA_ARGS+=("$1")
-      shift
-      ;;
     *)
-      if [ -z "$MODEL" ]; then
-        MODEL="$1"
-      else
-        EXTRA_ARGS+=("$1")
-      fi
-      shift
+      break
       ;;
   esac
 done
+
+if [ $# -gt 0 ] && [[ "$1" != -* ]]; then
+  MODEL="$1"
+  shift
+fi
+
+EXTRA_ARGS=("$@")
 
 if [ -z "$MODEL" ]; then
   echo "Error: GGUF model path is required (pass as \$1 or set MODEL)." >&2
@@ -116,8 +112,14 @@ common_args=(
   -o "$OUTPUT_FORMAT"
 )
 
+if [ "$GPU_ONLY" -eq 1 ]; then
+  step_label="1/1"
+else
+  step_label="1/2"
+fi
+
 echo "==> Model: $MODEL (pp${PROMPT_TOKENS} / tg${GEN_TOKENS}, reps=${REPS}, threads=${THREADS})"
-echo "==> [1/2] Vulkan RX 570 (-ngl $NGL -fa 1, GGML_VK_VISIBLE_DEVICES=$GGML_VK_VISIBLE_DEVICES)"
+echo "==> [$step_label] Vulkan RX 570 (-ngl $NGL -fa 1, GGML_VK_VISIBLE_DEVICES=$GGML_VK_VISIBLE_DEVICES)"
 "$LLAMA_BENCH" "${common_args[@]}" -ngl "$NGL" -fa 1 "${EXTRA_ARGS[@]}"
 
 if [ "$GPU_ONLY" -eq 0 ]; then
