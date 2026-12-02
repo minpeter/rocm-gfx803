@@ -87,7 +87,7 @@ macbox/
 
 ---
 
-## Verified Benchmarks (Shared RX 570 8GB, Mesa 26.2.4, macOS 26.7.3, iOS 26.5)
+## Verified Benchmarks (Shared RX 570 8GB, Mesa 26.2.4 in `macbox:run` / host Mesa 26.0.8, macOS 26.7.3, iOS 26.5)
 
 ### Active Production Stack (`qemu/20261127-083913-33f670938-upstream`, Pinned `bef77deaf` + `fc9c9991`)
 
@@ -144,7 +144,7 @@ In addition to `macbox.service`, the `workstation` host runs the unified Simlock
 
 - **`systemd/android-gpu-desktop.service`** (`~/.local/bin/android-gpu-desktop`): Runs a headless `sway` compositor on `/dev/dri/renderD128` (`WLR_BACKENDS=headless`, `WLR_RENDERER=gles2`) with a rootless `Xwayland :20` server so Android emulators launched with `DISPLAY=:20 -gpu host` render on the RX 570 instead of silently falling back to CPU software rendering (never touches a physical monitor).
 - **`systemd/mac-sim-idle.service` + `systemd/mac-sim-idle.timer`**: Fires every 5 minutes and shuts down idle `mac-sim` pool simulators after `MAC_SIM_IDLE_MINUTES=15` (`MAC_SIM_SSH_MASTER=no` ensures systemd never tears down an active SSH ControlMaster shared by agent commands).
-- **`systemd/com.callstack.simlock.gateway.service.template`** & **`systemd/com.callstack.simlock.worker.service.template`**: Clean user unit templates for the host Simlock gateway (`ws://127.0.0.1:4701`) and `workstation-android` worker (configured via `config/simlock-host-android.template.json` with `<SIMLOCK_WORKER_TOKEN>` replaced).
+- **`systemd/com.callstack.simlock.gateway.service.template`** & **`systemd/com.callstack.simlock.worker.service.template`**: Clean user unit templates for the host Simlock gateway (`ws://127.0.0.1:4701`) and `workstation-android` worker (configured via `config/simlock-host-android.template.json` with `/home/<USER>` and `<SIMLOCK_WORKER_TOKEN>` replaced).
 - **`systemd/com.callstack.simlock.worker-kvm.conf.template`**: Drop-in (`~/.config/systemd/user/com.callstack.simlock.worker.service.d/kvm.conf`) wrapping `ExecStart` with `/usr/bin/sg kvm -c ...` so Android emulators always inherit `/dev/kvm` access even if the `systemd --user` instance started before adding the user to the `kvm` group.
 
 ---
@@ -198,7 +198,7 @@ systemctl --user daemon-reload && systemctl --user enable macbox.service
 scp macbox/guest/trim-desktop-overhead.sh macbox:~/.local/bin/trim-desktop-overhead.sh
 scp macbox/guest/simlock-worker-launch.sh macbox:~/.local/bin/simlock-worker-launch.sh
 scp macbox/guest/com.callstack.simlock.worker.plist macbox:~/Library/LaunchAgents/com.callstack.simlock.worker.plist
-# Copy macbox/guest/simlock-config.template.json to ~/.simlock/config.json and replace <SIMLOCK_WORKER_TOKEN>
+# Copy macbox/guest/simlock-config.template.json to ~/.simlock/config.json and replace <HOST_LAN_IP> and <SIMLOCK_WORKER_TOKEN>
 ssh macbox 'chmod 0755 ~/.local/bin/trim-desktop-overhead.sh ~/.local/bin/simlock-worker-launch.sh \
   && ~/.local/bin/trim-desktop-overhead.sh \
   && launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.callstack.simlock.worker.plist'
