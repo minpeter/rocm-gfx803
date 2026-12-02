@@ -1,0 +1,46 @@
+#!/bin/bash
+# Run a command inside the ROCm 10.1 gfx803 chroot with bakeoff env (online HF).
+#
+# Usage:
+#   chroot_run.sh [EXTRA_ENV=...]... -- cmd args...
+#
+# Overridable environment variables:
+#   APP_DIR / VENV_DIR  ASR venv location (default: <repo>/asr/server/venv)
+#   ROOTFS              ROCm 10.1 rootfs (default: $HOME/rocm10/rootfs)
+#   CHROOT              rocm10-chroot wrapper (default: <repo>/blender/scripts/rocm10-chroot)
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+APP_DIR="${APP_DIR:-$SCRIPT_DIR/../server}"
+VENV_DIR="${VENV_DIR:-$APP_DIR/venv}"
+ROOTFS="${ROOTFS:-$HOME/rocm10/rootfs}"
+CHROOT="${CHROOT:-$REPO_ROOT/blender/scripts/rocm10-chroot}"
+
+EXTRA=()
+while [[ $# -gt 0 && "$1" != "--" ]]; do
+  EXTRA+=("$1")
+  shift
+done
+if [[ $# -gt 0 && "$1" == "--" ]]; then
+  shift
+fi
+
+PRELOAD=""
+if sudo -n chroot "$ROOTFS" /usr/bin/test -e /opt/rocm/lib/libgfx803_sgemm_shim.so; then
+  PRELOAD="LD_PRELOAD=/opt/rocm/lib/libgfx803_sgemm_shim.so"
+fi
+
+exec env ROCM10_ROOT="$ROOTFS" "$CHROOT" \
+  env \
+    HSA_OVERRIDE_GFX_VERSION=8.0.3 \
+    ROC_ENABLE_PRE_VEGA=1 \
+    TORCH_BLAS_PREFER_HIPBLASLT=0 \
+    ROCM_PATH=/opt/rocm \
+    PYTHONPATH=/opt/rocm/lib \
+    TOKENIZERS_PARALLELISM=false \
+    ${PRELOAD:+"$PRELOAD"} \
+    PATH="$VENV_DIR/bin:/opt/venv/bin:/opt/rocm/bin:/usr/local/bin:/usr/bin:/bin" \
+    ${EXTRA[@]+"${EXTRA[@]}"} \
+    "$@"
