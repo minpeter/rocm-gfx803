@@ -1,4 +1,4 @@
-"""Hunyuan3D-2.1 paint's gfx803 stages against the CPU, on each object's own inputs (lane rx570-all-models):
+"""Hunyuan3D-2.1 paint's gfx803 stages against the CPU, on each object's own inputs:
 
   scripts/rocm-chroot 10 .venv7/bin/python bakeoff/paint_check.py <out_dir> <name>...   -> <out_dir>/paint_check.json
 

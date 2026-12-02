@@ -28,7 +28,8 @@ if [[ $# -gt 0 && "$1" == "--" ]]; then
 fi
 
 PRELOAD=""
-if sudo -n chroot "$ROOTFS" /usr/bin/test -e /opt/rocm/lib/libgfx803_sgemm_shim.so; then
+if [ -e "$ROOTFS/opt/rocm/lib/libgfx803_sgemm_shim.so" ] \
+  || sudo -n chroot "$ROOTFS" /usr/bin/test -e /opt/rocm/lib/libgfx803_sgemm_shim.so 2>/dev/null; then
   PRELOAD="LD_PRELOAD=/opt/rocm/lib/libgfx803_sgemm_shim.so"
 fi
 

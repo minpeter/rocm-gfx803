@@ -150,7 +150,7 @@ ROCM10_ROOT=$HOME/rocm10/rootfs \
 bash asr/server/run.sh
 ```
 
-On first run, if `$APP_DIR/token` is missing, it is auto-generated via `openssl rand -hex 32` (`chmod 600`).
+On first run, if `$APP_DIR/token` is missing, it is auto-generated via `openssl rand -hex 32` (`chmod 600`). The server binds to `127.0.0.1:8787` by default (override with `ASR_HOST` / `ASR_PORT`) and enforces a `100 MiB` streaming upload limit (`ASR_MAX_UPLOAD_MB`, returning HTTP `413` if exceeded).
 
 ```bash
 # Health check

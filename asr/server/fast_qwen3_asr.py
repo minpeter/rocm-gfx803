@@ -42,7 +42,7 @@ from qwen_asr.inference.utils import (
 
 
 # ---------------------------------------------------------------------------
-# Triton kernels tuned for gfx803 (RX 570, wave64, ~168 GB/s effective BW)
+# Triton kernels tuned for gfx803 (RX 570, wave64, ~168-199 GB/s effective BW across 0.6B/1.7B, reaching ~199 GB/s on 1.7B)
 # ---------------------------------------------------------------------------
 
 

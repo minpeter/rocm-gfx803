@@ -1,13 +1,14 @@
 # Template for ~/.config/systemd/user/com.callstack.simlock.worker.service
-# Adjust the Node binary path in ExecStart and ANDROID_HOME/JAVA_HOME for your host.
+# Replace <NODE_BIN_DIR> with the directory containing your Node.js binary (e.g. /usr/bin or %h/.nvm/versions/node/v24.x.x/bin),
+# and adjust ANDROID_HOME/JAVA_HOME for your host.
 [Unit]
 Description=simlock worker daemon
 StartLimitIntervalSec=0
 
 [Service]
-ExecStart=%h/.nvm/versions/node/v24.22.2/bin/node %h/.local/opt/simlock/dist/daemon/main.js
+ExecStart=<NODE_BIN_DIR>/node %h/.local/opt/simlock/dist/daemon/main.js
 Environment="SIMLOCK_HOME=%h/.simlock"
-Environment="PATH=%h/.local/bin:%h/Android/Sdk/cmdline-tools/latest/bin:%h/Android/Sdk/platform-tools:%h/Android/Sdk/emulator:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+Environment="PATH=<NODE_BIN_DIR>:%h/.local/bin:%h/Android/Sdk/cmdline-tools/latest/bin:%h/Android/Sdk/platform-tools:%h/Android/Sdk/emulator:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 Environment="ANDROID_HOME=%h/Android/Sdk"
 Environment="ANDROID_SDK_ROOT=%h/Android/Sdk"
 Environment="JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64"

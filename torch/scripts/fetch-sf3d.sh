@@ -1,14 +1,11 @@
 #!/usr/bin/env bash
 # Fetch Stable Fast 3D (Stability AI): pinned source into third_party/stable-fast-3d (with patches/stable-fast-3d.patch)
-# and weights into weights/stable-fast-3d.
-#   scripts/fetch-sf3d.sh
-# stabilityai/stable-fast-3d on Hugging Face is gated, so the weights come from the ModelScope mirror
-# AI-ModelScope/stable-fast-3d. They are checked against the gated original without a token: the HF tree API gives
-# the git blob oid of config.yaml and of the model.safetensors LFS pointer (whose text embeds the file's sha256).
+# and weights into weights/stable-fast-3d from the official Hugging Face repository.
+#   HF_TOKEN=<token> scripts/fetch-sf3d.sh
+# stabilityai/stable-fast-3d on Hugging Face is gated: accept the license at
+# https://huggingface.co/stabilityai/stable-fast-3d and authenticate via `huggingface-cli login` or HF_TOKEN.
 # SF3D's DINOv2 (facebook/dinov2-large) is built from its config only (weights come from model.safetensors);
 # that config is public on HF and is downloaded here so the run needs no network.
-# The mirror's CDN can crawl (~0.4 MB/s per connection); SF3D_MODEL_URL may point at another copy, e.g. the ungated HF
-# re-upload patrickbdevaney/stable-fast-3d (same LFS sha256). The sha256/oid checks below hold whatever the source.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 commit=ff21fc491b4dc5314bf6734c7c0dabd86b5f5bb2
@@ -19,14 +16,24 @@ if [ ! -d "$src/.git" ]; then
   git -C "$src" apply "$here/patches/stable-fast-3d.patch"
 fi
 
+token="${HF_TOKEN:-}"
+if [ -z "$token" ] && [ -f "${HF_HOME:-$HOME/.cache/huggingface}/token" ]; then
+  token="$(cat "${HF_HOME:-$HOME/.cache/huggingface}/token")"
+fi
+if [ -z "$token" ]; then
+  echo "HF_TOKEN not set (and no cached token found). Accept the license at https://huggingface.co/stabilityai/stable-fast-3d and run 'huggingface-cli login' or set HF_TOKEN." >&2
+  exit 1
+fi
+
 weights="$here/weights/stable-fast-3d"
-mirror=https://www.modelscope.cn/models/AI-ModelScope/stable-fast-3d/resolve/master
+upstream="https://huggingface.co/stabilityai/stable-fast-3d/resolve/main"
 mkdir -p "$weights/dinov2-large"
-fetch() {  # url dest bytes: resume unless already complete (the CDN rejects a resume at EOF)
-  [ "$(stat -c %s "$2" 2>/dev/null)" = "$3" ] || curl -fL --retry 20 --retry-all-errors -C - -o "$2" "$1"
+fetch() {  # url dest bytes: resume unless already complete
+  [ "$(stat -c %s "$2" 2>/dev/null)" = "$3" ] || \
+    curl -fL --retry 20 --retry-all-errors -C - -H "Authorization: Bearer $token" -o "$2" "$1"
 }
-fetch "$mirror/config.yaml" "$weights/config.yaml" 2405
-fetch "${SF3D_MODEL_URL:-$mirror/model.safetensors}" "$weights/model.safetensors" 4024289892
+fetch "$upstream/config.yaml" "$weights/config.yaml" 2405
+fetch "$upstream/model.safetensors" "$weights/model.safetensors" 4024289892
 [ -s "$weights/dinov2-large/config.json" ] || curl -fL --retry 5 -o "$weights/dinov2-large/config.json" \
   https://huggingface.co/facebook/dinov2-large/resolve/main/config.json
 

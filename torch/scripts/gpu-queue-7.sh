@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# GPU queue 7 (lane 3d-bakeoff-rocm10): this lane's model runs on the ROCm 10.1 rootfs, one at a time, each starting
+# GPU queue 7: ROCm 10.1 model runs on the ROCm 10.1 rootfs, one at a time, each starting
 # only once no other GPU job runs. Outputs in work/out10/<name>/, per-job logs and the step log in work/out10/logs/.
 #   setsid nohup bash scripts/gpu-queue-7.sh <job>... > /dev/null 2>&1 < /dev/null &
 #   jobs: sgemm triposr sf3d instantmesh spar3d triposg (run in the given order); N="microwave" limits the objects,
-#   also (lane rx570-all-models): segment (BiRefNet: $O/photos/<name>.png -> $O/<name>/input.png), hunyuan (shape),
+#   also: segment (BiRefNet: $O/photos/<name>.png -> $O/<name>/input.png), hunyuan (shape),
 #   hunyuan-paint, idol (splat, IDOL_STEPS default 50), splat2mesh, trellis (trellis.cpp Vulkan on the host,
 #   TRELLIS_FLAGS default "--res 512"), tests (tests/test_ops.py and tests/verify_torch.py), paint-check
 #   (bakeoff/paint_check.py: paint's rasterizer, DINOv2-giant and RealESRGAN on the GPU against the CPU),
@@ -16,7 +16,7 @@ for n in $N; do mkdir -p "$O/$n"; [ -f "$O/$n/input.png" ] || cp "work/out/$n/in
 vram() { cat /sys/class/drm/card*/device/mem_info_vram_used | head -1; }
 busy() { cat /sys/class/drm/card*/device/gpu_busy_percent | head -1; }
 step() { echo "=== $(date +%T) $* vram=$(vram) busy=$(busy)" | tee -a "$L/queue7.log"; }
-# The chrooted jobs of every lane show up as "<venv>/bin/python scripts/..." processes; the sysfs counters also
+# Chrooted jobs show up as "<venv>/bin/python scripts/..." processes; the sysfs counters also
 # catch GPU work outside a venv (trellis.cpp Vulkan, Blender). Three idle readings 20 s apart, so a chained queue
 # script that polls every 10 s and is about to start is seen first.
 gpu_idle() {
@@ -40,9 +40,9 @@ for job in "$@"; do
     paint-check) cmd=(.venv7/bin/python bakeoff/paint_check.py) ;;
     # Idol samples without the rocBLAS sgemm shim (this process only): the shim's own GEMM kernels made its fp16 attention
     # about 2.6x slower; 50 steps took 6,508 s instead of 9,204 s at the same peak VRAM, and the TSDF mesh matched the shim
-    # run's within its resampling floor with silhouette IoU >= 0.994 (rx570-all-models evidence/idol_noshim_accept.json).
+    # run's within its resampling floor with silhouette IoU >= 0.994.
     idol) cmd=(env LD_PRELOAD= PYTHONPATH="$PWD:$PWD/third_party/idol-sdk" .venv/bin/python scripts/run_idol.py splat
-               "$PWD/weights/dinov3-vith16plus") ;;
+               "${DINOV3_REPO:-facebook/dinov3-vith16plus-pretrain-lvd1689m}") ;;
     triposr) cmd=(env PYTHONPATH="$PWD:$PWD/third_party/TripoSR" .venv/bin/python scripts/run_triposr.py) ;;
     triposg) cmd=(.venv10/bin/python scripts/run_triposg.py) ;;
     sf3d) cmd=(.venv-sf3d/bin/python scripts/run_sf3d.py) ;;

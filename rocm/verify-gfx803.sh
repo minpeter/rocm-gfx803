@@ -217,10 +217,23 @@ int main(void) {
 }
 C
         gcc -D__HIP_PLATFORM_AMD__ -I/opt/rocm/include "$tmp/p.c" -L/opt/rocm/lib -Wl,-rpath,/opt/rocm/lib -lamdhip64 -o "$tmp/p" && "$tmp/p"'
-    else fail "r800 addrlib check: $ROCR_R800_LIB/libhsa-runtime64.so.1 not found"; fi
+    else fail "r800 addrlib check: $ROCR_R800_LIB/libhsa-runtime64.so.1 not found (build with rocm/build-rocr10.sh)"; fi
   fi
-elif [ "$HOST_ONLY" -eq 1 ]; then echo "=== ROCm 10.1 chroot checks skipped (--host-only) ==="
-else warn "ROCm 10.1 chroot skipped: rootfs not found at $ROCM10_ROOT"; fi
+elif [ "$HOST_ONLY" -eq 1 ]; then
+  echo "=== ROCm 10.1 chroot checks skipped (--host-only) ==="
+elif [ "$CHECK_R800" -eq 1 ]; then
+  if [ ! -d "$ROCM10_ROOT/opt/rocm" ]; then
+    fail "ROCm 10.1 rootfs missing at $ROCM10_ROOT (--check-r800 requires the ROCm 10.1 rootfs; pull with rocm/oci_pull.py and build r800 ROCr with rocm/build-rocr10.sh)"
+  else
+    fail "ROCm 10.1 chroot helper not executable at $CHROOT_CMD (--check-r800 requires rocm/rocm10-chroot; pull rootfs with rocm/oci_pull.py and build r800 ROCr with rocm/build-rocr10.sh)"
+  fi
+else
+  if [ ! -d "$ROCM10_ROOT/opt/rocm" ]; then
+    warn "ROCm 10.1 chroot skipped: rootfs not found at $ROCM10_ROOT"
+  else
+    warn "ROCm 10.1 chroot skipped: helper not executable at $CHROOT_CMD"
+  fi
+fi
 
 echo "=== Kernel log delta ==="
 if klog="$(journalctl -k --since "$RUN_START" --no-pager 2>/dev/null)"; then

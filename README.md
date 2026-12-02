@@ -1,6 +1,6 @@
-![rocm-gfx803 — A $50 Polaris card running ROCm 10.1, PyTorch 2.14, Blender 5.2 LTS, and native HIP 3DGS on Radeon RX 570 8GB](assets/hero.png)
+![rocm-gfx803 — A $50 Polaris card running ROCm 10.1, PyTorch 2.14, Blender 5.2 LTS, and native HIP 3DGS on Radeon RX 570 8 GiB](assets/hero.png)
 
-*Right: rendered live on Radeon RX 570 8GB in 52.5s with Blender 5.2.2 LTS Cycles HIP (Thin-Film Interference, MNEE Shadow Caustics, Metallic F82 tint, AgX).*
+*Right: rendered live on Radeon RX 570 8 GiB in 52.5s with Blender 5.2.2 LTS Cycles HIP (Thin-Film Interference, MNEE Shadow Caustics, Metallic F82 tint, AgX).*
 
 # rocm-gfx803
 
@@ -17,7 +17,7 @@ A full 2026 systems-engineering toolkit and workstation stack for a single **$50
 | **Docker-Free ROCm 10.1 + PyTorch 2.14** | `oci_pull.py` + `unshare -m` `rocm10-chroot` + 3-file `r800` addrlib patch + `verify-gfx803.sh` + `gfx803_ops` | **`2.2 TFLOPS`** fp16 (`1.3 TFLOPS` fp32), **`16/16`** live checks, `imageSupport=1` | [`rocm/`](rocm/README.md), [`torch/`](torch/README.md) |
 | **Shared macOS Tahoe + Android GPU** | `macbox`/`reims-vgpu` Linux 7.0 `udmabuf` mTHP guard (`ShmemPmdMapped: 0 kB`) + VA-API + headless Xwayland `-gpu host` | **`14s`** cold boot, **`27.1 fps`** GlassBench (`gt100ms=0`), **`60 fps / 8000 kbps`** VA-API | [`macbox/`](macbox/README.md) |
 
-![Measured Korean STT and Native HIP 3DGS benchmarks on Radeon RX 570 8GB](assets/benchmarks.png)
+![Measured Korean STT and Native HIP 3DGS benchmarks on Radeon RX 570 8 GiB](assets/benchmarks.png)
 
 ## Quick Start
 
@@ -27,20 +27,24 @@ Works directly on **bare-metal Ubuntu 24.04 / 26.04 LTS** or inside a **Proxmox 
 # 1. Clone the repository
 git clone https://github.com/minpeter/rocm-gfx803.git && cd rocm-gfx803
 
-# 2. Install host ROCm 6.4.4 (Ubuntu 24.04 / 26.04)
+# 2. Install host ROCm 6.4.4 (Ubuntu 24.04 / 26.04) and verify host GPU access
 ./rocm/setup-rocm.sh
+# Re-login (or run 'newgrp render') so render/video group access applies
+./rocm/verify-gfx803.sh --host-only
 
-# 3. Verify host + ROCm 10.1 chroot + r800 image support (16 checks)
-./rocm/verify-gfx803.sh --check-r800
+# 3. Optional: pull the Docker-free ROCm 10.1 chroot, build r800 image support, and run all 16 checks
+python3 rocm/oci_pull.py schaka/rocm-migraphx-ort-torch-builder latest-gfx803 ~/rocm10/rootfs \
+  && ./rocm/build-rocr10.sh \
+  && ./rocm/verify-gfx803.sh --check-r800
 ```
 
-*To populate the Docker-free ROCm 10.1 rootfs and build the patched `r800` runtime before step 3, run `python3 rocm/oci_pull.py schaka/rocm-migraphx-ort-torch-builder latest-gfx803 ~/rocm10/rootfs && ./rocm/build-rocr10.sh` (or pass `--host-only` to validate host ROCm 6.4.4 first).*
+*Note: [`rocm/build-rocr10.sh`](rocm/build-rocr10.sh) pins a ROCm 10.1 commit, so if upstream `latest-gfx803` advances later, pin a matching ROCm 10.1 tag or digest when running `oci_pull.py`.*
 
 ## Live RX 570 Proof — Modern Blender 5.2 Cycles
 
-![Blender 5.2.2 LTS Cycles HIP features rendered live on Radeon RX 570 8GB](assets/blender52-features.png)
+![Blender 5.2.2 LTS Cycles HIP features rendered live on Radeon RX 570 8 GiB](assets/blender52-features.png)
 
-Both renders exercise Cycles features introduced after AMD Polaris OpenCL support ended in Blender 3.0 (2021) — Blender 4.2+ Thin-Film Interference and Ray Portal BSDF, plus Blender 5.0+ Unbiased Null-Scattering heterogeneous volumes (`volume_estimate_extrema`) — running natively on one RX 570 8GB via [`blender/workstation-5.2/`](blender/workstation-5.2/README.md).
+Both renders exercise Cycles features introduced after AMD Polaris OpenCL support ended in Blender 3.0 (2021) — Blender 4.2+ Thin-Film Interference and Ray Portal BSDF, plus Blender 5.0+ Unbiased Null-Scattering heterogeneous volumes (`volume_estimate_extrema`) — running natively on one RX 570 8 GiB via [`blender/workstation-5.2/`](blender/workstation-5.2/README.md). Re-render both scenes on your own Polaris GPU with [`optical_caustics.py`](blender/workstation-5.2/scenes/optical_caustics.py) (hero & left) and [`null_volume_portal.py`](blender/workstation-5.2/scenes/null_volume_portal.py) (right).
 
 ## Reproducibility Scope
 

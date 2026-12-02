@@ -1,4 +1,4 @@
-"""The real Hunyuan3D-2.1 paint run with boundary records around its rasterizer and gathers (lane rx570-all-models).
+"""The real Hunyuan3D-2.1 paint run with boundary records around its rasterizer and gathers.
 
   scripts/rocm-chroot 10 env .venv7/bin/python bakeoff/paint_boundary_run.py <out_dir> <name>...
   -> <out_dir>/<name>/paint_boundary.json, plus everything scripts/run_hunyuan.py paint writes

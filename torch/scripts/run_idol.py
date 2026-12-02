@@ -38,12 +38,14 @@ def segment(out_dir, photos):
         print(name, rgba.size)
 
 
-def splat(dinov3_dir, out_dir, names, steps):
+def splat(dinov3_repo, out_dir, names, steps):
     gfx803_ops.install_sdpa(half=os.environ.get('GFX803_SDPA', 'fp16') == 'fp16')
+    flux2_vae_repo = os.environ.get('FLUX2_VAE_REPO', 'black-forest-labs/FLUX.2-dev')
+    flux2_vae_subfolder = os.environ.get('FLUX2_VAE_SUBFOLDER', 'vae') or None
     started = time.time()
     pipeline = IdolPipeline(weights_dir(), device='cuda', encoder_offload=True, dinov3_dtype='fp32',
-                            encoder_dtype='fp32', dinov3_repo=dinov3_dir, flux2_vae_repo='kaiyuyue/FLUX.2-dev-vae',
-                            flux2_vae_subfolder=None)
+                            encoder_dtype='fp32', dinov3_repo=dinov3_repo, flux2_vae_repo=flux2_vae_repo,
+                            flux2_vae_subfolder=flux2_vae_subfolder)
     load_seconds = time.time() - started
     for name in names:
         folder = os.path.join(out_dir, name)

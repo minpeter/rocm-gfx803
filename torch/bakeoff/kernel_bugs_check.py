@@ -1,4 +1,4 @@
-"""Repeated-call fp32 GEMM check against a CPU float64 oracle, for the shim's documented bug classes (lane rx570-all-models).
+"""Repeated-call fp32 GEMM check against a CPU float64 oracle, for the shim's documented bug classes.
 
   scripts/rocm-chroot 10 .venv/bin/python bakeoff/kernel_bugs_check.py > shim.json                 (shim preloaded)
   scripts/rocm-chroot 10 env LD_PRELOAD= .venv/bin/python bakeoff/kernel_bugs_check.py > noshim.json

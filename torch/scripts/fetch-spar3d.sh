@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# SPAR3D (Stability AI, Stable Point-Aware 3D) source + weights without an HF token.
-#   scripts/fetch-spar3d.sh            clone upstream at the pinned commit, apply patches/stable-point-aware-3d.patch,
-#                                      download the weights into weights/stable-point-aware-3d (curl resume) and check them
-#   scripts/fetch-spar3d.sh source     source only (llm-lab gets the weights by rsync from the workstation)
+# SPAR3D (Stability AI, Stable Point-Aware 3D) source + weights from the official Hugging Face repository.
+#   HF_TOKEN=<token> scripts/fetch-spar3d.sh  clone upstream at the pinned commit, apply patches/stable-point-aware-3d.patch,
+#                                             download the weights into weights/stable-point-aware-3d and verify them
+#   scripts/fetch-spar3d.sh source            source only (e.g. when syncing weights from another host)
 #   scripts/rocm-chroot 10 bash scripts/fetch-spar3d.sh venv .venv-spar3d
-#                                      the ROCm 10.1 venv (setup-env.sh pattern); probes no GPU, runs no model code
-# stabilityai/stable-point-aware-3d is gated; the ModelScope mirror AI-ModelScope/stable-point-aware-3d carries the same
-# files. Provenance against the gated repo: HF's tree API still exposes the git blob ids, so config.yaml is compared by
-# `git hash-object`, and model.safetensors by hashing the LFS pointer rebuilt from our sha256 (it must equal HF's blob id).
+#                                             the ROCm 10.1 venv (setup-env.sh pattern); probes no GPU, runs no model code
+# stabilityai/stable-point-aware-3d is gated on Hugging Face: accept the license at
+# https://huggingface.co/stabilityai/stable-point-aware-3d and authenticate via `huggingface-cli login` or HF_TOKEN.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 alphaclip_commit=ef9262bc539728bf8ef2dfe9c402ae12bbfcd9ff
@@ -44,14 +43,21 @@ git -C "$dir" apply --check "$here/patches/stable-point-aware-3d.patch" 2>/dev/n
 git -C "$dir" diff --stat
 [ "${1:-}" = source ] && exit 0
 
+token="${HF_TOKEN:-}"
+if [ -z "$token" ] && [ -f "${HF_HOME:-$HOME/.cache/huggingface}/token" ]; then
+  token="$(cat "${HF_HOME:-$HOME/.cache/huggingface}/token")"
+fi
+if [ -z "$token" ]; then
+  echo "HF_TOKEN not set (and no cached token found). Accept the license at https://huggingface.co/stabilityai/stable-point-aware-3d and run 'huggingface-cli login' or set HF_TOKEN." >&2
+  exit 1
+fi
+
 weights="$here/weights/stable-point-aware-3d"
-mirror=https://www.modelscope.cn/models/AI-ModelScope/stable-point-aware-3d/resolve/master
-# A public HF re-upload whose LFS sha256 equals the gated file's; aria2c pulls from both, the checks below decide.
-reupload=https://huggingface.co/zimengxiong/Modelr-SPAR3D/resolve/main
+upstream="https://huggingface.co/stabilityai/stable-point-aware-3d/resolve/main"
 model_sha256=62673b63fd9dad425e74b213ffe8501262d9621d5174310ac33017747be31f58
 model_size=7326949440
 mkdir -p "$weights"
-curl -fL --retry 20 --retry-all-errors -o "$weights/config.yaml" "$mirror/config.yaml"
+curl -fL --retry 20 --retry-all-errors -H "Authorization: Bearer $token" -o "$weights/config.yaml" "$upstream/config.yaml"
 # SPAR3D's two DINOv2 encoders are built from this config only (patched image.py); their weights are in
 # model.safetensors. Public repo; blob id from https://huggingface.co/api/models/facebook/dinov2-large/tree/main.
 mkdir -p "$weights/dinov2-large"
@@ -59,21 +65,20 @@ curl -fL --retry 20 --retry-all-errors -o "$weights/dinov2-large/config.json" \
   https://huggingface.co/facebook/dinov2-large/resolve/main/config.json
 dinov2_oid=$(git hash-object "$weights/dinov2-large/config.json")
 [ "$dinov2_oid" = 5def28dd2a0ecb2561a4649703f13c4dc595ee95 ] || { echo "dinov2 config blob $dinov2_oid != HF" >&2; exit 1; }
-# One ModelScope connection gives ~1 MB/s (3.5 h for 7.3 GB); aria2c splits it into ranges. Both resume.
 if [ "$(stat -c %s "$weights/model.safetensors" 2>/dev/null)" = "$model_size" ] && \
    [ ! -e "$weights/model.safetensors.aria2" ]; then
   echo "model.safetensors complete, checking it"
 elif command -v aria2c > /dev/null; then
-  aria2c -q -c -x 16 -s 32 -k 32M --max-tries=0 --retry-wait=5 --uri-selector=adaptive -d "$weights" \
-    -o model.safetensors "$mirror/model.safetensors" "$reupload/model.safetensors"
+  aria2c -q -c -x 8 -s 16 -k 32M --max-tries=0 --retry-wait=5 --header="Authorization: Bearer $token" \
+    -d "$weights" -o model.safetensors "$upstream/model.safetensors"
 else
-  curl -fL --retry 20 --retry-all-errors -C - -o "$weights/model.safetensors" "$mirror/model.safetensors"
+  curl -fL --retry 20 --retry-all-errors -C - -H "Authorization: Bearer $token" \
+    -o "$weights/model.safetensors" "$upstream/model.safetensors"
 fi
-# Blob ids of https://huggingface.co/api/models/stabilityai/stable-point-aware-3d/tree/main (gated repo, public tree).
 config_oid=$(git hash-object "$weights/config.yaml")
 [ "$config_oid" = 691b7b50f13599b03ea5eaaa5fdc01316c31bbf5 ] || { echo "config.yaml blob $config_oid != HF" >&2; exit 1; }
 sha=$(sha256sum "$weights/model.safetensors" | cut -d' ' -f1)
-[ "$sha" = "$model_sha256" ] || { echo "model.safetensors sha256 $sha != mirror listing" >&2; exit 1; }
+[ "$sha" = "$model_sha256" ] || { echo "model.safetensors sha256 $sha != expected" >&2; exit 1; }
 pointer_oid=$(printf 'version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize %s\n' "$sha" "$model_size" \
   | git hash-object --stdin)
 [ "$pointer_oid" = ea240489f22a2bc59f55a93eecae2489de0b4344 ] || { echo "LFS pointer blob $pointer_oid != HF" >&2; exit 1; }

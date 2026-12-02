@@ -129,7 +129,7 @@ Dataset: 343 undistorted room frames (**325 train / 18 strictly unseen held-out*
 | **Resolution** | `539 × 960` | `530×945 → 796×1418 → 1061×1891` | `1061 × 1891` (2DGS+Hull anneal) |
 | **Logged Run Iters / Time** | `12,000` / `490.47 s` | `3,500` cooldown / `484.28 s` | `1,000` anneal / `106.26 s` |
 | **Throughput (`ms/iter` / `it/s`)** | `40.87 ms` / `24.47 it/s` | `138.36 ms` / `7.23 it/s` | `106.26 ms` / `9.41 it/s` |
-| **Exported Splats (`N`)** | `290,405` | `416,524` | **`237,444`** (`-43.0%` vs v2) |
+| **Exported Splats (`N`)** | `290,405` | `416,524` | **`237,444`**† (`-43.0%` vs v2) |
 | **Radius Guard Triggers** | — | `130` | **`0`** |
 | **Native 18-View Raw PSNR / SSIM** | `26.04 dB` / `0.9014` | **`27.31 dB`** / **`0.9303`** | `26.23 dB` / `0.9231` |
 | **Spirula 18-Unseen Raw PSNR / SSIM** | `25.673 dB` / `0.9005`\* | **`26.776 dB`** / **`0.9208`** | `26.701 dB` / `0.9162` |
@@ -143,6 +143,7 @@ Dataset: 343 undistorted room frames (**325 train / 18 strictly unseen held-out*
 | **SPZ / SOG Deliverable Size** | — | `10.214 MiB` / `5.089 MiB` | **`6.028 MiB`** / **`3.016 MiB`** |
 
 \*v1 Spirula zero-LR 18-view figures are exact back-calculations from `deltas_vs_hip_v1_b3` recorded in [`benchmarks/metrics_v2_absgs.json`](benchmarks/metrics_v2_absgs.json) (`v2 - delta`).
+†v3 `n_splats = 237,444` is the exported PLY splat count after `--export-min-op 0.04` opacity filtering, versus `final_splats = 237,499` pre-filter at the end of training (both recorded in [`benchmarks/metrics_v3_2dgs_hull.json`](benchmarks/metrics_v3_2dgs_hull.json)).
 
 ### Per-Stage GPU Timing Breakdown (`ms/iter`)
 
@@ -154,6 +155,9 @@ Dataset: 343 undistorted room frames (**325 train / 18 strictly unseen held-out*
 | **Loss + SSIM / PPISP (`loss_*`)** | `3.83 ms` | `6.69 ms` | `8.55 ms` |
 | **Backward (+ Fused Adam)** | `22.22 ms` (+ `3.26 ms` Adam) | `114.45 ms` (`bwd_sel_adam`) | `71.32 ms` (`bwd_sel_adam`) |
 | **Total Wall `ms/iter`** | **`40.87 ms`** | **`138.36 ms`** | **`106.26 ms`** |
+
+> [!NOTE]
+> **Why per-stage sums exceed `Total Wall ms/iter`**: In [`hip_3dgs_v3.hip`](native_trainer_v3/hip_3dgs_v3.hip), per-stage GPU breakdown is profiled only every 250 steps (`do_prof = (step % 250 == 0)` — 4 sampled views in the 1,000-step v3 anneal, 14 views in the 3,500-step v2 cooldown) with explicit `hipDeviceSynchronize()` barriers between stages. That sparse, synchronized sample sums to `122.89 ms` for v3 (`0.28 + 34.01 + 8.73 + 8.55 + 71.32`) and `140.91 ms` for v2 (`0.45 + 8.16 + 11.16 + 6.69 + 114.45`), whereas **`Total Wall ms/iter`** (`106.26 ms` for v3, `138.36 ms` for v2) is the true wall-clock average across all `1,000` / `3,500` iterations (`train_sec / iters`).
 
 ---
 

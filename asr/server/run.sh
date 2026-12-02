@@ -32,14 +32,17 @@ fi
 chmod 600 "$TOKEN_FILE"
 
 # The sgemm shim corrects gfx803 fp32 GEMM. fp16 ASR still links rocBLAS.
+# Check host rootfs path first so interactive users without NOPASSWD sudo do not silently lose the shim.
 PRELOAD=""
-if sudo -n chroot "$ROOTFS" /usr/bin/test -e /opt/rocm/lib/libgfx803_sgemm_shim.so; then
+if [ -e "$ROOTFS/opt/rocm/lib/libgfx803_sgemm_shim.so" ] \
+  || sudo -n chroot "$ROOTFS" /usr/bin/test -e /opt/rocm/lib/libgfx803_sgemm_shim.so 2>/dev/null; then
   PRELOAD="LD_PRELOAD=/opt/rocm/lib/libgfx803_sgemm_shim.so"
 fi
 
 # rocm10-chroot uses `env -i`, so explicitly forward optional ASR_* overrides.
 EXTRA_ENV=()
 for var in ASR_MODEL ASR_MODEL_NAME ASR_HOST ASR_PORT ASR_BATCH_SIZE \
+           ASR_MAX_UPLOAD_MB \
            ASR_CHUNK_TARGET_SEC ASR_CHUNK_TOL_SEC ASR_MIN_SUB_SEC \
            ASR_CHUNK_TIMEOUT_S ASR_KV_BUDGET_GIB ASR_TRIM_SILENCE; do
   if [[ -n "${!var:-}" ]]; then

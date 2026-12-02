@@ -1,4 +1,4 @@
-"""ROCm 10.1 bake-off (lane 3d-bakeoff-rocm10): uniform floater cleanup, metrics, CPU-vs-GPU check, checks.
+"""ROCm 10.1 bake-off: uniform floater cleanup, metrics, CPU-vs-GPU check, and report generation.
 
   python bakeoff/rocm10.py clean   <out_dir> <name>...   <mesh>.glb -> <mesh>_clean.glb, counts in clean.json
   python bakeoff/rocm10.py metrics <out_dir> <name>...   -> metrics.json (after the clay renders)
@@ -33,16 +33,16 @@ import trimesh
 from PIL import Image
 
 Model = namedtuple('Model', 'timing_stem label source')
-THIS_LANE = 'this lane, ROCm 10.1 (work/out10)'
+ROCM10_SOURCE = 'ROCm 10.1 bake-off (work/out10)'
 MODELS = {
-    'hunyuan_shape': Model('hunyuan', 'Hunyuan3D-2.1', 'hunyuan-gfx803-fix lane regen, ROCm 10.1 (work/hyfix/regen)'),
-    'triposg': Model('triposg', 'TripoSG', THIS_LANE),
-    'spar3d': Model('spar3d', 'SPAR3D', THIS_LANE),
-    'sf3d': Model('sf3d', 'Stable Fast 3D', THIS_LANE),
-    'instantmesh': Model('instantmesh', 'InstantMesh', THIS_LANE),
-    'triposr': Model('triposr', 'TripoSR', THIS_LANE),
-    'idol_tsdf': Model('idol', 'Idol → TSDF', 'earlier bake-off, ROCm 10.1 (work/out, 2026-11-04 early morning)'),
-    'trellis_vulkan': Model('trellis_vulkan', 'TRELLIS.2 q4 (Vulkan, 참고)',
+    'hunyuan_shape': Model('hunyuan', 'Hunyuan3D-2.1', 'Hunyuan3D-2.1 ROCm 10.1 regen (work/hyfix/regen)'),
+    'triposg': Model('triposg', 'TripoSG', ROCM10_SOURCE),
+    'spar3d': Model('spar3d', 'SPAR3D', ROCM10_SOURCE),
+    'sf3d': Model('sf3d', 'Stable Fast 3D', ROCM10_SOURCE),
+    'instantmesh': Model('instantmesh', 'InstantMesh', ROCM10_SOURCE),
+    'triposr': Model('triposr', 'TripoSR', ROCM10_SOURCE),
+    'idol_tsdf': Model('idol', 'Idol -> TSDF', 'earlier bake-off, ROCm 10.1 (work/out)'),
+    'trellis_vulkan': Model('trellis_vulkan', 'TRELLIS.2 q4 (Vulkan, ref)',
                             'earlier bake-off, trellis.cpp Vulkan, not ROCm (work/out)'),
 }
 REQUIRED = [m for m in MODELS if m != 'trellis_vulkan']
@@ -102,7 +102,7 @@ def box_normalised(mask, size=256):
 def silhouettes(mesh, size=192, samples=600000):
     """Orthographic silhouettes from the 72 views of search_view.py (azimuth every 15 degrees at elevation 0, 15 and
     30, camera up = world up, Blender's z-up frame after glTF import), drawn from dense surface samples instead of
-    Blender Workbench, which needs 12-15 minutes per million-face mesh on this GPU-less workstation."""
+    Blender Workbench, which needs 12-15 minutes per million-face mesh on a CPU-only host."""
     from scipy.ndimage import binary_closing
     points = trimesh.sample.sample_surface(mesh, samples, seed=0)[0]
     points = np.stack([points[:, 0], -points[:, 2], points[:, 1]], 1)
@@ -260,35 +260,40 @@ def check(out_dir, *names):
     sys.exit(1 if missing else 0)
 
 
-OBJECT_LABELS = {'microwave': '전자레인지', 'toilet': '변기', 'fridge': '검은 수납장/미니 냉장고'}
+OBJECT_LABELS = {
+    'microwave': 'Microwave',
+    'toilet': 'Toilet',
+    'fridge': 'Black Cabinet / Mini Fridge',
+    'character': 'Character Avatar',
+}
 
 
 def cell_row(name, entry):
     label = OBJECT_LABELS.get(name, name)
     if 'faces_clean' not in entry:
         failure = entry.get('failure', {})
-        return f"| {entry['label']} | {label} | 실패: {failure.get('reason', '출력 없음')} | - | - | - | - | - | - |"
+        return f"| {entry['label']} | {label} | Failed: {failure.get('reason', 'no output')} | - | - | - | - | - | - |"
     vram = '-' if entry['peak_vram_gb'] is None else f"{entry['peak_vram_gb']:.2f}"
     return (f"| {entry['label']} | {label} | {entry.get('quality') or '-'} | {entry['seconds']:,.0f} | {vram} | "
-            f"{entry['components_raw']} → {entry['components_clean']} | "
-            f"{'예' if entry['watertight_clean'] else '아니오'} | {entry['faces_clean']:,} | {entry['iou_best']:.2f} |")
+            f"{entry['components_raw']} -> {entry['components_clean']} | "
+            f"{'Yes' if entry['watertight_clean'] else 'No'} | {entry['faces_clean']:,} | {entry['iou_best']:.2f} |")
 
 
 def report(out_dir, *names):
     results = json.load(open(os.path.join(out_dir, 'metrics.json')))
     summary_path = os.path.join(out_dir, 'summary.md')
     lines = [open(summary_path).read().rstrip(), ''] if os.path.exists(summary_path) else []
-    lines += ['## 표: 모델 × 물체', '',
-              '| 모델 | 물체 | 품질(렌더를 눈으로 본 판정) | 생성 시간(초) | 최대 VRAM(GB) | 조각 수(정리 전 → 후) | 닫힘 | '
-              '면 수(정리 후) | 실루엣 IoU |', '|---|---|---|---:|---:|---:|---|---:|---:|']
+    lines += ['## Table: Models x Objects', '',
+              '| Model | Object | Quality (Visual Verdict) | Time (s) | Peak VRAM (GB) | Components (Raw -> Clean) | Watertight | '
+              'Faces (Clean) | Silhouette IoU |', '|---|---|---|---:|---:|---:|---|---:|---:|']
     for key in MODELS:
         lines += [cell_row(name, results[name][key]) for name in names if key in results[name]]
-    lines += ['', '## 미리보기와 GLB 경로', '',
-              f"- 물체별 비교 시트: " + ', '.join(f'`{os.path.join(out_dir, f"compare_{n}.png")}`' for n in names),
-              f"- 전체 개요(정면): `{os.path.join(out_dir, 'overview.png')}`"]
+    lines += ['', '## Previews and GLB Paths', '',
+              '- Per-object comparison sheets: ' + ', '.join(f'`{os.path.join(out_dir, f"compare_{n}.png")}`' for n in names),
+              f"- Overview (front view): `{os.path.join(out_dir, 'overview.png')}`"]
     if os.path.exists(os.path.join(out_dir, 'cpu_vs_gpu.png')):
-        lines.append(f"- CPU fp32 기준 vs gfx803: `{os.path.join(out_dir, 'cpu_vs_gpu.png')}`")
-    lines += ['', '| 모델 | 물체 | 원본 GLB | 정리 후 GLB | 렌더(정면) | 출처 |', '|---|---|---|---|---|---|']
+        lines.append(f"- CPU fp32 reference vs gfx803: `{os.path.join(out_dir, 'cpu_vs_gpu.png')}`")
+    lines += ['', '| Model | Object | Raw GLB | Cleaned GLB | Front Render | Source |', '|---|---|---|---|---|---|']
     for key in MODELS:
         for name in names:
             entry = results[name].get(key)
@@ -296,17 +301,17 @@ def report(out_dir, *names):
                 continue
             if 'glb' not in entry:
                 log = entry.get('failure', {}).get('log', '-')
-                lines.append(f"| {entry['label']} | {OBJECT_LABELS.get(name, name)} | - | - | - | 로그 `{log}` |")
+                lines.append(f"| {entry['label']} | {OBJECT_LABELS.get(name, name)} | - | - | - | log `{log}` |")
                 continue
             front = entry['renders'][0] if entry.get('renders') else '-'
             lines.append(f"| {entry['label']} | {OBJECT_LABELS.get(name, name)} | `{entry['glb']}` | `{entry['glb_clean']}` | "
                          f"`{front}` | {entry['source']} |")
     comparisons = load(out_dir, 'cpu_vs_gpu.json')
     if comparisons:
-        lines += ['', '## CPU fp32 기준 vs gfx803 (같은 스크립트·입력)', '',
-                  '접미사 없음: CPU와 GPU가 각자 처음부터 생성 · `/check`: GPU에 CPU와 같은 시작값·설정 · '
-                  '`/cpu_check`: CPU에 GPU가 만든 중간 결과(점구름·멀티뷰)를 넣음. 거리는 물체 크기 1 기준.', '',
-                  '| 모델/물체 | 챔퍼 평균 | 같은 메쉬 재샘플(잡음 바닥) | 챔퍼 상위 5% | 조각 CPU / GPU | 면 CPU / GPU |',
+        lines += ['', '## CPU fp32 Reference vs gfx803 (Same Script & Input)', '',
+                  'No suffix: independent end-to-end CPU and GPU runs · `/check`: GPU fed CPU intermediate/settings · '
+                  '`/cpu_check`: CPU fed GPU intermediate (point cloud / multiview). Distances are unit-cube normalized.', '',
+                  '| Model/Object | Chamfer Mean | Same-Mesh Resample (Floor) | Chamfer p95 | Parts CPU / GPU | Faces CPU / GPU |',
                   '|---|---:|---:|---:|---:|---:|']
         for pair, r in comparisons.items():
             lines.append(f"| {pair} | {r['chamfer_mean']:.4f} | {r['chamfer_floor']:.4f} | {r['chamfer_p95']:.4f} | "

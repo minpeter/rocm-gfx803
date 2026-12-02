@@ -1,4 +1,4 @@
-"""Comparison sheets for the ROCm 10.1 bake-off (Korean labels), from bakeoff/rocm10.py's metrics.json.
+"""Comparison sheets for the ROCm 10.1 bake-off, from bakeoff/rocm10.py's metrics.json.
 
   uv run --with pillow python bakeoff/render_comparison_sheet_rocm10.py <out_dir> <name>...
   -> compare_<name>.png (every model x 4 clay angles), overview.png (every model x object, front view) and,
@@ -10,16 +10,29 @@ import sys
 
 from PIL import Image, ImageDraw, ImageFont
 
-FONT = '/usr/share/fonts/truetype/nanum/NanumGothic.ttf'
-FONT_BOLD = '/usr/share/fonts/truetype/nanum/NanumGothicBold.ttf'
+FONT_CANDIDATES = (
+    '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+    '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
+)
+FONT_BOLD_CANDIDATES = (
+    '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
+    '/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf',
+)
 BACKGROUND = (238, 238, 238)
-OBJECT_LABELS = {'microwave': '전자레인지', 'toilet': '변기', 'fridge': '검은 수납장/미니 냉장고',
-                 'character': '캐릭터(따까리 아바타)'}
+OBJECT_LABELS = {
+    'microwave': 'Microwave',
+    'toilet': 'Toilet',
+    'fridge': 'Black Cabinet / Mini Fridge',
+    'character': 'Character Avatar',
+}
 ANGLES = (0, 90, 180, 270)
 
 
 def font(size, bold=False):
-    return ImageFont.truetype(FONT_BOLD if bold else FONT, size)
+    for path in (FONT_BOLD_CANDIDATES if bold else FONT_CANDIDATES) + FONT_CANDIDATES:
+        if os.path.exists(path):
+            return ImageFont.truetype(path, size)
+    return ImageFont.load_default()
 
 
 def thumb(path, size):
@@ -46,12 +59,12 @@ def wrap(draw, text, width, face):
 def summary(entry):
     if 'faces_clean' not in entry:
         if 'failure' not in entry:
-            return ['결과 대기 중']
-        return [f"실패: {entry['failure'].get('reason', '출력 없음')}"]
-    vram = '-' if entry['peak_vram_gb'] is None else f"{entry['peak_vram_gb']}GB"
-    return [f"시간 {entry['seconds']:,.0f}초 · VRAM {vram}",
-            f"면 {entry['faces_clean']:,}개 · 조각 {entry['components_raw']}개(정리 후 {entry['components_clean']}개)",
-            f"닫힘 {'예' if entry['watertight_clean'] else '아니오'} · 실루엣 IoU {entry['iou_best']:.2f}"]
+            return ['Pending']
+        return [f"Failed: {entry['failure'].get('reason', 'no output')}"]
+    vram = '-' if entry['peak_vram_gb'] is None else f"{entry['peak_vram_gb']} GB"
+    return [f"Time {entry['seconds']:,.0f}s · VRAM {vram}",
+            f"Faces {entry['faces_clean']:,} · Parts {entry['components_raw']} ({entry['components_clean']} clean)",
+            f"Watertight {'Yes' if entry['watertight_clean'] else 'No'} · IoU {entry['iou_best']:.2f}"]
 
 
 def has_cell(entry):
@@ -63,26 +76,26 @@ def per_object(out_dir, name, results):
     rows = [(key, entry) for key, entry in results.items() if has_cell(entry)]
     sheet = Image.new('RGB', (left + label + size * 4, 100 + size * len(rows) + 40), 'white')
     draw = ImageDraw.Draw(sheet)
-    draw.text((16, 14), f"RX 570(gfx803) · ROCm 10.1 이미지→3D 비교 — {OBJECT_LABELS.get(name, name)}",
+    draw.text((16, 14), f"RX 570 (gfx803) · ROCm 10.1 Image-to-3D Comparison — {OBJECT_LABELS.get(name, name)}",
               fill='black', font=font(28, True))
-    for k, angle in enumerate(('정면(입력 방향)', '90°', '180°', '270°')):
+    for k, angle in enumerate(('Front (Input View)', '90°', '180°', '270°')):
         draw.text((left + label + k * size + 8, 64), angle, fill=(90, 90, 90), font=font(17))
     sheet.paste(thumb(os.path.join(out_dir, name, 'input.png'), left - 20), (10, 100))
-    draw.text((14, 100 + left - 14), '입력(배경 제거 크롭)', fill='black', font=font(16))
+    draw.text((14, 100 + left - 14), 'Input (bg-removed crop)', fill='black', font=font(16))
     for r, (key, entry) in enumerate(rows):
         y = 100 + r * size
         draw.line([(left, y), (sheet.width, y)], fill=(210, 210, 210))
         draw.text((left + 8, y + 12), entry['label'], fill='black', font=font(20, True))
         lines = summary(entry)
         if entry.get('quality'):
-            lines += wrap(draw, f"판정: {entry['quality']}", label - 20, font(16))
+            lines += wrap(draw, f"Verdict: {entry['quality']}", label - 20, font(16))
         for i, line in enumerate(lines[:8]):
-            colour = (170, 30, 30) if line.startswith('실패') else (50, 50, 50)
+            colour = (170, 30, 30) if line.startswith('Failed') else (50, 50, 50)
             draw.text((left + 8, y + 46 + i * 24), line, fill=colour, font=font(16))
         for k, angle in enumerate(ANGLES):
             path = os.path.join(out_dir, name, 'renders', f'{key}_{angle:03d}.png')
             sheet.paste(thumb(path, size - 6), (left + label + k * size, y + 3))
-    draw.text((16, sheet.height - 30), '같은 입력 크롭 · 같은 조명/카메라(고도 20°) · 조각 정리(면 0.5% 미만 덩어리 제거) 뒤 회색 점토 렌더, '
+    draw.text((16, sheet.height - 30), 'Same input crop · same lighting/camera (20° elev.) · clay render after floater cleanup (<0.5% faces removed), '
               'Blender Cycles CPU', fill=(90, 90, 90), font=font(15))
     path = os.path.join(out_dir, f'compare_{name}.png')
     sheet.save(path)
@@ -94,11 +107,11 @@ def overview(out_dir, names, metrics):
     keys = [key for key in metrics[names[0]] if any(has_cell(metrics[name][key]) for name in names)]
     sheet = Image.new('RGB', (label + size * len(names), 70 + size + (size + 50) * len(keys) + 30), 'white')
     draw = ImageDraw.Draw(sheet)
-    draw.text((16, 16), 'RX 570(gfx803) · ROCm 10.1 — 모델 × 물체 (정면, 조각 정리 뒤)', fill='black', font=font(26, True))
+    draw.text((16, 16), 'RX 570 (gfx803) · ROCm 10.1 — Models x Objects (Front View, Cleaned)', fill='black', font=font(26, True))
     for c, name in enumerate(names):
         x = label + c * size
         sheet.paste(thumb(os.path.join(out_dir, name, 'input.png'), size - 10), (x + 5, 70))
-        draw.text((x + 10, 74), f'입력: {OBJECT_LABELS.get(name, name)}', fill='black', font=font(17, True))
+        draw.text((x + 10, 74), f'Input: {OBJECT_LABELS.get(name, name)}', fill='black', font=font(17, True))
     for r, key in enumerate(keys):
         y = 70 + size + r * (size + 50)
         draw.line([(0, y), (sheet.width, y)], fill=(210, 210, 210))
@@ -124,23 +137,23 @@ def cpu_vs_gpu(out_dir, metrics):
     label, size = 300, 250
     sheet = Image.new('RGB', (label + size * 4, 100 + size * len(record) + 30), 'white')
     draw = ImageDraw.Draw(sheet)
-    draw.text((16, 14), 'CPU fp32 기준 vs RX 570(gfx803) — 같은 스크립트, 같은 입력', fill='black', font=font(26, True))
-    for k, title in enumerate(('CPU 정면', 'GPU 정면', 'CPU 90°', 'GPU 90°')):
+    draw.text((16, 14), 'CPU fp32 Reference vs RX 570 (gfx803) — Same Script, Same Input', fill='black', font=font(26, True))
+    for k, title in enumerate(('CPU Front', 'GPU Front', 'CPU 90°', 'GPU 90°')):
         draw.text((label + k * size + 8, 64), title, fill=(90, 90, 90), font=font(17))
     for r, (pair, result) in enumerate(record.items()):
         key, name = result['mesh'], result['name']
-        note = {'check': 'GPU에 CPU와 같은 중간 입력/설정', 'cpu_check': 'CPU에 GPU와 같은 중간 입력'}.get(
-            result.get('source'), '각자 처음부터 생성')
+        note = {'check': 'GPU fed CPU intermediate/settings', 'cpu_check': 'CPU fed GPU intermediate'}.get(
+            result.get('source'), 'Independent end-to-end runs')
         y = 100 + r * size
         draw.line([(0, y), (sheet.width, y)], fill=(210, 210, 210))
         draw.text((12, y + 12), f"{metrics[name][key]['label']} · {OBJECT_LABELS.get(name, name)}", fill='black',
                   font=font(19, True))
         draw.text((12, y + 222), note, fill=(120, 60, 0), font=font(15))
-        lines = [f"차이(챔퍼) 평균 {result['chamfer_mean']:.4f}",
-                 f"같은 메쉬 재샘플 {result['chamfer_floor']:.4f}", f"상위 5% {result['chamfer_p95']:.4f}",
-                 f"조각 CPU {result['cpu_raw']['components']} / GPU {result['gpu_raw']['components']}",
-                 f"면 CPU {result['cpu_raw']['faces']:,} / GPU {result['gpu_raw']['faces']:,}",
-                 '(물체 크기 1 기준 거리)']
+        lines = [f"Chamfer mean {result['chamfer_mean']:.4f}",
+                 f"Same-mesh resample {result['chamfer_floor']:.4f}", f"p95 {result['chamfer_p95']:.4f}",
+                 f"Parts CPU {result['cpu_raw']['components']} / GPU {result['gpu_raw']['components']}",
+                 f"Faces CPU {result['cpu_raw']['faces']:,} / GPU {result['gpu_raw']['faces']:,}",
+                 '(unit-cube normalized distance)']
         for i, line in enumerate(lines):
             draw.text((12, y + 46 + i * 24), line, fill=(50, 50, 50), font=font(16))
         for k, (side, angle) in enumerate((('cpu', 0), ('gpu', 0), ('cpu', 90), ('gpu', 90))):

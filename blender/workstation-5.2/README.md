@@ -13,6 +13,8 @@ Unlike the earlier `llm-lab` VM setup (`../README.md`), this leverages the offic
 | `build_info.txt` | Verified Blender 5.2.2 LTS (`d13f752e3b9c`) / ROCm 6.4.4 build metadata and SHA256 checksums |
 | `regression_verify.py` | Regression verification script covering 32-bit Linear OpenEXR `np.isfinite()`, OIDN-first initialization, `TexCoord`, volumes, AO, Bevel, SSS, MNEE, Displacement, Hair Motion, and Bake |
 | `bench_suite.py` | Cycles HIP vs CPU and EEVEE OpenGL vs Vulkan benchmark script |
+| `scenes/optical_caustics.py` | Reproducible Blender 5.2 showcase scene: MNEE refractive caustics, physical thin-film AR lens, dichroic filter, F82 titanium, and Multiple Scattering sky (`1600×900`, 176 spp) |
+| `scenes/null_volume_portal.py` | Reproducible Blender 5.2 showcase scene: unbiased null-scattering heterogeneous volume, Ray Portal BSDF, thin-film crystal sphere, and Multiple Scattering sky (`1600×900`, 160 spp) |
 
 > Binary artifacts (`libamdhip64.so`, `kernel_gfx803.fatbin.zst`) are excluded from the repository. They can be reproduced in under 3 minutes using `rebuild_gfx803.sh`.
 
@@ -48,6 +50,22 @@ In Blender user preferences (`userpref.blend`), **HIP (RX 570 only, CPU unchecke
 blender -b scene.blend -E CYCLES -o /path/to/out_#### -f 1 -- --cycles-device HIP
 ```
 
+## Reproducible Showcase Renders
+
+Reproduce the two Blender 5.2 Cycles HIP showcase scenes rendered on the RX 570 (`gfx803`) in the repository root README (`assets/hero.png` and `assets/blender52-features.png`):
+
+```bash
+# Scene 1: Optical Caustics & Thin-Film AR Lens (1600x900, 176 spp, ~52.5s on RX 570)
+blender --background --python blender/workstation-5.2/scenes/optical_caustics.py -- --out optical_caustics.png
+
+# Scene 2: Unbiased Null-Scattering Volume & Ray Portal BSDF (1600x900, 160 spp, ~115.6s on RX 570)
+blender --background --python blender/workstation-5.2/scenes/null_volume_portal.py -- --out null_volume_portal.png
+
+# Fast 800x450 48 spp preview (also configurable via OUT_PNG and RENDER_MODE=preview|final)
+OUT_PNG=/tmp/caustics_preview.png RENDER_MODE=preview \
+  blender --background --python blender/workstation-5.2/scenes/optical_caustics.py
+```
+
 ## Regression Verification & Benchmarks
 
 ```bash
@@ -58,9 +76,12 @@ blender --background --python blender/workstation-5.2/regression_verify.py
 blender --background --python blender/workstation-5.2/bench_suite.py -- pbr HIP /tmp/pbr_hip.png 128 960 540 false
 ```
 
-Test environment: Ubuntu 26.04.1 LTS (kernel `7.0.0-44-generic`), Blender 5.2.2 LTS, ROCm 6.4.4, AMD Ryzen Threadripper PRO 3945WX (12c/24t), AMD Radeon RX 570 8GB (`gfx803`). (Measured while 3 background batch renders were running concurrently.)
+Test environment: Ubuntu 26.04.1 LTS (kernel `7.0.0-44-generic`), Blender 5.2.2 LTS, ROCm 6.4.4, AMD Ryzen Threadripper PRO 3945WX (12c/24t), AMD Radeon RX 570 8GB (`gfx803`).
 
-| Scenario | CPU (24T) | HIP `gfx803` (COV4 256/84) | Speedup | MAE vs CPU |
+> [!NOTE]
+> **Contended CPU baseline**: The 24-thread CPU numbers below were captured while 3 concurrent background batch renders were running on the host, so the reported speedup ratios (`2.53×`, `2.26×`, `1.58×`) reflect real contended workstation load rather than an idle 24T CPU baseline.
+
+| Scenario | CPU (24T, contended) | HIP `gfx803` (COV4 256/84) | Speedup | MAE vs CPU |
 |---|---:|---:|---:|---:|
 | PBR + `TexCoord` + Glass + SSS (960×540, 128 spp) | 33.01s | **13.03s** | **2.53×** | 0.002 / 255 |
 | PBR + `TexCoord` + Glass + SSS Full HD (1920×1080, 64 spp + OIDN) | 81.31s | **36.05s** | **2.26×** | 0.003 / 255 |

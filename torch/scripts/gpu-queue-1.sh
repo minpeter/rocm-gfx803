@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sequential GPU queue on llm-lab (one GPU job at a time so timings are clean).
+# Sequential GPU queue (one GPU job at a time so timings are clean).
 TORCH_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)" && cd "$TORCH_DIR" || exit 1
 O=work/out; N="microwave toilet fridge"
 R10="scripts/rocm-chroot 10 env PYTHONPATH=$PWD:$PWD/third_party/idol-sdk:$PWD/third_party/TripoSR"

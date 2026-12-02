@@ -1,5 +1,4 @@
-"""Model-free repro of Hunyuan3D-2.1 paint's geometry stages with checks at every raster/gather boundary
-(lane rx570-all-models).
+"""Model-free repro of Hunyuan3D-2.1 paint's geometry stages with checks at every raster/gather boundary.
 
   cpu: scripts/rocm-chroot 10 env HIP_VISIBLE_DEVICES=-1 .venv7/bin/python bakeoff/paint_render_check.py cpu <out> <name>
   gpu: scripts/rocm-chroot 10 env AMD_SERIALIZE_KERNEL=3 .venv7/bin/python bakeoff/paint_render_check.py gpu <out> <name>

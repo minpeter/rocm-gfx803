@@ -1,5 +1,5 @@
-// membench: time one code object on two HIP runtimes (used to compare ROCm 6.4.4 and 10.1, README "10.1 런타임이 느린
-// 원인 조사"). Kernels: stream copy, 8 KB-per-lane scratch, code-object global reads, random reads over 256 KB-64 MB,
+// membench: time one code object on two HIP runtimes (used to compare ROCm 6.4.4 and 10.1, README "Root-Cause
+// Analysis: Why the 10.1 Runtime Was Slower"). Kernels: stream copy, 8 KB-per-lane scratch, code-object global reads, random reads over 256 KB-64 MB,
 // float/int atomics. Prints allocation alignment; HOLD=<s> pauses after allocating (inspect amdgpu_vm_info).
 // Build: hipcc -DDEVICE --genco --offload-arch=gfx803 -mcode-object-version=4 -O3 tests/membench.hip -o mb.co
 //        hipcc -O2 tests/membench.hip -o tests/membench && tests/membench mb.co

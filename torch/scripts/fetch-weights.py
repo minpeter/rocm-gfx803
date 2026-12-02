@@ -1,36 +1,39 @@
-"""Download the model weights into the HF cache without any Hugging Face token.
+"""Download the model weights into the local Hugging Face cache from official upstream repos.
 
-Idol's two image encoders are gated upstream; ungated copies are used instead (see README "Weights"):
-  DINOv3 ViT-H+/16: Fanqi-Lin-IR/dinov3_vith16plus, Meta's original checkpoint file (name carries the sha256 prefix
-                    7c1da9a5, which the download is checked against), converted to transformers format by
-                    scripts/convert-dinov3.py.
-  FLUX.2-dev VAE:   kaiyuyue/FLUX.2-dev-vae, whose config.json has the same git blob id as the gated original.
+Ungated repos:
+  - speridlabs/idol (Idol weights)
+  - stabilityai/TripoSR (TripoSR weights)
+
+Gated upstream repos (Idol's image encoders):
+  - facebook/dinov3-vith16plus-pretrain-lvd1689m (Meta DINOv3 ViT-H+/16)
+  - black-forest-labs/FLUX.2-dev (vae/ subfolder only)
+
+Accept the upstream licenses on Hugging Face and authenticate via `huggingface-cli login`
+or `HF_TOKEN=<token>` before running this script.
 """
-import hashlib
 import sys
 
-from huggingface_hub import hf_hub_download, snapshot_download
+from huggingface_hub import snapshot_download
+from huggingface_hub.utils import GatedRepoError, HfHubHTTPError
 
-DINOV3_FILE = 'dinov3_vith16plus_pretrain_lvd1689m-7c1da9a5.pth'
-
-
-def sha256(path):
-    h = hashlib.sha256()
-    with open(path, 'rb') as f:
-        for block in iter(lambda: f.read(1 << 24), b''):
-            h.update(block)
-    return h.hexdigest()
+GATED_REPOS = [
+    ('facebook/dinov3-vith16plus-pretrain-lvd1689m', None),
+    ('black-forest-labs/FLUX.2-dev', ['vae/*']),
+]
 
 
 def main():
     print(snapshot_download('speridlabs/idol', allow_patterns=['config.json', '*.safetensors']))
-    print(snapshot_download('kaiyuyue/FLUX.2-dev-vae'))
     print(snapshot_download('stabilityai/TripoSR'))
-    dinov3 = hf_hub_download('Fanqi-Lin-IR/dinov3_vith16plus', DINOV3_FILE)
-    digest = sha256(dinov3)
-    print(dinov3, digest)
-    if not digest.startswith(DINOV3_FILE.rsplit('-', 1)[1].split('.')[0]):
-        sys.exit(f'DINOv3 checkpoint sha256 {digest} does not match the prefix in its file name')
+    for repo_id, allow_patterns in GATED_REPOS:
+        try:
+            print(snapshot_download(repo_id, allow_patterns=allow_patterns))
+        except (GatedRepoError, HfHubHTTPError) as exc:
+            sys.exit(
+                f'Failed to download gated repo {repo_id}: {exc}\n'
+                f'Accept the license at https://huggingface.co/{repo_id} and authenticate via '
+                '`huggingface-cli login` or set HF_TOKEN.'
+            )
 
 
 if __name__ == '__main__':

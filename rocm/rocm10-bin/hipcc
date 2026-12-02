@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
 # hipcc from the ROCm 10.1 rootfs (LLVM 24), run through rocm/rocm10-chroot. Kernels it builds load in the host's
-# ROCm 6.4.4 runtime (code object v4). See rocm/README.md and blender/README.md ("ROCm 10 컴파일러").
+# ROCm 6.4.4 runtime (code object v4). See rocm/README.md and blender/README.md ("ROCm 10 compiler").
 exec "$(dirname "$(readlink -f "$0")")/../rocm10-chroot" /opt/rocm/bin/hipcc "$@"

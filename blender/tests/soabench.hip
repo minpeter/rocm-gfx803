@@ -1,5 +1,5 @@
-// soabench: Cycles-like SoA path-state copy over many separately allocated buffers (README "10.1 런타임이 느린 원인
-// 조사"). With ROCm 10.1 from Schaka/rocm-gfx803 (fragment allocator off) 1 MB buffers read 2x slower than on 6.4.4.
+// soabench: Cycles-like SoA path-state copy over many separately allocated buffers (README "Root-Cause Analysis: Why
+// the 10.1 Runtime Was Slower"). With ROCm 10.1 from Schaka/rocm-gfx803 (fragment allocator off) 1 MB buffers read 2x slower than on 6.4.4.
 // Build: hipcc -DDEVICE --genco --offload-arch=gfx803 -mcode-object-version=4 -O3 tests/soabench.hip -o soa.co
 //        hipcc -O2 tests/soabench.hip -o tests/soabench && tests/soabench soa.co   (HOLD=<s> pauses after allocating)
 #include <hip/hip_runtime.h>

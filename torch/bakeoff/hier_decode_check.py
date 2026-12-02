@@ -1,4 +1,4 @@
-"""Where Hunyuan3D-2.1's hierarchical volume decoding loses the surface on the RX 570 (lane rx570-all-models).
+"""Where Hunyuan3D-2.1's hierarchical volume decoding loses the surface on the RX 570.
 
   scripts/rocm-chroot 10 env HUNYUAN_STEPS=5 GFX803_SDPA_BUDGET_MB=64 .venv7/bin/python bakeoff/hier_decode_check.py \
       <out_dir> <name>      -> <out_dir>/<name>/hier_decode_check.json

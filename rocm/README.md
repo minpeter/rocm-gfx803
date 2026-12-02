@@ -30,7 +30,7 @@ Run [`setup-rocm.sh`](setup-rocm.sh) (idempotent on both Ubuntu 24.04 and Ubuntu
 
 - Adds AMD's `https://repo.radeon.com/rocm/apt/6.4.4 noble main` APT repository with pin priority `600` (`/etc/apt/preferences.d/rocm-pin-600`).
 - Installs `hip-runtime-amd`, `hipcc`, `rocm-llvm`, `rocm-device-libs`, `rocminfo`, `rocm-smi-lib`, and `hip-dev` into `/opt/rocm-6.4.4` (`/opt/rocm -> /etc/alternatives/rocm -> /opt/rocm-6.4.4`).
-- Adds `$USER` to the `render` and `video` groups.
+- Adds `$USER` to the `render` and `video` groups. Run `newgrp render` (or log out and back in) in your current shell before invoking `/opt/rocm/bin/rocminfo` or GPU workloads so `/dev/kfd` and `/dev/dri/renderD128` group permissions take effect immediately.
 
 ### Required Ubuntu 26.04 Compatibility Fixes (Verified Live on `workstation`)
 
@@ -71,7 +71,7 @@ For PyTorch 2.x/3D inference, modern `hipcc` (AMD clang 24), rocBLAS/MIOpen-enab
 
 ### Pulling the Rootfs (`oci_pull.py`)
 
-[`oci_pull.py`](oci_pull.py) pulls OCI layers from GHCR using parallel 64 MiB resumable HTTP range requests with SHA-256 verification and unpacks them directly without Docker:
+[`oci_pull.py`](oci_pull.py) pulls OCI layers from GHCR using parallel 64 MiB resumable HTTP range requests with SHA-256 verification, validates archive members and OCI whiteouts against path traversal / symlink escape, and unpacks them directly without Docker:
 
 ```bash
 python3 rocm/oci_pull.py \
@@ -79,6 +79,9 @@ python3 rocm/oci_pull.py \
   latest-gfx803 \
   ~/rocm10/rootfs
 ```
+
+- **Automatic layer cache cleanup (`--keep-layers`)**: After all layers extract cleanly, `oci_pull.py` automatically deletes the temporary `<rootfs>.layers` blob cache (~17 GB). Pass `--keep-layers` if you want to retain the compressed layer blobs for debugging or re-extraction.
+- **Pinning an immutable OCI digest or tag**: `latest-gfx803` is a moving tag. If upstream advances `latest-gfx803` beyond ROCm 10.1 (for example, to ROCm 10.2), pin a versioned tag (such as `rocm10.1-gfx803-pr13`) or an immutable manifest digest (`sha256:...`) as the second argument so your rootfs stays matched to the pinned ROCm 10.1 commits in [`UPSTREAM.txt`](UPSTREAM.txt).
 
 ### Running Inside the Rootfs (`rocm10-chroot` & `rocm10-bin/hipcc`)
 
@@ -104,12 +107,16 @@ rocm/rocm10-chroot env \
 
 ROCm 7+ removed addrlib's `r800` backend (`siaddrlib.cpp`, `ciaddrlib.cpp`, `egbaddrlib.cpp`) from ROCr's image extension. On `gfx803`, `ImageManagerKv` then fails every HSA image dimension query with `HSA_STATUS_ERROR_OUT_OF_RESOURCES`, causing CLR to disable image/texture support (breaking Blender Cycles textures and HIP/OpenCL image apps).
 
-[`rocr-r800-addrlib.patch`](rocr-r800-addrlib.patch) records our clean-room 3-file restoration (`+22/-0` on `ROCm/rocm-systems@7da43026`: `projects/rocr-runtime/runtime/hsa-runtime/CMakeLists.txt` `+3`, `image/addrlib/src/core/addrlib.cpp` `+17`, and `image/addrlib/src/core/addrlib.h` `+2`). Upstream `Schaka/rocm-gfx803` ROCr patches are **not** vendored in git; [`build-rocr10.sh`](build-rocr10.sh) clones `Schaka/rocm-gfx803` (`8fdcf7b1`) at build time, applies its ROCr patch stack on `ROCm/rocm-systems@7da43026`, copies `r800` addrlib back from `ROCm/ROCR-Runtime@rocm-6.4.4`, builds `libhsa-runtime64.so` inside the ROCm 10.1 rootfs (invoking `rocm/rocm10-chroot` alongside itself), and installs it to **`~/rocm10/rocr-gfx803`** without modifying the rootfs's own `/opt/rocm`.
+[`rocr-r800-addrlib.patch`](rocr-r800-addrlib.patch) records our clean-room 3-file restoration (`+22/-0` on `ROCm/rocm-systems@7da43026`: `projects/rocr-runtime/runtime/hsa-runtime/CMakeLists.txt` `+3`, `image/addrlib/src/core/addrlib.cpp` `+17`, and `image/addrlib/src/core/addrlib.h` `+2`). Upstream `Schaka/rocm-gfx803` ROCr patches are **not** vendored in git; [`build-rocr10.sh`](build-rocr10.sh) clones `Schaka/rocm-gfx803` (`8fdcf7b1`) at build time, applies its ROCr patch stack on `ROCm/rocm-systems@7da43026`, copies `r800` addrlib back from `ROCm/ROCR-Runtime@rocm-6.4.4`, applies `rocr-r800-addrlib.patch` via `git apply`, builds `libhsa-runtime64.so` inside the ROCm 10.1 rootfs (invoking `rocm/rocm10-chroot` alongside itself), and installs it to **`$ROCR10_PREFIX`** (default: **`~/rocm10/rocr-gfx803`**; legacy alias `PREFIX` is also accepted) without modifying the rootfs's own `/opt/rocm`.
 
 Prerequisites inside `~/rocm10/rootfs`: `cmake`, `ninja-build`, `pkg-config`, `xxd`, `libdrm-dev`, `libnuma-dev`, `libelf-dev`.
 
 ```bash
+# Default build workspace (WORK=~/rocr-build) and install prefix (ROCR10_PREFIX=~/rocm10/rocr-gfx803)
 bash rocm/build-rocr10.sh
+
+# Custom prefix (both WORK and ROCR10_PREFIX must resolve under $HOME, which rocm10-chroot bind-mounts)
+ROCR10_PREFIX=~/rocm10/rocr-gfx803-custom bash rocm/build-rocr10.sh
 ```
 
 To use the rebuilt ROCr inside `rocm10-chroot`, prepend `~/rocm10/rocr-gfx803/lib` to `LD_LIBRARY_PATH`:
@@ -153,7 +160,7 @@ bash rocm/verify-gfx803.sh --check-r800
   - VRAM MCLK ceiling (`pp_dpm_mclk ≤ 1750 MHz` mining-VBIOS guard) and current VRAM used/total/free readout.
   - PCIe ASPM policy (`/sys/module/pcie_aspm/parameters/policy`).
   - Host `/opt/rocm/bin/rocminfo` (`gfx803` agent with `KERNEL_DISPATCH`) and Ubuntu 26.04 `libxml2.so.2` shim presence.
-- **ROCm 10.1 chroot checks** (skipped with `--host-only` or if `$ROCM10_ROOT/opt/rocm` is absent):
+- **ROCm 10.1 chroot checks** (skipped with `--host-only`, or warned/skipped if `$ROCM10_ROOT/opt/rocm` is absent without `--check-r800`; passing `--check-r800` with a missing rootfs or missing `$ROCR_R800_LIB/libhsa-runtime64.so.1` fails with a non-zero exit code):
   - PyTorch HIP visibility and `LD_PRELOAD=/opt/rocm/lib/libgfx803_sgemm_shim.so` presence.
   - FP32 and FP16 GEMM accuracy against CPU FP64 across `512×512×512`, `1024×1024×1024`, `2048×2048×2048`, and non-square `1024×64×1024`.
   - H2D/D2H round-trip copies with non-zero slice offsets and repeated `Conv2d` host-readback coherence.

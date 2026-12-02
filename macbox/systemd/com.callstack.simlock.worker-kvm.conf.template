@@ -3,6 +3,6 @@
 # hardware-accelerated Android emulators, even if the user systemd manager started before
 # adding the user to the `kvm` group.
 [Service]
-# Adjust the Node binary path below to match your host Node installation (must match worker.service)
+# Replace <NODE_BIN_DIR> below to match your host Node.js binary directory (must match worker.service)
 ExecStart=
-ExecStart=/usr/bin/sg kvm -c '%h/.nvm/versions/node/v24.22.2/bin/node %h/.local/opt/simlock/dist/daemon/main.js'
+ExecStart=/usr/bin/sg kvm -c '<NODE_BIN_DIR>/node %h/.local/opt/simlock/dist/daemon/main.js'

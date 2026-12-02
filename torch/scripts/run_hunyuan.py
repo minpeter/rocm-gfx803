@@ -128,33 +128,56 @@ def clean(out_dir, names):
               flush=True)
 
 
-HIERARCHICAL_UPSTREAM_SHA256 = '95ffab6bd0a11034bc2b7415fef1379e27c4d2238638f831a0456019d90484eb'
+HIERARCHICAL_PATCHES = (
+    'hierarchical-float-queries.patch',
+    'hierarchical-max-dilate.patch',
+)
+
+
+def _apply_patch_idempotent(repo_dir, patch_path):
+    """Apply a unified diff to repo_dir idempotently via patch(1) or git apply. Returns True if newly applied."""
+    import shutil
+    import subprocess
+    if shutil.which('patch'):
+        if subprocess.run(['patch', '-p1', '--batch', '--forward', '--dry-run', '-i', patch_path],
+                          cwd=repo_dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            subprocess.run(['patch', '-p1', '--batch', '--forward', '-i', patch_path],
+                           cwd=repo_dir, check=True)
+            return True
+        if subprocess.run(['patch', '-p1', '--batch', '--reverse', '--dry-run', '-i', patch_path],
+                          cwd=repo_dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            return False
+    elif shutil.which('git'):
+        if subprocess.run(['git', '-C', repo_dir, 'apply', '--check', patch_path],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            subprocess.run(['git', '-C', repo_dir, 'apply', patch_path], check=True)
+            return True
+        if subprocess.run(['git', '-C', repo_dir, 'apply', '--reverse', '--check', patch_path],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            return False
+    else:
+        sys.exit(f'Neither patch nor git found in PATH to apply {patch_path}; run scripts/fetch-hard.sh on the host first')
+    sys.exit(f'{patch_path} neither applies nor reverses cleanly against {repo_dir}')
 
 
 def hierarchical_float_queries():
-    """HierarchicalVolumeDecoding from patches/Hunyuan3D-2.1/volume_decoders.py, the lane's copy of hy3dshape's
-    volume_decoders.py with its refinement queries built in float32 (hierarchical-float-queries.patch beside it).
+    """Return upstream HierarchicalVolumeDecoding after ensuring the two gfx803 patches are applied.
 
-    Upstream builds them from torch.where's int64 indices with torch.tensor(step, dtype=<int64>), so the grid step
-    truncates to 0 and the box corner to -1 and every query after the first level is (-1, -1, -1): the next level
-    finds no surface (bakeoff/hier_decode_check.py: all 290,140 r193 logits below the level, an empty r385 point set).
-    The copy is used only while the shared upstream file is the one it was made from.
+    - hierarchical-float-queries.patch: builds refinement query coordinates in float32 instead of int64 (upstream
+      truncates the grid step 2.02/192 to 0 and the box corner to -1 so every refined query lands on (-1, -1, -1)).
+    - hierarchical-max-dilate.patch: replaces the 3x3x3 ones-Conv3d dilation (which allocates a 2.87 GiB im2col buffer
+      at 385^3) with three 1-D shifted-max passes.
     """
-    import hashlib
-    import importlib.util
+    import importlib
     from hy3dshape.models.autoencoders import volume_decoders
-    with open(volume_decoders.__file__, 'rb') as f:
-        if hashlib.sha256(f.read()).hexdigest() != HIERARCHICAL_UPSTREAM_SHA256:
-            sys.exit(f'{volume_decoders.__file__} differs from the file patches/Hunyuan3D-2.1/volume_decoders.py '
-                     'was copied from; re-make the copy')
-    name = 'hy3dshape.models.autoencoders.volume_decoders_float_queries'
-    spec = importlib.util.spec_from_file_location(
-        name, os.path.join(here, 'patches', 'Hunyuan3D-2.1', 'volume_decoders.py'))
-    module = importlib.util.module_from_spec(spec)
-    module.__package__ = 'hy3dshape.models.autoencoders'  # its relative imports resolve inside hy3dshape
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module.HierarchicalVolumeDecoding()
+    patch_dir = os.path.join(here, 'patches', 'Hunyuan3D-2.1')
+    changed = False
+    for filename in HIERARCHICAL_PATCHES:
+        if _apply_patch_idempotent(hy, os.path.join(patch_dir, filename)):
+            changed = True
+    if changed:
+        importlib.reload(volume_decoders)
+    return volume_decoders.HierarchicalVolumeDecoding()
 
 
 def shape(out_dir, names):

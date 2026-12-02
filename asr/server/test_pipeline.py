@@ -43,7 +43,12 @@ def test_bisect():
 
 
 def test_stitch():
-    assert ap.stitch(["안녕  하세요", "", " . ", "  반갑습니다\n", "..."]) == "안녕 하세요 반갑습니다"
+    # Verify both ASCII and non-ASCII (Hangul via escapes) whitespace normalization.
+    hello_a, hello_b, welcome = "\uc548\ub155", "\ud558\uc138\uc694", "\ubc18\uac11\uc2b5\ub2c8\ub2e4"
+    assert (
+        ap.stitch([f"{hello_a}  {hello_b}", "", " . ", f"  {welcome}\n", "..."])
+        == f"{hello_a} {hello_b} {welcome}"
+    )
     assert ap.stitch(["a  b", "", "  ", "c\nd"]) == "a b c d"
     assert ap.stitch([]) == ""
 
@@ -54,38 +59,39 @@ def test_clean_chunk_text_preserves_valid_speech():
     assert ap.clean_chunk_text(zeros_10) == zeros_10
     bits_16 = "0" * 16
     assert ap.clean_chunk_text(bits_16) == bits_16
-    yogo_10 = " ".join(["요거"] * 10)
-    assert ap.clean_chunk_text(yogo_10) == yogo_10
-    normal = "자 여기 보시면 0 1 0 1 이렇게 이진수가 반복되고요 네 네 알겠습니다"
+    short_10 = " ".join(["ok"] * 10)
+    assert ap.clean_chunk_text(short_10) == short_10
+    normal = "look here 0 1 0 1 binary repeats like this yes yes understood"
     assert ap.clean_chunk_text(normal) == normal
 
 
 def test_clean_chunk_text_collapses_hallucination_loops():
     # >= 15 consecutive repeats of a 2-25 char phrase -> capped at 3 repeats.
-    spaced = "앞문장 " + " ".join(["감사합니다."] * 18) + " 뒷문장"
-    assert ap.clean_chunk_text(spaced) == "앞문장 감사합니다. 감사합니다. 감사합니다. 뒷문장"
+    spaced = "prefix " + " ".join(["thankyou."] * 18) + " suffix"
+    assert ap.clean_chunk_text(spaced) == "prefix thankyou. thankyou. thankyou. suffix"
 
-    contiguous = "그렇죠" * 20
-    assert ap.clean_chunk_text(contiguous) == "그렇죠그렇죠그렇죠"
+    contiguous = "right" * 20
+    assert ap.clean_chunk_text(contiguous) == "rightrightright"
 
     # >= 8 consecutive repeats of a >= 4 non-space char phrase dominating > 60% of chunk (>= 60 chars).
-    dominant = " ".join(["오늘 수업은 여기서 마치겠습니다."] * 9)
-    expected = " ".join(["오늘 수업은 여기서 마치겠습니다."] * 3)
+    dominant = " ".join(["we will end today's lecture here."] * 9)
+    expected = " ".join(["we will end today's lecture here."] * 3)
     assert ap.clean_chunk_text(dominant) == expected
     # Idempotence check.
     assert ap.clean_chunk_text(expected) == expected
 
-    # Single-char degenerate loop (>= 20).
-    assert ap.clean_chunk_text("아" * 35) == "아아아"
+    # Single-char degenerate loop (>= 20), including non-ASCII Unicode characters.
+    assert ap.clean_chunk_text("a" * 35) == "aaa"
+    assert ap.clean_chunk_text("\uc544" * 35) == "\uc544" * 3
 
     # stitch integrates clean_chunk_text.
-    assert ap.stitch(["시작", " ".join(["반복구간"] * 16), "끝"]) == "시작 반복구간 반복구간 반복구간 끝"
+    assert ap.stitch(["start", " ".join(["looped"] * 16), "end"]) == "start looped looped looped end"
 
 
 def test_clean_chunk_text_no_catastrophic_backtracking():
     import time
 
-    long_text = " ".join(f"단어{i}" for i in range(400))
+    long_text = " ".join(f"word{i}" for i in range(400))
     t0 = time.perf_counter()
     assert ap.clean_chunk_text(long_text) == long_text
     assert time.perf_counter() - t0 < 0.2

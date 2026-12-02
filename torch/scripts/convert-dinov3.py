@@ -1,7 +1,7 @@
-"""Convert Meta's original DINOv3 ViT-H+/16 checkpoint to transformers format and check it against the reference
-outputs published in transformers' convert_dinov3_vit_to_hf.py (Apache-2.0, trimmed to this one model).
+"""Convert a locally obtained Meta DINOv3 ViT-H+/16 .pth checkpoint to transformers format and check it against the
+reference outputs published in transformers' convert_dinov3_vit_to_hf.py (Apache-2.0, trimmed to this one model).
 
-Usage: python scripts/convert-dinov3.py <out_dir>
+Usage: python scripts/convert-dinov3.py <checkpoint.pth> <out_dir>
 """
 import re
 import sys
@@ -9,7 +9,6 @@ import urllib.request
 from io import BytesIO
 
 import torch
-from huggingface_hub import hf_hub_download
 from PIL import Image
 from torchvision import transforms
 from transformers import DINOv3ViTConfig, DINOv3ViTImageProcessorFast, DINOv3ViTModel
@@ -62,12 +61,11 @@ def convert(state_dict):
 
 
 @torch.no_grad()
-def main(out_dir):
+def main(checkpoint_path, out_dir):
     config = DINOv3ViTConfig(patch_size=16, hidden_size=1280, intermediate_size=5120, num_hidden_layers=32,
                              num_attention_heads=20, num_register_tokens=4, use_gated_mlp=True, hidden_act="silu")
     model = DINOv3ViTModel(config).eval()
-    path = hf_hub_download("Fanqi-Lin-IR/dinov3_vith16plus", "dinov3_vith16plus_pretrain_lvd1689m-7c1da9a5.pth")
-    model.load_state_dict(convert(torch.load(path, mmap=True)), strict=True)
+    model.load_state_dict(convert(torch.load(checkpoint_path, mmap=True)), strict=True)
 
     url = "http://images.cocodataset.org/val2017/000000039769.jpg"
     image = Image.open(BytesIO(urllib.request.urlopen(url, timeout=60).read())).convert("RGB")
@@ -89,4 +87,6 @@ def main(out_dir):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    if len(sys.argv) != 3:
+        sys.exit("Usage: python scripts/convert-dinov3.py <checkpoint.pth> <out_dir>")
+    main(sys.argv[1], sys.argv[2])

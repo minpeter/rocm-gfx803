@@ -1,11 +1,11 @@
 # PyTorch 2.14 on gfx803 (ROCm 10.1 Chroot & 3D Inference)
 
-Run PyTorch models on AMD Polaris (`gfx803`: RX 470/480/570/580/590). Official ROCm/PyTorch wheels dropped `gfx803` support. Built on top of a community `gfx803` ROCm 10.1 + PyTorch 2.14 rootfs, this module replaces CUDA-only paths to run and benchmark image-to-3D models — centered on the primary `Idol` vs. `TripoSR` comparison documented below, and extended with ports, patches, and bakeoff runners for `Hunyuan3D-2.1`, `TripoSG`, `InstantMesh`, `SF3D` (via ModelScope mirror), and `SPAR3D` under [`patches/`](patches/), [`scripts/`](scripts/), and [`bakeoff/`](bakeoff/).
+Run PyTorch models on AMD Polaris (`gfx803`: RX 470/480/570/580/590). Official ROCm/PyTorch wheels dropped `gfx803` support. Built on top of a community `gfx803` ROCm 10.1 + PyTorch 2.14 rootfs, this module replaces CUDA-only paths to run and benchmark image-to-3D models — centered on the primary `Idol` vs. `TripoSR` comparison documented below, and extended with ports, patches, and bakeoff runners for `Hunyuan3D-2.1`, `TripoSG`, `InstantMesh`, `SF3D`, and `SPAR3D` under [`patches/`](patches/), [`scripts/`](scripts/), and [`bakeoff/`](bakeoff/).
 
 > [!NOTE]
-> **Module Status & Context**: **Active** module usable on `workstation` (Proxmox VM 1053, Ubuntu 26.04.1 LTS) via `scripts/rocm-chroot 10` (which wraps `../rocm/rocm10-chroot` and restores the `gfx803` environment and rocBLAS SGEMM shim). The original image-to-3D benchmark numbers below were recorded on the retired Proxmox VM `llm-lab` (VM 130, Ubuntu 24.04). Shared ROCm setup, chroot, and OCI pull utilities live in [`../rocm/`](../rocm/README.md) (`../rocm/rocm10-chroot`, `../rocm/oci_pull.py`).
+> **Module Status & Context**: **Active** module usable on a Linux host with an AMD Polaris (`gfx803`) GPU via `scripts/rocm-chroot 10` (which wraps `../rocm/rocm10-chroot` and restores the `gfx803` environment and rocBLAS SGEMM shim). Tested on Ubuntu 26.04.1 LTS (and earlier on Ubuntu 24.04) with RX 570 8GB PCIe passthrough. Shared ROCm setup, chroot, and OCI pull utilities live in [`../rocm/`](../rocm/README.md) (`../rocm/rocm10-chroot`, `../rocm/oci_pull.py`).
 
-Target machine: Active on `workstation` (Proxmox VM 1053, Ubuntu 26.04.1 LTS) with RX 570 8GB passthrough; original benchmarks recorded on former `llm-lab` (VM 130, Ubuntu 24.04, retired) + RX 570 8GB passthrough. For GPU passthrough, KFD, and host ROCm runtime setup, follow [`../rocm/README.md`](../rocm/README.md) and steps 1–2 of [`../blender/README.md`](../blender/README.md).
+Target machine: Linux host (Ubuntu 24.04 / 26.04 LTS) with RX 570 8GB GPU passthrough. For GPU passthrough, KFD, and host ROCm runtime setup, follow [`../rocm/README.md`](../rocm/README.md) and steps 1–2 of [`../blender/README.md`](../blender/README.md).
 
 ## Progress
 
@@ -17,7 +17,7 @@ Target machine: Active on `workstation` (Proxmox VM 1053, Ubuntu 26.04.1 LTS) wi
 | 4. TripoSR port | Done | See "TripoSR" below. |
 | 5. Bakeoff comparison | Done | See "Comparison Results" below. |
 
-`SAM 3D Objects` requires 32GB VRAM and was not attempted on an 8GB card. For the initial `Idol` vs. `TripoSR` comparison, Hugging Face weights for Stable Fast 3D (`SF3D`) were gated (login + license acceptance), so `TripoSR` (MIT, ungated) was chosen first as the direct-mesh baseline. Additional ports, patches, and bakeoff runners for `Hunyuan3D-2.1`, `TripoSG`, `InstantMesh`, `SF3D` (via ModelScope mirror), and `SPAR3D` are also included under [`patches/`](patches/), [`scripts/`](scripts/), and [`bakeoff/`](bakeoff/).
+`SAM 3D Objects` requires 32GB VRAM and was not attempted on an 8GB card. For the initial `Idol` vs. `TripoSR` comparison, Hugging Face weights for Stable Fast 3D (`SF3D`) were gated (login + license acceptance), so `TripoSR` (MIT, ungated) was chosen first as the direct-mesh baseline. Additional ports, patches, and bakeoff runners for `Hunyuan3D-2.1`, `TripoSG`, `InstantMesh`, `SF3D`, and `SPAR3D` are also included under [`patches/`](patches/), [`scripts/`](scripts/), and [`bakeoff/`](bakeoff/).
 
 ## Usage (ROCm 10.1 Chroot)
 
@@ -25,31 +25,34 @@ Target machine: Active on `workstation` (Proxmox VM 1053, Ubuntu 26.04.1 LTS) wi
 python3 ../rocm/oci_pull.py schaka/rocm-migraphx-ort-torch-builder latest-gfx803 ~/rocm10/rootfs   # rootfs (one-time)
 scripts/fetch-third-party.sh                                                   # idol-sdk, TripoSR + patches/
 scripts/rocm-chroot 10 bash scripts/setup-env.sh                               # .venv (links rootfs torch via .pth)
-R="scripts/rocm-chroot 10 env PYTHONPATH=$PWD:$PWD/third_party/idol-sdk:$PWD/third_party/TripoSR"
-$R .venv/bin/python scripts/fetch-weights.py                                   # no HF token needed
-$R .venv/bin/python scripts/convert-dinov3.py $PWD/weights/dinov3-vith16plus   # verified against reference output
+R="scripts/rocm-chroot 10 env PYTHONPATH=$PWD:$PWD/third_party/idol-sdk:$PWD/third_party/TripoSR ${HF_TOKEN:+HF_TOKEN=$HF_TOKEN}"
+$R .venv/bin/python scripts/fetch-weights.py                                   # requires HF_TOKEN for gated Idol encoders
 $R .venv/bin/python tests/test_ops.py
 $R .venv/bin/python scripts/run_idol.py segment work/out photo.jpg             # work/out/photo/input.png (RGBA)
-$R .venv/bin/python scripts/run_idol.py splat $PWD/weights/dinov3-vith16plus work/out photo
+$R .venv/bin/python scripts/run_idol.py splat facebook/dinov3-vith16plus-pretrain-lvd1689m work/out photo
 $R .venv/bin/python scripts/splat2mesh.py work/out/photo/splat.ply work/out/photo
 $R .venv/bin/python scripts/run_triposr.py work/out photo
 ```
 
-`../rocm/rocm10-chroot` clears the environment with `env -i`; `scripts/rocm-chroot 10` wraps it to restore `HSA_OVERRIDE_GFX_VERSION=8.0.3`, `ROC_ENABLE_PRE_VEGA=1`, `TORCH_BLAS_PREFER_HIPBLASLT=0`, `ROCM_PATH=/opt/rocm`, and `LD_PRELOAD=/opt/rocm/lib/libgfx803_sgemm_shim.so` automatically. Pass additional variables (such as `PYTHONPATH`) via `env X=Y`. Requires `sudo`.
+`../rocm/rocm10-chroot` clears the environment with `env -i`; `scripts/rocm-chroot 10` wraps it to restore `HSA_OVERRIDE_GFX_VERSION=8.0.3`, `ROC_ENABLE_PRE_VEGA=1`, `TORCH_BLAS_PREFER_HIPBLASLT=0`, `ROCM_PATH=/opt/rocm`, and `LD_PRELOAD=/opt/rocm/lib/libgfx803_sgemm_shim.so` automatically. Pass additional variables (such as `PYTHONPATH` or `HF_TOKEN`) via `env X=Y`. Requires `sudo`.
 
 ## Environment (`scripts/setup-env.sh`)
 
 - The rootfs `/opt/venv` (PyTorch 2.14 `gfx803`) is itself a venv, so `--system-site-packages` does not expose it. The setup script creates `.venv` and drops a `.pth` file pointing to `/opt/venv/lib/python3.12/site-packages`.
 - The rootfs `pip-constraints.txt` pins `torch`/`torchvision`/`numpy` so pip never replaces them with official wheels (which lack `gfx803`). `tensordict` demands an exact release `torch` version that does not match the git build, so it is installed with `--no-deps`.
 
-## Weights (`scripts/fetch-weights.py`, Token-Free)
+## Weights (`scripts/fetch-weights.py`)
 
-Idol depends on two gated encoders. Public mirrors are substituted and verified as follows:
+`scripts/fetch-weights.py` downloads weights directly from their official upstream Hugging Face repositories:
 
-| Original (Gated) | Replacement Used | Verification |
+| Model / Component | Official Hugging Face Repo | Access |
 |---|---|---|
-| `facebook/dinov3-vith16plus-pretrain-lvd1689m` | Meta's original checkpoint `...-7c1da9a5.pth` from `Fanqi-Lin-IR/dinov3_vith16plus` | SHA-256 matches the `7c1da9a5` filename prefix. Converted to `transformers` format via `scripts/convert-dinov3.py` and checked against the `transformers` conversion script's reference output (5 CLS/patch token values within `2e-4`). |
-| `black-forest-labs/FLUX.2-dev` `vae/` | `kaiyuyue/FLUX.2-dev-vae` | `config.json` git blob ID matches upstream (`183bd5fa…`). Weight LFS hashes are hidden on the gated repo so direct weight-hash comparison was not possible `[Unverified: weight identity]`. |
+| Idol | `speridlabs/idol` | Public |
+| TripoSR | `stabilityai/TripoSR` | Public |
+| DINOv3 ViT-H+/16 (Idol encoder) | `facebook/dinov3-vith16plus-pretrain-lvd1689m` | Gated (Meta license) |
+| FLUX.2-dev VAE (Idol encoder) | `black-forest-labs/FLUX.2-dev` (`vae/` subfolder) | Gated (BFL license) |
+
+For gated models (including `stabilityai/stable-fast-3d` and `stabilityai/stable-point-aware-3d` in `scripts/fetch-sf3d.sh` and `scripts/fetch-spar3d.sh`), accept the upstream license on Hugging Face and authenticate with `huggingface-cli login` or pass `HF_TOKEN=<token>`. If you already have an official local Meta DINOv3 `.pth` checkpoint, `scripts/convert-dinov3.py <checkpoint.pth> <out_dir>` converts it to `transformers` format and verifies output parity against reference token values.
 
 ## Idol (`patches/idol-sdk.patch`, idol-sdk `4702a7f`)
 
@@ -59,7 +62,7 @@ Idol is pure PyTorch with no custom CUDA extensions. Changes made:
 - Encoders: `gfx803` lacks native `bf16` hardware, so DINOv3 and the FLUX.2 VAE run in `fp32`. Since everything does not fit in 8GB (`encoder_offload`), encoders stay on CPU and move to GPU only during encoding while the denoiser, decoder, and BiRefNet offload to CPU. A single DINOv3 `4,101`-token × `20`-head attention score matrix is `1.3GB` in `fp32`.
 - CPU encoding is avoided: on this rootfs PyTorch build's CPU path, a single DINOv3 pass did not finish in over 10 minutes (while `llama-server` on the same VM was using 12 CPU threads).
 - Load order: encoders are instantiated before GPU models. `diffusers` calls `torch.cuda.empty_cache()` during VAE loading; if a GPU model has already left cached blocks behind, the ROCm 10.1 fork's `hipFree` spins forever in `sched_yield` (confirmed with `py-spy --native`, no fault in `dmesg`). Does not reproduce in isolation.
-- Made encoder repo IDs, subfolders, and dtypes configurable via arguments (for substituting public copies of gated repos).
+- Made encoder repo IDs, subfolders, and dtypes configurable via arguments (for local caches or alternate checkpoints).
 - BiRefNet (background removal) calls `torchvision.ops.deform_conv2d`, so it requires `gfx803_ops`.
 - Attention (largest cost): the denoiser runs joint self-attention over `8,192` latent + ~`8,200` conditioning ≈ `16,400` tokens across `26` blocks at batch `2` (CFG). `gfx803` has no flash/mem-efficient SDPA kernels (`No available kernel`), and the math path needs a `34GB` score matrix. `gfx803_ops.install_sdpa()` replaces `F.scaled_dot_product_attention` with query-block chunked attention:
 
@@ -81,9 +84,9 @@ Idol is pure PyTorch with no custom CUDA extensions. Changes made:
 - Poisson (reference): Open3D screened Poisson (`depth 9`) on Gaussian centers with opacity > `0.2`, using the shortest axis as the normal, dropping the bottom `5%` density vertices.
 - Timing on RX 570: TSDF `33–42s`, Poisson `20–25s`.
 
-## Comparison Results (`room-wp26`, 3 Photos, RX 570)
+## Comparison Results (3 Test Photos, RX 570)
 
-Inputs: crops of `public/photos/9227` (microwave), `9895` (toilet), and `9314` (black cabinet) with backgrounds removed by BiRefNet into one shared RGBA input per object (for the cabinet, the upper-left projector and shelf were removed with `scripts/clean_mask.py`). All renders use identical Blender Cycles lighting and camera (`20°` elevation), aligning each model's input view to `0°` and stepping by `90°` ([`bakeoff/summarize_bakeoff.sh`](bakeoff/summarize_bakeoff.sh)).
+Inputs: 3 test photos — microwave (`9227`), toilet (`9895`), and black cabinet (`9314`) — cropped with backgrounds removed by BiRefNet into one shared RGBA input per object (for the cabinet, the upper-left projector and shelf were removed with `scripts/clean_mask.py`). All renders use identical Blender Cycles lighting and camera (`20°` elevation), aligning each model's input view to `0°` and stepping by `90°` ([`bakeoff/summarize_bakeoff.sh`](bakeoff/summarize_bakeoff.sh)).
 
 | Object | Mesh | Time (s) | Triangles | Watertight | IoU (Model Cam) | IoU (Box-Aligned) | IoU (Best of 72 Views) |
 |---|---|---|---|---|---|---|---|

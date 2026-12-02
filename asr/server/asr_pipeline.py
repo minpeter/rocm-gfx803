@@ -137,11 +137,11 @@ def bisect_point(wav: np.ndarray, min_sub_sec: float = 8.0, tol_sec: float = 3.0
 
 
 _WS = re.compile(r"\s+")
-# 1) Single non-space char repeated >= 20 consecutive times (e.g. "아아아...").
+# 1) Single non-space char repeated >= 20 consecutive times (e.g. "aaa...").
 #    Leaves 16-bit binary strings ("0000000000000000") untouched.
 _CHAR_LOOP_RE = re.compile(r"(\S)\1{19,}")
 # 2) Any 2-25 char phrase repeated >= 15 consecutive times (with optional single space).
-#    Leaves short valid lecture repeats like 10x "0" or 10x "요거" untouched.
+#    Leaves short valid lecture repeats like 10x "0" or 10x "ok" untouched.
 _PHRASE_LOOP_RE = re.compile(r"(\S.{0,23}?\S)( ?)(?:\1\2){13,}\1")
 # 3) Longer phrase (>= 4 chars, >= 4 non-space chars) repeated >= 8 consecutive times
 #    and dominating > 60% of a substantial chunk (>= 60 chars).

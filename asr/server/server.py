@@ -50,8 +50,10 @@ MODEL_PATH = os.environ.get(
     str(APP_DIR / "models" / "qwen3_asr_1.7b_ko"),
 )
 MODEL_NAME = os.environ.get("ASR_MODEL_NAME", "TeamUNIVA/qwen3_asr_1.7b_ko")
-HOST = os.environ.get("ASR_HOST", "0.0.0.0")
+HOST = os.environ.get("ASR_HOST", "127.0.0.1")
 PORT = int(os.environ.get("ASR_PORT", "8787"))
+MAX_UPLOAD_MB = float(os.environ.get("ASR_MAX_UPLOAD_MB", "100"))
+MAX_UPLOAD_BYTES = max(1, int(MAX_UPLOAD_MB * 1024 * 1024))
 DEVICE_LABEL = "hip"
 
 KV_BUDGET_GIB = float(os.environ.get("ASR_KV_BUDGET_GIB", "1.2"))
@@ -79,7 +81,15 @@ state: dict = {"model": None, "engine": None, "poisoned": False}
 
 
 def load_token() -> str:
-    token = TOKEN_PATH.read_text(encoding="utf-8").strip()
+    try:
+        token = TOKEN_PATH.read_text(encoding="utf-8").strip()
+    except FileNotFoundError as exc:
+        raise RuntimeError(
+            f"token file not found: {TOKEN_PATH} "
+            "(create it, set ASR_TOKEN_FILE, or launch via asr/server/run.sh)"
+        ) from exc
+    except OSError as exc:
+        raise RuntimeError(f"cannot read token file {TOKEN_PATH}: {exc}") from exc
     if not token:
         raise RuntimeError(f"empty token file: {TOKEN_PATH}")
     return token
@@ -89,7 +99,11 @@ def require_bearer(authorization: str | None) -> None:
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(status_code=401, detail="missing bearer token")
     presented = authorization.split(" ", 1)[1].strip()
-    expected = load_token()
+    try:
+        expected = load_token()
+    except RuntimeError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr, flush=True)
+        raise HTTPException(status_code=503, detail="server token not configured") from exc
     if not secrets.compare_digest(presented, expected):
         raise HTTPException(status_code=401, detail="invalid bearer token")
 
@@ -470,8 +484,13 @@ async def transcriptions(
                 chunk = await file.read(1024 * 1024)
                 if not chunk:
                     break
-                tmp.write(chunk)
                 total_bytes += len(chunk)
+                if total_bytes > MAX_UPLOAD_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"upload exceeds limit ({MAX_UPLOAD_MB:g} MiB)",
+                    )
+                tmp.write(chunk)
         if total_bytes == 0:
             raise HTTPException(status_code=400, detail="empty file")
 
@@ -522,6 +541,11 @@ async def transcriptions(
 
 
 def main() -> None:
+    try:
+        load_token()
+    except RuntimeError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr, flush=True)
+        raise SystemExit(1) from exc
     pid_path = APP_DIR / "server.pid"
     pid_path.write_text(str(os.getpid()), encoding="utf-8")
     model, engine = load_model()

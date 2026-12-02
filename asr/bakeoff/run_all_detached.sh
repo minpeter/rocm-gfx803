@@ -41,10 +41,10 @@ COMPLETE=0
 
 # 1) already downloaded -> benchmark first
 FIRST=(Qwen3-ASR-0.6B whisper-large-v3-turbo SenseVoiceSmall)
-# 2) rest, smaller/faster first
+# 2) rest, smaller/faster first (covers all 17 models in models.json)
 REST=(whisper-small whisper-small-komixv2 whisper-medium-komixv2 whisper-medium whisper-large-v3-turbo-korean-lqa-1500
-      whisper-large-v3-turbo-korean-imtak nemotron-3.5-asr-streaming-0.6b Qwen3-ASR-1.7B BuzzASR-korean
-      whisper-medium-korean-500ksteps whisper-large-v3 whisper-large-v2)
+      whisper-large-v3-turbo-korean-imtak nemotron-3.5-asr-streaming-0.6b Qwen3-ASR-1.7B qwen3_asr_1.7b_ko
+      qwen3_asr_1.7b_ko_beta BuzzASR-korean whisper-medium-korean-500ksteps whisper-large-v3 whisper-large-v2)
 
 health() {
   local code=000

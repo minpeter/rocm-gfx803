@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Hard-tier sources and weights (no HF token): trellis.cpp + TRELLIS.2 q4 GGUF, TripoSG, Hunyuan3D-2.1.
-# Usage (llm-lab, repo root): bash scripts/fetch-hard.sh
+# Usage (from torch/ directory): bash scripts/fetch-hard.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 hf() {  # hf <repo> <file> <dest dir>
@@ -25,6 +25,8 @@ git -C TripoSG checkout -q fc5c409
 apply_patch TripoSG ../../patches/TripoSG.patch
 apply_patch TripoSG ../../patches/TripoSG-indexput-B.patch
 [ -d Hunyuan3D-2.1 ] || git clone -q https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1
+apply_patch Hunyuan3D-2.1 ../../patches/Hunyuan3D-2.1/hierarchical-float-queries.patch
+apply_patch Hunyuan3D-2.1 ../../patches/Hunyuan3D-2.1/hierarchical-max-dilate.patch
 mkdir -p trellis-vulkan && [ -x trellis-vulkan/trellis-cli ] || curl -sfL https://github.com/pwilkin/trellis.cpp/releases/download/v0.8.1/trellis-vulkan-linux-x64.tar.gz | tar -xz -C trellis-vulkan --strip-components=1 || curl -sfL https://github.com/pwilkin/trellis.cpp/releases/download/v0.8.1/trellis-vulkan-linux-x64.tar.gz | tar -xz -C trellis-vulkan
 cd ../weights
 for f in birefnet dinov3 shape_dec shape_flow_1024 shape_flow_512 ss_dec ss_flow tex_dec tex_flow_1024 tex_flow_512; do hf ilintar/trellis2-gguf q4/$f.gguf trellis2-gguf; done
