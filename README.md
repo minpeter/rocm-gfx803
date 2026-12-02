@@ -37,6 +37,19 @@ flowchart TB
     Mesa --> Mac
 ```
 
+## Quick Start
+
+```bash
+# 1. Install host ROCm 6.4.4 (Ubuntu 24.04 / 26.04)
+bash rocm/setup-rocm.sh
+
+# 2. Pull the ROCm 10.1 + PyTorch 2.14 rootfs Docker-free
+python3 rocm/oci_pull.py schaka/rocm-migraphx-ort-torch-builder latest-gfx803 ~/rocm10/rootfs
+
+# 3. Verify host + chroot end-to-end (add --check-r800 after `bash rocm/build-rocr10.sh`)
+bash rocm/verify-gfx803.sh
+```
+
 ## Repository Overview
 
 | Directory | Status | Summary & Verified Highlights | Docs |
