@@ -8,8 +8,20 @@
 # is restored here; extra variables go through `env X=Y` in the command.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
-CHROOT="${ROCM10_CHROOT:-$SCRIPT_DIR/../../rocm/rocm10-chroot}"
-[ -x "$CHROOT" ] || CHROOT="$HOME/rocm-gfx803/rocm/rocm10-chroot"
+if [ -n "${ROCM10_CHROOT:-}" ]; then
+  CHROOT="$ROCM10_CHROOT"
+  if [ ! -x "$CHROOT" ]; then
+    echo "ROCM10_CHROOT is not executable or missing: $CHROOT" >&2
+    exit 1
+  fi
+else
+  CHROOT="$SCRIPT_DIR/../../rocm/rocm10-chroot"
+  [ -x "$CHROOT" ] || CHROOT="$HOME/rocm-gfx803/rocm/rocm10-chroot"
+  if [ ! -x "$CHROOT" ]; then
+    echo "rocm10-chroot helper not found or not executable: $CHROOT" >&2
+    exit 1
+  fi
+fi
 v=$1; shift
 root="$HOME/rocm$v/rootfs"
 [ -d "$root/opt/rocm" ] || { echo "no rootfs at $root (scripts/pull-rootfs.sh $v)" >&2; exit 1; }

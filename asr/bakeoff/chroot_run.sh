@@ -10,7 +10,7 @@
 #   CHROOT              rocm10-chroot wrapper (default: <repo>/rocm/rocm10-chroot)
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 APP_DIR="${APP_DIR:-$SCRIPT_DIR/../server}"

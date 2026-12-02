@@ -22,8 +22,9 @@ Type=simple
 # and repo checkout (or set APP_DIR / VENV_DIR / ROOTFS / CHROOT via Environment=):
 WorkingDirectory=/path/to/korean-asr-runtime
 ExecStart=/path/to/rocm-gfx803/asr/server/run.sh
+# Explicit APP_DIR ensures run.sh uses the runtime directory rather than defaulting to $SCRIPT_DIR:
+Environment=APP_DIR=/path/to/korean-asr-runtime
 # Optional overrides (uncomment as needed):
-# Environment=APP_DIR=/path/to/korean-asr-runtime
 # Environment=ROOTFS=%h/rocm10/rootfs
 # Environment=ASR_MODEL=/path/to/korean-asr-runtime/models/qwen3_asr_1.7b_ko
 # Environment=ASR_BATCH_SIZE=8
