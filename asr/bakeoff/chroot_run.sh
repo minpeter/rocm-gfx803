@@ -6,8 +6,8 @@
 #
 # Overridable environment variables:
 #   APP_DIR / VENV_DIR  ASR venv location (default: <repo>/asr/server/venv)
-#   ROOTFS              ROCm 10.1 rootfs (default: $HOME/rocm10/rootfs)
-#   CHROOT              rocm10-chroot wrapper (default: <repo>/rocm/rocm10-chroot)
+#   ROCM10_ROOT         ROCm 10.1 rootfs (default: $HOME/rocm10/rootfs; ROOTFS also accepted)
+#   ROCM10_CHROOT       rocm10-chroot wrapper (default: <repo>/rocm/rocm10-chroot; CHROOT also accepted)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
@@ -15,8 +15,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 APP_DIR="${APP_DIR:-$SCRIPT_DIR/../server}"
 VENV_DIR="${VENV_DIR:-$APP_DIR/venv}"
-ROOTFS="${ROOTFS:-$HOME/rocm10/rootfs}"
-CHROOT="${CHROOT:-$REPO_ROOT/rocm/rocm10-chroot}"
+ROOTFS="${ROOTFS:-${ROCM10_ROOT:-$HOME/rocm10/rootfs}}"
+CHROOT="${CHROOT:-${ROCM10_CHROOT:-$REPO_ROOT/rocm/rocm10-chroot}}"
 
 EXTRA=()
 while [[ $# -gt 0 && "$1" != "--" ]]; do

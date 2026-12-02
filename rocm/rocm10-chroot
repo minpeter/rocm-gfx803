@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run a command inside the Schaka/rocm-gfx803 ROCm 10.x rootfs (Ubuntu 26.04, glibc 2.43; the host is 24.04 so its
+# Run a command inside the Schaka/rocm-gfx803 ROCm 10.x rootfs (Ubuntu 26.04, glibc 2.43; the host is Ubuntu 24.04/26.04 so its
 # libraries cannot be loaded directly) with the GPU, /proc, /sys and $HOME bind-mounted, as the calling user.
 # Rootfs: python3 rocm/oci_pull.py schaka/rocm-migraphx-ort-torch-builder latest-gfx803 ~/rocm10/rootfs
 # Usage: rocm/rocm10-chroot <command...>   (ROCM10_ROOT overrides the rootfs path; needs sudo)

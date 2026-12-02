@@ -1,32 +1,35 @@
 # User systemd service template for the Korean ASR API (Qwen3-ASR fp16 on gfx803).
 #
 # Install:
+#   mkdir -p ~/.config/systemd/user
 #   cp asr/systemd/korean-asr-api.service.template ~/.config/systemd/user/korean-asr-api.service
 #   # Edit WorkingDirectory, ExecStart, StandardOutput/Error, and optional Environment= lines below.
 #   systemctl --user daemon-reload
 #   systemctl --user enable --now korean-asr-api.service
 #
-# Auto-recovery note:
-#   Restart=always + StartLimitIntervalSec=0 pairs with server.py's 180s GPU hang watchdog
-#   and fatal HIP context detection (e.g. external Vulkan BACO GPU reset -> os._exit(1))
-#   so systemd automatically brings up a fresh HIP context within ~15s.
+# Notes:
+#   - rocm/rocm10-chroot invokes `sudo` (`cp`, `tee`, and `unshare --mount ... chroot ...`); non-interactive
+#     systemd startup requires passwordless sudo for those commands (or run as a root system unit if preferred).
+#   - Auto-recovery: Restart=always + StartLimitIntervalSec=0 pairs with server.py's 180s GPU hang watchdog
+#     and fatal HIP context detection (e.g. external Vulkan BACO GPU reset -> os._exit(1))
+#     so systemd automatically brings up a fresh HIP context within ~15s.
 
 [Unit]
 Description=Korean speech-to-text API (Qwen3-ASR fp16 on gfx803)
-After=network.target
 StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 # Customize these paths for your runtime directory (holds venv/, models/, token, server.log)
-# and repo checkout (or set APP_DIR / VENV_DIR / ROOTFS / CHROOT via Environment=):
-WorkingDirectory=/path/to/korean-asr-runtime
-ExecStart=/path/to/rocm-gfx803/asr/server/run.sh
+# and repo checkout (or set APP_DIR / VENV_DIR / ROCM10_ROOT / ROCM10_CHROOT via Environment=):
+WorkingDirectory=%h/korean-asr-runtime
+ExecStart=%h/rocm-gfx803/asr/server/run.sh
 # Explicit APP_DIR ensures run.sh uses the runtime directory rather than defaulting to $SCRIPT_DIR:
-Environment=APP_DIR=/path/to/korean-asr-runtime
+Environment=APP_DIR=%h/korean-asr-runtime
 # Optional overrides (uncomment as needed):
-# Environment=ROOTFS=%h/rocm10/rootfs
-# Environment=ASR_MODEL=/path/to/korean-asr-runtime/models/qwen3_asr_1.7b_ko
+# Environment=ROCM10_ROOT=%h/rocm10/rootfs
+# Environment=ROCM10_CHROOT=%h/rocm-gfx803/rocm/rocm10-chroot
+# Environment=ASR_MODEL=%h/korean-asr-runtime/models/qwen3_asr_1.7b_ko
 # Environment=ASR_BATCH_SIZE=8
 # Environment=ASR_CHUNK_TARGET_SEC=16.0
 # Environment=ASR_PORT=8787
@@ -34,8 +37,8 @@ Restart=always
 RestartSec=3
 TimeoutStopSec=40
 KillMode=mixed
-StandardOutput=append:/path/to/korean-asr-runtime/server.log
-StandardError=append:/path/to/korean-asr-runtime/server.log
+StandardOutput=append:%h/korean-asr-runtime/server.log
+StandardError=append:%h/korean-asr-runtime/server.log
 
 [Install]
 WantedBy=default.target

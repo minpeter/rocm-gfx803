@@ -216,8 +216,8 @@ rocm/rocm10-chroot env \
   LD_PRELOAD=/opt/rocm/lib/libgfx803_sgemm_shim.so \
   /opt/venv/bin/vllm serve <hf-model-id> \
     --dtype float16 \
-    --gpu-memory-utilization 0.80 \
-    --max-model-len 2048 \
+    --gpu-memory-utilization 0.85 \
+    --max-model-len 4096 \
     --enforce-eager \
     --host 127.0.0.1 \
     --port 8000
@@ -255,12 +255,15 @@ PY
 
 > **Optional recipe**: ComfyUI is not preinstalled in `~/rocm10/rootfs`; this recipe layers it onto the chroot's patched PyTorch 2.14 / MIOpen / rocBLAS stack.
 
-Running ComfyUI inside `rocm10-chroot` avoids multi-hour ROCm 6.4 Docker builds and avoids unpatched ROCm 6.4 kernel/LayerNorm/WGM8/TC-coherence image corruption reported on Polaris GPUs. Create a `--system-site-packages` virtual environment on top of `/opt/venv` so PyPI does not overwrite the rootfs's ROCm `torch*` wheels:
+Running ComfyUI inside `rocm10-chroot` avoids multi-hour ROCm 6.4 Docker builds and avoids unpatched ROCm 6.4 kernel/LayerNorm/WGM8/TC-coherence image corruption reported on Polaris GPUs. Because `/opt/venv` is itself a virtual environment, `venv --system-site-packages` exposes `/usr` rather than `/opt/venv`'s ROCm PyTorch; instead, create a venv and write a `.pth` file pointing to `/opt/venv/lib/python3.12/site-packages` (matching [`../torch/scripts/setup-env.sh`](../torch/scripts/setup-env.sh)) so PyPI does not overwrite the rootfs's ROCm `torch*` wheels:
 
 ```bash
-# 1. Clone ComfyUI and create a layered venv over /opt/venv
+# 1. Clone ComfyUI and create a venv layered over /opt/venv via a .pth file
 git clone https://github.com/comfyanonymous/ComfyUI.git ~/ComfyUI
-rocm/rocm10-chroot /opt/venv/bin/python -m venv --system-site-packages ~/comfyui-venv
+rocm/rocm10-chroot bash -euc '
+  /opt/venv/bin/python -m venv ~/comfyui-venv
+  echo /opt/venv/lib/python3.12/site-packages > ~/comfyui-venv/lib/python3.12/site-packages/rootfs-torch.pth
+'
 
 # 2. Install ComfyUI dependencies while preserving prebuilt torch/torchvision/torchaudio
 rocm/rocm10-chroot bash -euc '

@@ -10,6 +10,8 @@
 #   BAKEOFF_DIR       Working directory with rate_1.0.wav, rate_1.0.txt, models.json (default: script dir)
 #   APP_DIR           Server/runtime dir holding venv/ (default: ../server)
 #   VENV_DIR          Virtualenv path inside ROCm chroot (default: $APP_DIR/venv)
+#   ROCM10_ROOT       ROCm 10.1 rootfs path (default: $HOME/rocm10/rootfs; ROOTFS also accepted)
+#   ROCM10_CHROOT     rocm10-chroot wrapper path (default: <repo>/rocm/rocm10-chroot; CHROOT also accepted)
 #   PY                Python executable inside chroot (default: $VENV_DIR/bin/python)
 #   HF_HOME           HuggingFace cache directory (default: $HOME/.cache/huggingface)
 #   ASR_SERVICE       User systemd service paused during GPU benchmarks (default: korean-asr-api.service)
@@ -17,10 +19,14 @@
 #   BAKEOFF_VRAM_USED DRM sysfs VRAM counter (default: /sys/class/drm/card0/device/mem_info_vram_used)
 set -u
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 BAKEOFF_DIR="${BAKEOFF_DIR:-$SCRIPT_DIR}"
 APP_DIR="${APP_DIR:-$SCRIPT_DIR/../server}"
 VENV_DIR="${VENV_DIR:-$APP_DIR/venv}"
+ROOTFS="${ROOTFS:-${ROCM10_ROOT:-$HOME/rocm10/rootfs}}"
+CHROOT="${CHROOT:-${ROCM10_CHROOT:-$REPO_ROOT/rocm/rocm10-chroot}}"
+export ROCM10_ROOT="$ROOTFS" ROCM10_CHROOT="$CHROOT"
 PY="${PY:-$VENV_DIR/bin/python}"
 HF_HOME="${HF_HOME:-$HOME/.cache/huggingface}"
 ASR_SERVICE="${ASR_SERVICE:-korean-asr-api.service}"
