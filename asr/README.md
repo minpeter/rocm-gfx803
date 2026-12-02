@@ -12,7 +12,7 @@ asr/
 │   ├── server.py                              # FastAPI OpenAI 호환 서버 (/v1/audio/transcriptions, /health), bounded batching, GPU 리셋 자동복구
 │   ├── asr_pipeline.py                        # 스트리밍 ffmpeg 디코드, 20ms RMS 무음 지점 청킹, 보수적 환각 루프 억제
 │   ├── test_pipeline.py                       # 청킹·이분할·루프 억제·WAV 라운드트립 단위 테스트
-│   └── run.sh                                 # rocm10-chroot 실행 래퍼 (APP_DIR/VENV_DIR/CHROOT/ROOTFS/ASR_* 환경변수 지원)
+│   └── run.sh                                 # rocm/rocm10-chroot 실행 래퍼 (APP_DIR/VENV_DIR/CHROOT/ROOTFS/ASR_* 환경변수 지원)
 ├── systemd/
 │   └── korean-asr-api.service.template        # 사용자 systemd 서비스 템플릿 (Restart=always + BACO GPU 리셋 자동복구)
 └── bakeoff/
@@ -21,7 +21,7 @@ asr/
     ├── bench_one.py                           # 단일 모델 격리 프로세스 벤치마크 (DRM VRAM 폴링, 20s 청킹, OOM/타임아웃 워치독)
     ├── run_bench.py                           # 호스트 측 오케스트레이터 (CER 채점, VRAM 대기, results.json 집계)
     ├── dl_fast.py                             # 필요한 safetensors/pt만 선별 다운로드하는 HF 스냅샷 로더
-    ├── chroot_run.sh                          # 벤치마크용 rocm10-chroot 래퍼 (온라인 HF 허용, sgemm 심 로드)
+    ├── chroot_run.sh                          # 벤치마크용 rocm/rocm10-chroot 래퍼 (온라인 HF 허용, sgemm 심 로드)
     └── run_all_detached.sh                    # systemd-run 분리 실행 + 완료/중단 시 API 서비스 자동 복원 스크립트
 ```
 

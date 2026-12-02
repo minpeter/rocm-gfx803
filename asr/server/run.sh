@@ -6,7 +6,7 @@
 #   APP_DIR / ASR_APP_DIR  Runtime state dir (token, server.pid, default models/, venv/)
 #   VENV_DIR               Python virtualenv inside the ROCm chroot (default: $APP_DIR/venv)
 #   SERVER_PY              Path to server.py (default: alongside this script)
-#   CHROOT                 Path to rocm10-chroot helper (default: <repo>/blender/scripts/rocm10-chroot)
+#   CHROOT                 Path to rocm10-chroot helper (default: <repo>/rocm/rocm10-chroot)
 #   ROOTFS                 Path to ROCm 10.1 rootfs (default: $HOME/rocm10/rootfs)
 #   ASR_TOKEN_FILE         Bearer token file (auto-generated with chmod 600 if missing/empty)
 #   ASR_*                  Forwarded into the chroot (ASR_MODEL, ASR_BATCH_SIZE, ASR_PORT, ...)
@@ -18,7 +18,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 APP_DIR="${APP_DIR:-${ASR_APP_DIR:-$SCRIPT_DIR}}"
 VENV_DIR="${VENV_DIR:-$APP_DIR/venv}"
 SERVER_PY="${SERVER_PY:-$SCRIPT_DIR/server.py}"
-CHROOT="${CHROOT:-$REPO_ROOT/blender/scripts/rocm10-chroot}"
+CHROOT="${CHROOT:-$REPO_ROOT/rocm/rocm10-chroot}"
 ROOTFS="${ROOTFS:-$HOME/rocm10/rootfs}"
 TOKEN_FILE="${ASR_TOKEN_FILE:-$APP_DIR/token}"
 

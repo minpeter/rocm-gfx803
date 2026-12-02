@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the Python env for the gfx803 model ports. Runs INSIDE the Schaka/rocm-gfx803 rootfs (ROCm 10.1 + torch 2.14
-# built for gfx803), which blender-gfx803/scripts/rocm10-chroot enters:
+# built for gfx803), which ../../rocm/rocm10-chroot enters:
 #   scripts/rocm-chroot 10 bash scripts/setup-env.sh            -> .venv   (ROCm 10.1: Idol, TripoSR)
 #   scripts/rocm-chroot 7 bash scripts/setup-env.sh .venv7 hard  -> .venv7  (ROCm 7.14: also TripoSG, Hunyuan3D-2.1)
 # The venv inherits the rootfs torch/torchvision (a .pth link to /opt/venv) and pins them with the rootfs constraints, so
