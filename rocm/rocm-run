@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# Turnkey 1-command launcher for the ROCm 10.1 + PyTorch 2.14 gfx803 OCI chroot.
+# Automatically configures Polaris (gfx803) env vars, /opt/venv/bin on PATH, r800 addrlib
+# (imageSupport=1), libgfx803_sgemm_shim.so, Linux 7.0 H2D mitigation, and gfx803_ops.
+#
+# Usage:
+#   rocm/rocm-run [options] [--] [command...]
+#
+# Options:
+#   --no-r800        Skip prepending r800 addrlib libhsa-runtime64.so to LD_LIBRARY_PATH
+#   --no-sgemm-shim  Skip preloading /opt/rocm/lib/libgfx803_sgemm_shim.so
+#   --raw            Disable r800, sgemm shim, and gfx803_ops autoload (raw upstream image)
+#   -h, --help       Show this help
+#
+# Examples:
+#   rocm/rocm-run                                          # interactive bash shell
+#   rocm/rocm-run rocminfo
+#   rocm/rocm-run python -c "import torch; print(torch.cuda.get_device_name(0))"
+#   rocm/rocm-run vllm --help
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+ROCM10_ROOT="${ROCM10_ROOT:-$HOME/rocm10/rootfs}"
+ROCR_R800_LIB="${ROCR_R800_LIB:-${ROCR10_PREFIX:-$HOME/rocm10/rocr-gfx803}/lib}"
+
+USE_R800=1
+USE_SGEMM=1
+USE_OPS=1
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --no-r800)       USE_R800=0; shift ;;
+    --no-sgemm-shim) USE_SGEMM=0; shift ;;
+    --raw)           USE_R800=0; USE_SGEMM=0; USE_OPS=0; shift ;;
+    -h|--help)
+      sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    --) shift; break ;;
+    *)  break ;;
+  esac
+done
+
+if [ ! -d "$ROCM10_ROOT/opt/rocm" ]; then
+  cat >&2 <<EOF
+Error: ROCm 10.1 rootfs not found at $ROCM10_ROOT
+
+Quick setup (pick one):
+  # Docker-free OCI pull (recommended for bare-metal / chroot):
+  python3 $SCRIPT_DIR/oci_pull.py minpeter/rocm-gfx803 latest "$ROCM10_ROOT"
+  # Or pull upstream Schaka rootfs + build r800 locally:
+  python3 $SCRIPT_DIR/oci_pull.py schaka/rocm-migraphx-ort-torch-builder latest-gfx803 "$ROCM10_ROOT" \\
+    && bash $SCRIPT_DIR/build-rocr10.sh
+  # Or use Docker directly:
+  docker run --rm -it --device=/dev/kfd --device=/dev/dri --group-add=video --group-add=render \\
+    ghcr.io/minpeter/rocm-gfx803:latest
+EOF
+  exit 1
+fi
+
+env_args=(
+  "PATH=/opt/venv/bin:/opt/rocm/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+  "HSA_OVERRIDE_GFX_VERSION=${HSA_OVERRIDE_GFX_VERSION:-8.0.3}"
+  "ROC_ENABLE_PRE_VEGA=${ROC_ENABLE_PRE_VEGA:-1}"
+  "TORCH_BLAS_PREFER_HIPBLASLT=${TORCH_BLAS_PREFER_HIPBLASLT:-0}"
+  "ROCM_PATH=/opt/rocm"
+)
+
+if [ "$USE_R800" -eq 1 ]; then
+  r800_path=""
+  if [ -e "$ROCM10_ROOT/opt/rocr-r800/lib/libhsa-runtime64.so.1" ]; then
+    r800_path="/opt/rocr-r800/lib"
+  elif [ -e "$ROCR_R800_LIB/libhsa-runtime64.so.1" ]; then
+    r800_path="$ROCR_R800_LIB"
+  fi
+  if [ -n "$r800_path" ]; then
+    ld_path="$r800_path:/opt/rocm/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    env_args+=("LD_LIBRARY_PATH=$ld_path")
+  elif [ -n "${LD_LIBRARY_PATH:-}" ]; then
+    env_args+=("LD_LIBRARY_PATH=$LD_LIBRARY_PATH")
+  fi
+elif [ -n "${LD_LIBRARY_PATH:-}" ]; then
+  env_args+=("LD_LIBRARY_PATH=$LD_LIBRARY_PATH")
+fi
+
+if [ "$USE_SGEMM" -eq 1 ]; then
+  shim="${ROCM_SGEMM_SHIM:-/opt/rocm/lib/libgfx803_sgemm_shim.so}"
+  if [ -e "$ROCM10_ROOT$shim" ] \
+    || { [[ "$shim" == /opt/rocm/lib/* ]] && compgen -G "$ROCM10_ROOT/opt/rocm/core-*/lib/${shim#/opt/rocm/lib/}" >/dev/null; }; then
+    env_args+=("LD_PRELOAD=$shim${LD_PRELOAD:+:$LD_PRELOAD}")
+  fi
+fi
+
+if [ "$USE_OPS" -eq 1 ]; then
+  env_args+=("GFX803_OPS_AUTOLOAD=${GFX803_OPS_AUTOLOAD:-1}")
+  if [ -d "$REPO_ROOT/torch/gfx803_ops" ]; then
+    env_args+=("PYTHONPATH=$REPO_ROOT/torch${PYTHONPATH:+:$PYTHONPATH}")
+  elif [ -n "${PYTHONPATH:-}" ]; then
+    env_args+=("PYTHONPATH=$PYTHONPATH")
+  fi
+else
+  env_args+=("GFX803_OPS_AUTOLOAD=0")
+  if [ -n "${PYTHONPATH:-}" ]; then
+    env_args+=("PYTHONPATH=$PYTHONPATH")
+  fi
+fi
+
+# Forward common optional env vars when set in caller's shell.
+for v in HIP_VISIBLE_DEVICES ROCR_VISIBLE_DEVICES GFX803_SDPA_BUDGET_MB HF_TOKEN HUGGINGFACE_HUB_TOKEN \
+         HSA_NO_SCRATCH_RECLAIM HSA_DISABLE_FRAGMENT_ALLOCATOR MIOPEN_LOG_LEVEL VLLM_USE_TRITON_FLASH_ATTN; do
+  if [ -n "${!v+x}" ]; then
+    env_args+=("$v=${!v}")
+  fi
+done
+
+if [ $# -eq 0 ]; then
+  set -- bash -i
+fi
+
+exec env ROCM10_ROOT="$ROCM10_ROOT" "$SCRIPT_DIR/rocm10-chroot" env "${env_args[@]}" "$@"

@@ -10,12 +10,18 @@ export ROCM10_ROOT="${ROCM10_ROOT:-$HOME/rocm10/rootfs}"
 ROCR_R800_LIB="${ROCR_R800_LIB:-${ROCR10_PREFIX:-$HOME/rocm10/rocr-gfx803}/lib}"
 CHROOT_LD_PRELOAD="${CHROOT_LD_PRELOAD-/opt/rocm/lib/libgfx803_sgemm_shim.so}"
 
-HOST_ONLY=0; CHECK_R800=0
+HOST_ONLY=0; CHECK_R800=0; JSON_OUT=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --host-only)  HOST_ONLY=1 ;;
     --check-r800) CHECK_R800=1 ;;
-    -h|--help)    echo "Usage: $(basename "$0") [--host-only] [--check-r800]"; exit 0 ;;
+    --json)
+      shift
+      [ $# -gt 0 ] || { echo "Error: --json requires a file path (or - for stdout)" >&2; exit 2; }
+      JSON_OUT="$1"
+      ;;
+    --json=*)     JSON_OUT="${1#--json=}" ;;
+    -h|--help)    echo "Usage: $(basename "$0") [--host-only] [--check-r800] [--json <path>]"; exit 0 ;;
     *)            echo "Unknown flag: $1" >&2; exit 2 ;;
   esac
   shift
@@ -27,9 +33,18 @@ if [ -n "$ROCM10_CHROOT_EXPLICIT" ] && [ ! -x "$CHROOT_CMD" ]; then
 fi
 
 PASS=0; WARN=0; FAIL=0
-ok()   { PASS=$((PASS + 1)); printf '[PASS] %s\n' "$*"; }
-warn() { WARN=$((WARN + 1)); printf '[WARN] %s\n' "$*"; }
-fail() { FAIL=$((FAIL + 1)); printf '[FAIL] %s\n' "$*"; }
+RESULTS_TMP=""
+if [ -n "$JSON_OUT" ]; then
+  RESULTS_TMP="$(mktemp /tmp/verify_gfx803_XXXXXX.tsv)"
+  trap 'rm -f "$RESULTS_TMP"' EXIT
+fi
+record_result() {
+  [ -n "$RESULTS_TMP" ] || return 0
+  printf '%s\t%s\n' "$1" "$(printf '%s' "$2" | tr '\t\r\n' '   ')" >> "$RESULTS_TMP"
+}
+ok()   { PASS=$((PASS + 1)); record_result "pass" "$*"; printf '[PASS] %s\n' "$*"; }
+warn() { WARN=$((WARN + 1)); record_result "warn" "$*"; printf '[WARN] %s\n' "$*"; }
+fail() { FAIL=$((FAIL + 1)); record_result "fail" "$*"; printf '[FAIL] %s\n' "$*"; }
 run_step() {
   local label="$1" out rc=0; shift
   out="$("$@" 2>&1)" || rc=$?
@@ -261,13 +276,19 @@ PY
   run_step "vLLM import & CLI" "$CHROOT_CMD" env "${chroot_env[@]}" bash -euc 'test -x /opt/venv/bin/vllm && /opt/venv/bin/python -c "import vllm; print(f\"vllm {vllm.__version__} (/opt/venv/bin/vllm present)\")"'
 
   if [ "$CHECK_R800" -eq 1 ]; then
-    if [ -e "$ROCR_R800_LIB/libhsa-runtime64.so.1" ]; then
+    r800_dir=""
+    if [ -e "$ROCM10_ROOT/opt/rocr-r800/lib/libhsa-runtime64.so.1" ]; then
+      r800_dir="/opt/rocr-r800/lib"
+    elif [ -e "$ROCR_R800_LIB/libhsa-runtime64.so.1" ]; then
+      r800_dir="$ROCR_R800_LIB"
+    fi
+    if [ -n "$r800_dir" ]; then
       # shellcheck disable=SC2016
       run_step "r800 addrlib image/texture support" "$CHROOT_CMD" env \
         HSA_OVERRIDE_GFX_VERSION="${HSA_OVERRIDE_GFX_VERSION:-8.0.3}" \
         ROC_ENABLE_PRE_VEGA="${ROC_ENABLE_PRE_VEGA:-1}" \
         ROCM_PATH=/opt/rocm \
-        LD_LIBRARY_PATH="$ROCR_R800_LIB" bash -euc '
+        LD_LIBRARY_PATH="$r800_dir" bash -euc '
         tmp="$(mktemp -d /tmp/r800_probe_XXXXXX)"; trap "rm -rf \"$tmp\"" EXIT
         cat > "$tmp/p.c" <<'\''C'\''
 #include <stdio.h>
@@ -309,4 +330,38 @@ if klog="$(journalctl -k --since "$RUN_START" --no-pager 2>/dev/null)"; then
 elif dmesg >/dev/null 2>&1; then warn "journalctl unavailable; dmesg readable without run-delta filtering"
 else warn "Kernel log unreadable (need adm group or root)"; fi
 printf '=== Summary: %d passed, %d warnings, %d failed ===\n' "$PASS" "$WARN" "$FAIL"
+if [ -n "$JSON_OUT" ]; then
+  python3 - "$RESULTS_TMP" "$JSON_OUT" "$RUN_START" "$krel" "$PASS" "$WARN" "$FAIL" "$HOST_ONLY" "$CHECK_R800" <<'PY'
+import datetime, json, os, platform, sys
+tsv_path, out_path, run_start, kernel, p, w, f, host_only, check_r800 = sys.argv[1:]
+checks = []
+with open(tsv_path, encoding="utf-8") as fh:
+    for line in fh:
+        status, _, msg = line.rstrip("\n").partition("\t")
+        name, sep, detail = msg.partition(": ")
+        checks.append({"status": status, "check": name if sep else msg, "detail": detail if sep else ""})
+os_name = ""
+if os.path.exists("/etc/os-release"):
+    for line in open("/etc/os-release", encoding="utf-8"):
+        if line.startswith("PRETTY_NAME="):
+            os_name = line.split("=", 1)[1].strip().strip('"')
+            break
+doc = {
+    "schema": "minpeter/rocm-gfx803/verify-v1",
+    "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "run_start_local": run_start,
+    "host": {"os": os_name, "kernel": kernel, "arch": platform.machine()},
+    "flags": {"host_only": bool(int(host_only)), "check_r800": bool(int(check_r800))},
+    "summary": {"passed": int(p), "warnings": int(w), "failed": int(f)},
+    "checks": checks,
+}
+payload = json.dumps(doc, indent=2) + "\n"
+if out_path == "-":
+    sys.stdout.write(payload)
+else:
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    with open(out_path, "w", encoding="utf-8") as fh:
+        fh.write(payload)
+PY
+fi
 [ "$FAIL" -eq 0 ]

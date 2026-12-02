@@ -5,9 +5,9 @@ import os
 
 import torch
 import torch.nn.functional as F
-import torchvision  # noqa: F401  (defines the torchvision::deform_conv2d schema this module implements)
 
-_lib = torch.library.Library('torchvision', 'IMPL')
+_tv_lib = None
+_deform_registered = False
 
 
 def deform_conv2d(input, weight, offset, mask, bias, stride_h, stride_w, pad_h, pad_w, dil_h, dil_w,
@@ -48,7 +48,21 @@ def deform_conv2d(input, weight, offset, mask, bias, stride_h, stride_w, pad_h, 
     return out + bias.view(1, -1, 1, 1)
 
 
-_lib.impl('deform_conv2d', deform_conv2d, 'CUDA')
+def _register_torchvision():
+    """Register torchvision::deform_conv2d on the CUDA (HIP) dispatch key once torchvision is available."""
+    global _tv_lib, _deform_registered
+    if _deform_registered:
+        return
+    try:
+        import torchvision  # noqa: F401  (defines the torchvision::deform_conv2d schema)
+    except ImportError:
+        return
+    _tv_lib = torch.library.Library('torchvision', 'IMPL')
+    _tv_lib.impl('deform_conv2d', deform_conv2d, 'CUDA')
+    _deform_registered = True
+
+
+_register_torchvision()
 
 
 def sort_topk(self, k, dim=-1, largest=True, sorted=True):

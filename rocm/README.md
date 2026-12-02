@@ -6,13 +6,15 @@ Runtime patches, upstream commit pins, and setup notes for running both **host R
 
 ```text
 rocm/
-├── README.md                  # Host ROCm 6.4.4, ROCm 10.1 rootfs, verification, workloads & hardware diagnostics
+├── README.md                  # Host ROCm 6.4.4, ROCm 10.1 turnkey image/rootfs, verification, workloads & diagnostics
+├── Dockerfile                 # Turnkey GHCR image (Schaka ROCm 10.1 + r800 addrlib + gfx803_ops autoload + env)
 ├── UPSTREAM.txt               # Pinned upstream commits for ROCm/rocm-systems, ROCm/ROCR-Runtime (6.4.4), and Schaka/rocm-gfx803
 ├── rocr-r800-addrlib.patch    # Clean-room 3-file patch (+22/-0) on ROCm/rocm-systems@7da43026 restoring r800 addrlib support
 ├── setup-rocm.sh              # Installs & pins AMD ROCm 6.4.4 HIP runtime + compiler (idempotent on Ubuntu 24.04 & 26.04)
 ├── oci_pull.py                # Docker-free GHCR OCI rootfs puller (parallel 64 MB resumable HTTP ranges + sha256 verify)
+├── rocm-run                   # Turnkey 1-command chroot launcher (auto-sets env, /opt/venv/bin, r800, SGEMM shim, gfx803_ops)
 ├── rocm10-chroot              # Private mount-namespace chroot wrapper (unshare -m) with Linux 7.0 H2D hang mitigation
-├── verify-gfx803.sh           # Clean-room end-to-end host + ROCm 10.1 chroot verification script (--host-only, --check-r800)
+├── verify-gfx803.sh           # 18-check end-to-end verifier (--host-only, --check-r800, --json <path>)
 ├── rocm10-bin/
 │   └── hipcc                  # Runs ROCm 10.1 hipcc (LLVM 24) via rocm10-chroot for host ROCm 6.4.4 / COV4 builds
 └── build-rocr10.sh            # Fetches upstream ROCr patches & builds libhsa-runtime64.so (+r800 addrlib) -> ~/rocm10/rocr-gfx803
@@ -83,9 +85,23 @@ python3 rocm/oci_pull.py \
 - **Automatic layer cache cleanup (`--keep-layers`)**: After all layers extract cleanly, `oci_pull.py` automatically deletes the temporary `<rootfs>.layers` blob cache (~17 GB). Pass `--keep-layers` if you want to retain the compressed layer blobs for debugging or re-extraction.
 - **Pinning an immutable OCI digest or tag**: `latest-gfx803` is a moving tag. If upstream advances `latest-gfx803` beyond ROCm 10.1 (for example, to ROCm 10.2), pin a versioned tag (such as `rocm10.1-gfx803-pr13`) or an immutable manifest digest (`sha256:...`) as the second argument so your rootfs stays matched to the pinned ROCm 10.1 commits in [`UPSTREAM.txt`](UPSTREAM.txt).
 
-### Running Inside the Rootfs (`rocm10-chroot` & `rocm10-bin/hipcc`)
+### Running Inside the Rootfs (`rocm-run`, `rocm10-chroot`, & Turnkey GHCR Image)
 
-[`rocm10-chroot`](rocm10-chroot) uses `sudo unshare --mount --propagation private` so `/proc`, `/sys`, `/dev`, `/run`, `/tmp`, and `$HOME` bind mounts exist **only** inside a private mount namespace for that command and never leak into host systemd `PrivateTmp`/`ProtectHome` namespaces. It also exports `GPU_PINNED_MIN_XFER_SIZE="${GPU_PINNED_MIN_XFER_SIZE:-4096}"` by default to mitigate Linux 7.0 KFD H2D hangs on the pinned `8fdcf7b1` rootfs (caller-overridable; see [Section 4](#4-linux-70-kfd-h2d-hang-mitigation-and-rootfs-upgrade-path)).
+For zero-boilerplate execution, use either the turnkey GHCR image ([`Dockerfile`](Dockerfile), published by [`.github/workflows/ghcr.yml`](../.github/workflows/ghcr.yml)) or the 1-command chroot launcher [`rocm-run`](rocm-run):
+
+```bash
+# Option 1: Docker (preconfigured env, r800 addrlib, SGEMM shim, and lazy gfx803_ops autoload)
+docker run --rm -it --device=/dev/kfd --device=/dev/dri --group-add=video --group-add=render \
+  ghcr.io/minpeter/rocm-gfx803:latest \
+  python -c "import torch; print(torch.cuda.get_device_name(0), torch.topk(torch.randn(2,4,device='cuda'), 2))"
+
+# Option 2: Docker-free unshare -m chroot via rocm-run
+rocm/rocm-run python -c "import torch; print(torch.cuda.get_device_name(0))"
+rocm/rocm-run rocminfo
+rocm/rocm-run --raw python ...   # bypass r800, SGEMM shim, and gfx803_ops autoload for upstream A/B tests
+```
+
+Under the hood, [`rocm10-chroot`](rocm10-chroot) uses `sudo unshare --mount --propagation private` so `/proc`, `/sys`, `/dev`, `/run`, `/tmp`, and `$HOME` bind mounts exist **only** inside a private mount namespace for that command and never leak into host systemd `PrivateTmp`/`ProtectHome` namespaces. It also exports `GPU_PINNED_MIN_XFER_SIZE="${GPU_PINNED_MIN_XFER_SIZE:-4096}"` by default to mitigate Linux 7.0 KFD H2D hangs on the pinned `8fdcf7b1` rootfs (caller-overridable; see [Section 4](#4-linux-70-kfd-h2d-hang-mitigation-and-rootfs-upgrade-path)).
 
 Standard `gfx803` environment inside the ROCm 10.1 rootfs (PyTorch / rocBLAS / MIOpen workloads):
 
@@ -147,8 +163,8 @@ bash rocm/verify-gfx803.sh
 # Host-only diagnostics (skips ROCm 10.1 chroot checks)
 bash rocm/verify-gfx803.sh --host-only
 
-# Full suite + r800 addrlib HIP image/texture probe (defaults to ROCR_R800_LIB=$HOME/rocm10/rocr-gfx803/lib)
-bash rocm/verify-gfx803.sh --check-r800
+# Full suite + r800 addrlib HIP image/texture probe + machine-readable JSON receipt
+bash rocm/verify-gfx803.sh --check-r800 --json verify-receipt.json
 ```
 
 ### What It Verifies
@@ -179,7 +195,15 @@ bash rocm/verify-gfx803.sh --check-r800
 |---|---|---|
 | `--host-only` | **10 passed, 0 warnings, 0 failed** | `node1` KFD AtomicOps `flags=1`, MCLK max `1750 MHz`, ASPM `[default]`, host `rocminfo` `gfx803`/`KERNEL_DISPATCH`, `libxml2.so.2` shim OK, clean `journalctl -k` delta |
 | Default | **17 passed, 0 warnings, 0 failed** | PyTorch `2.14.0+gitd70fd61` (HIP `7.16.26385`), 9 GEMM shapes (`1×1×1`–`2048³`), LayerNorm/RMSNorm `64`–`1280` (`max_fp32=2.08e-07`, `max_fp16=6.84e-04`), 50× interleaved Conv2d (`max_drift=0.00e+00`) + sort-TopK, Triton `3.8.0` (FP16 `tl.dot` `max_err=0.00e+00`), ONNX Runtime `1.29.0` + MIGraphX `2.18.0` (`MIGraphXExecutionProvider` verified, `max_err=1.43e-06`), vLLM `0.29.0+gfx803` |
-| `--check-r800` | **18 passed, 0 warnings, 0 failed** | `imageSupport=1`, `maxTex2D=16384`, `hipMallocArray=0` using `~/rocm10/rocr-gfx803/lib` |
+| `--check-r800` | **18 passed, 0 warnings, 0 failed** | `imageSupport=1`, `maxTex2D=16384`, `hipMallocArray=0` using `~/rocm10/rocr-gfx803/lib` (or `/opt/rocr-r800/lib` inside the turnkey image) |
+
+### Community Hardware Verification Matrix (`--json`)
+
+Run `bash rocm/verify-gfx803.sh --check-r800 --json receipt.json` on your Polaris GPU and open an issue/PR with the JSON receipt to expand verified card/kernel coverage:
+
+| GPU (`gfx803`) | Host OS & Kernel | Virtualization | Runtime | `verify-gfx803.sh --check-r800` |
+|---|---|---|---|---|
+| **Radeon RX 570 8 GiB** (`32 CU`, stock `1750 MHz` MCLK) | Ubuntu `26.04.1 LTS`, Linux `7.0.0-44-generic` | Proxmox VE `9.3.0` VFIO (single-function `.0`) | Host ROCm `6.4.4` + ROCm `10.1` (`2.14.0+gitd70fd61`) + `r800` | **18/18 passed, 0 warnings, 0 failed** (`imageSupport=1`, `0` VM faults) |
 
 ---
 

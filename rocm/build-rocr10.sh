@@ -70,6 +70,7 @@ echo "r800 addrlib restored via $(basename "$PATCH_FILE")"
 
 # Build inside the 10.1 rootfs: its clang builds the image blit kernels (gfx803 is in their target list) and the
 # result must link against the rootfs's glibc.
+# shellcheck disable=SC2016
 "$SCRIPT_DIR/rocm10-chroot" bash -euc '
   w="$1"
   prefix="$2"
