@@ -2,13 +2,16 @@
 
 AMD Polaris(gfx803: RX 470/480/570/580/590)에서 PyTorch 모델을 돌리는 프로젝트입니다. 공식 ROCm/PyTorch 휠은 gfx803을 뺐습니다. 이 레포는 커뮤니티 gfx803 빌드 위에서 CUDA 전용 경로를 하나씩 바꿔 이미지→3D 모델 두 개(Idol, TripoSR)를 돌리고, 둘을 비교합니다.
 
-대상 머신: Proxmox VM `llm-lab`(VM 130, Ubuntu 24.04) + RX 570 8GB 패스스루. GPU 패스스루·KFD·ROCm 런타임 준비는 [blender/](../blender/) 1~2단계를 따릅니다.
+> [!NOTE]
+> **Module Role & Context**: PyTorch 3D inference ops (`gfx803_ops`), model patches, and Idol vs. TripoSR bakeoff on the ROCm 10.1 chroot. Originally developed on the retired Proxmox VM `llm-lab` (VM 130, Ubuntu 24.04). Historical A/B debug and probe scripts from that environment are kept under [`work-scripts/`](work-scripts/). Shared ROCm setup, chroot, and OCI pull utilities live in [`../rocm/`](../rocm/README.md) (`../rocm/rocm10-chroot`, `../rocm/oci_pull.py`).
+
+대상 머신: Proxmox VM `llm-lab`(VM 130, Ubuntu 24.04, 은퇴) + RX 570 8GB 패스스루. GPU 패스스루·KFD·ROCm 런타임 준비는 [`../rocm/README.md`](../rocm/README.md)와 [`../blender/README.md`](../blender/README.md) 1~2단계를 따릅니다.
 
 ## 진행 상황
 
 | 단계 | 상태 | 내용 |
 |---|---|---|
-| 1. gfx803용 PyTorch | 완료 | 소스 빌드 대신 [Schaka/rocm-gfx803](https://github.com/Schaka/rocm-gfx803)의 ROCm 10.1 + torch 2.14(`PYTORCH_ROCM_ARCH=gfx803`로 빌드됨) rootfs를 씀. blender-gfx803의 `scripts/rocm10-chroot`로 들어감. `get_arch_list()`=`['gfx803']`. matmul·conv가 CPU와 일치(상대오차 2e-6, 4e-7). fp16 2.2 TFLOPS, fp32 1.3 TFLOPS (4096² matmul) |
+| 1. gfx803용 PyTorch | 완료 | 소스 빌드 대신 [Schaka/rocm-gfx803](https://github.com/Schaka/rocm-gfx803)의 ROCm 10.1 + torch 2.14(`PYTORCH_ROCM_ARCH=gfx803`로 빌드됨) rootfs를 씀(`../rocm/oci_pull.py`로 내려받고 `../rocm/rocm10-chroot`로 들어감). `get_arch_list()`=`['gfx803']`. matmul·conv가 CPU와 일치(상대오차 2e-6, 4e-7). fp16 2.2 TFLOPS, fp32 1.3 TFLOPS (4096² matmul) |
 | 2. 빠진 GPU 연산 | 완료 | 이 빌드의 torchvision에는 `deform_conv2d` GPU 커널이 없음(CPU만). `gfx803_ops`가 `grid_sample` 한 번 + im2col matmul로 구현해 CUDA(HIP) 디스패치 키에 등록. CPU 커널과 최대 상대오차 8e-7 (`tests/test_ops.py`) |
 | 3. Idol 포팅 | 완료 | 아래 "Idol" |
 | 4. TripoSR 포팅 | 완료 | 아래 "TripoSR" |
@@ -16,12 +19,13 @@ AMD Polaris(gfx803: RX 470/480/570/580/590)에서 PyTorch 모델을 돌리는 �
 
 SAM 3D Objects는 32GB VRAM이 필요해 8GB 카드에서는 시도하지 않았습니다. Stable Fast 3D는 가중치가 게이트(로그인 + 약관 동의)라 토큰 없이 받을 수 없어 TripoSR(MIT, 게이트 없음)를 직접 메쉬 모델로 골랐습니다.
 
-## 사용법 (llm-lab에서)
+## 사용법 (ROCm 10.1 chroot 기준)
 
 ```sh
+python3 ../rocm/oci_pull.py schaka/rocm-migraphx-ort-torch-builder latest-gfx803 ~/rocm10/rootfs   # rootfs (한 번)
 scripts/fetch-third-party.sh                                                   # idol-sdk, TripoSR + patches/
-~/blender-gfx803/scripts/rocm10-chroot bash scripts/setup-env.sh               # .venv (rootfs torch를 .pth로 연결)
-R="~/blender-gfx803/scripts/rocm10-chroot env PYTHONPATH=$PWD:$PWD/third_party/idol-sdk:$PWD/third_party/TripoSR"
+../rocm/rocm10-chroot bash scripts/setup-env.sh                                # .venv (rootfs torch를 .pth로 연결)
+R="../rocm/rocm10-chroot env PYTHONPATH=$PWD:$PWD/third_party/idol-sdk:$PWD/third_party/TripoSR"
 $R .venv/bin/python scripts/fetch-weights.py                                   # HF 토큰 없이
 $R .venv/bin/python scripts/convert-dinov3.py $PWD/weights/dinov3-vith16plus   # 기준 출력과 대조
 $R .venv/bin/python tests/test_ops.py

@@ -50,3 +50,8 @@ token
 models/
 weights/
 transcripts/
+
+# PyTorch 3D workspace (merged from torch/.gitignore)
+torch/work/
+torch/logs/
+torch/third_party/

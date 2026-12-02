@@ -2,24 +2,27 @@
 
 Blender Cycles를 HIP으로 AMD Polaris(gfx803: RX 470/480/570/580/590)에서 돌리는 프로젝트입니다. 공식 Blender는 RDNA(gfx10) 이상만 HIP 장치로 받아들이고, ROCm도 gfx803 공식 지원을 끊었습니다. 이 레포는 그 사이의 막힌 곳을 하나씩 풉니다.
 
-대상 머신: Proxmox VM `llm-lab`(VM 130, Ubuntu 24.04, 커널 6.8) + PowerColor RX 570 8GB 패스스루.
+> [!IMPORTANT]
+> **Active vs. Legacy Stack**
+> - **Active (`workstation` / VM 1053, Ubuntu 26.04.1 LTS)**: [`workstation-5.2/README.md`](workstation-5.2/README.md) — **Blender 5.2.2 LTS** zero-wrapper `$ORIGIN/lib/libamdhip64.so` shim, precompiled COV4 (`256` threads / `84` VGPR) kernel, OIDN ROCm 7.1 plugin isolation, Council R1/R2 verified.
+> - **Legacy (`llm-lab` / VM 130, Ubuntu 24.04, retired)**: The `scripts/blender-gfx803` wrapper stack documented below is preserved for technical reference (COV5 fault debugging, kernel tuning history, and Open Data benchmarks). Shared ROCm setup/chroot/OCI scripts have moved to [`../rocm/`](../rocm/README.md).
 
-> **Ubuntu 26.04.1 + Blender 5.2.2 LTS (`workstation`, ROCm 6.4.4/7.1 공존) 최신 구성**: 래퍼·환경변수 없는 `$ORIGIN/lib/libamdhip64.so` 심, OIDN ROCm 7.1 플러그인 격리, 사전 컴파일 COV4(`256`스레드/`84` VGPR) 커널, Council R1/R2 검증 내역은 [`workstation-5.2/`](workstation-5.2/README.md)를 참고하세요.
+대상 머신 (Legacy 문서 기준): Proxmox VM `llm-lab`(VM 130, Ubuntu 24.04, 커널 6.8) + PowerColor RX 570 8GB 패스스루.
 
 ## 진행 상황
 
 | 단계 | 상태 | 내용 |
 |---|---|---|
 | 1. 커널 KFD가 GPU를 잡게 하기 | 완료 | VM 안의 PCIe 루트포트가 AtomicOps를 알리지 않아 KFD가 `PCI rejects atomics`로 GPU를 버렸음. 원인은 GPU를 HDMI 오디오와 함께(멀티펑션) 넘긴 것: QEMU는 단일 기능 장치일 때만 루트포트에 AtomicOps completer를 켬. `hostpci0: 0000:41:00.0,pcie=1`(함수 .0만)로 바꿔 해결. 호스트 루트포트는 원래 `Routing+ 32bit+ 64bit+` 지원 |
-| 2. ROCm 런타임 | 완료 | AMD ROCm 6.4.4 HIP 런타임 + hipcc (`scripts/setup-rocm.sh`). `rocminfo`에 `gfx803 / AMD Radeon RX 570 Series`. `tests/smoke.hip`(커널 실행, 장치 atomic, 호스트 매핑 메모리 쓰기) 통과 |
+| 2. ROCm 런타임 | 완료 | AMD ROCm 6.4.4 HIP 런타임 + hipcc (`../rocm/setup-rocm.sh`). `rocminfo`에 `gfx803 / AMD Radeon RX 570 Series`. `tests/smoke.hip`(커널 실행, 장치 atomic, 호스트 매핑 메모리 쓰기) 통과 |
 | 3. Blender가 장치를 인식 | 완료 | Cycles는 `hipSupportsDevice()`에서 compute capability major >= 10만 받음. `shim/hipshim.c`가 libamdhip64 앞에 끼어 major 값만 10으로 보고. 실제 ISA 이름(gfx803)은 그대로라 커널은 gfx803용으로 컴파일됨 |
 | 4. Cycles 커널 컴파일 | 완료 | Linux Cycles는 사전 컴파일 커널이 없으면 hipcc로 런타임 컴파일. gfx803용 컴파일 약 176초, `~/.cache/cycles/kernels`에 캐시 |
 | 5. 렌더 | 완료 | hipcc 기본값(코드 오브젝트 v5)으로 만든 커널은 `shade_surface`에서 null 주소 오류. `-mcode-object-version=4`로 컴파일하면 정상. 래퍼가 기본으로 붙임. CPU 렌더와 픽셀 단위로 같은 결과 |
 
-## 사용법 (llm-lab에서)
+## 사용법 (Legacy `llm-lab` 래퍼 기준)
 
 ```sh
-bash scripts/setup-rocm.sh                       # ROCm 6.4.4 (한 번)
+bash ../rocm/setup-rocm.sh                       # ROCm 6.4.4 (한 번)
 gcc -shared -fPIC -O2 -D__HIP_PLATFORM_AMD__ -I/opt/rocm/include shim/hipshim.c -o shim/libamdhip64.so \
   -Wl,-soname,libamdhip64_gfx803_shim.so -Wl,--no-as-needed -L/opt/rocm/lib -l:libamdhip64.so.6 \
   -Wl,-rpath,/opt/rocm/lib -ldl
@@ -158,8 +161,8 @@ rocprofv3 커널 시간 비중(적응형 컴파일 기준): `shade_surface` 62%,
 [Schaka/rocm-gfx803](https://github.com/Schaka/rocm-gfx803)는 ROCm 7 이후 지워진 gfx7/8 지원을 패치로 되살린 ROCm 10.x 빌드입니다(AI 스택 위주). Docker 이미지(Ubuntu 26.04, glibc 2.43)를 docker 없이 풀어 chroot로 씁니다.
 
 ```sh
-python3 scripts/oci_pull.py schaka/rocm-migraphx-ort-torch-builder latest-gfx803 ~/rocm10/rootfs   # 약 17GB 다운로드, 25GB
-scripts/rocm10-chroot rocminfo        # sudo 필요: /proc /sys /dev $HOME /tmp 바인드 후 호출한 사용자로 실행
+python3 ../rocm/oci_pull.py schaka/rocm-migraphx-ort-torch-builder latest-gfx803 ~/rocm10/rootfs   # 약 17GB 다운로드, 25GB
+../rocm/rocm10-chroot rocminfo        # sudo 필요: /proc /sys /dev $HOME /tmp 바인드 후 호출한 사용자로 실행
 ```
 
 시험 결과 (64샘플, 경로 추적 시간):
@@ -172,7 +175,7 @@ scripts/rocm10-chroot rocminfo        # sudo 필요: /proc /sys /dev $HOME /tmp 
 | 텍스처를 뺀 장면: 6.4.4 런타임 + 10.1로 컴파일한 커널 | 13.35초 | | | 컴파일러 효과만 따로 보면 빨라짐 |
 | **실제 장면: 6.4.4 런타임 + 10.1 컴파일러 (채택)** | **20.65 → 19.62초** | **21.45 → 20.44초** | **6.37 → 5.91초** | **-5~7%** |
 
-- 구성: 런타임은 호스트의 ROCm 6.4.4 그대로, 커널 컴파일만 10.1의 hipcc(AMD clang 24, 6.4.4는 clang 19)로 합니다. 래퍼가 `scripts/rocm10-bin/hipcc`(chroot 안의 hipcc 호출)를 PATH 앞에 둡니다. 코드 오브젝트 v4라 6.4.4 런타임이 그대로 읽습니다. `CYCLES_GFX803_HIPCC=rocm6`이거나 rootfs가 없으면 6.4.4 hipcc를 씁니다.
+- 구성: 런타임은 호스트의 ROCm 6.4.4 그대로, 커널 컴파일만 10.1의 hipcc(AMD clang 24, 6.4.4는 clang 19)로 합니다. 래퍼가 `../rocm/rocm10-bin/hipcc`(chroot 안의 hipcc 호출)를 PATH 앞에 둡니다. 코드 오브젝트 v4라 6.4.4 런타임이 그대로 읽습니다. `CYCLES_GFX803_HIPCC=rocm6`이거나 rootfs가 없으면 6.4.4 hipcc를 씁니다.
 - 결과 차이: 9846 평균 0.056/255. 차이 나는 픽셀(4/255 초과)은 9846 26개, 9319 8개, 0161 256개로 전부 얇은 모서리(천장 몰딩, 문틀, 창틀) 위의 부동소수점 반올림 차이입니다. 형태나 밝기 차이는 없습니다.
 - 비용: 장면 기능 구성이 바뀐 뒤 첫 컴파일이 약 62초에서 113초로 늘어납니다. 그 뒤로는 캐시를 씁니다.
 - 측정 방식: 같은 회차 안에서 6.4.4/10.1을 번갈아 3회씩 쟀습니다. 9846·9319 결과는 위 표와 같습니다.
@@ -208,13 +211,13 @@ scripts/rocm10-chroot rocminfo        # sudo 필요: /proc /sys /dev $HOME /tmp 
 
 텍스처가 안 되던 원인: ROCm 7 이후 ROCr 이미지 확장에서 addrlib의 r800 백엔드(SI/CI/VI용 주소 계산 라이브러리, `siaddrlib`·`ciaddrlib`·`egbaddrlib`)가 지워졌습니다. gfx803의 이미지 매니저(`ImageManagerKv`)는 남아 있지만 주소 라이브러리를 만들지 못해, 이미지 크기 질의가 전부 `HSA_STATUS_ERROR_OUT_OF_RESOURCES`로 실패하고 포크의 CLR이 이미지 지원을 끕니다(`opencl-gfx8-hardcoded-rejection.patch`는 원인 대신 실패를 무시하게만 함).
 
-`scripts/build-rocr10.sh`가 포크와 같은 rocm-systems 커밋(`7da4302`)에 포크 패치를 같은 순서로 적용하고, ROCm 6.4.4의 r800 백엔드를 되돌려(addrlib 생성 분기, 선언, CMake 소스 목록) ROCr만 다시 빌드합니다. 빌드는 rootfs 안에서 하고(약 1분, rootfs에 `cmake ninja-build pkg-config xxd libdrm-dev libnuma-dev libelf-dev` 필요), 결과는 `~/rocm10/rocr-gfx803`에 설치합니다. rootfs의 `/opt/rocm`은 건드리지 않습니다. HIP 7용 shim도 필요합니다:
+`../rocm/build-rocr10.sh`가 포크와 같은 rocm-systems 커밋(`7da4302`)에 포크 패치를 같은 순서로 적용하고, ROCm 6.4.4의 r800 백엔드를 되돌려(addrlib 생성 분기, 선언, CMake 소스 목록) ROCr만 다시 빌드합니다. 빌드는 rootfs 안에서 하고(약 1분, rootfs에 `cmake ninja-build pkg-config xxd libdrm-dev libnuma-dev libelf-dev` 필요), 결과는 `~/rocm10/rocr-gfx803`에 설치합니다. rootfs의 `/opt/rocm`은 건드리지 않습니다. HIP 7용 shim도 필요합니다:
 
 ```sh
-scripts/rocm10-chroot bash -c "gcc -shared -fPIC -O2 -D__HIP_PLATFORM_AMD__ -I/opt/rocm/include shim/hipshim.c \
+../rocm/rocm10-chroot bash -c "gcc -shared -fPIC -O2 -D__HIP_PLATFORM_AMD__ -I/opt/rocm/include shim/hipshim.c \
   -o shim/hip7/libamdhip64.so -Wl,-soname,libamdhip64_gfx803_shim.so -Wl,--no-as-needed -L/opt/rocm/lib \
   -l:libamdhip64.so.7 -Wl,-rpath,/opt/rocm/lib -ldl"
-scripts/build-rocr10.sh
+../rocm/build-rocr10.sh
 CYCLES_GFX803_RUNTIME=rocm10 scripts/blender-gfx803 -b ...   # rootfs 안에서 실행, sudo 필요
 ```
 
