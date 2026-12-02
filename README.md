@@ -96,3 +96,11 @@ See [proxmox/README.md](proxmox/README.md) for the full `llm-lab` (VM 130) → `
 3. **Guest Linux Requirements**:
    - Install `linux-firmware` (`/lib/firmware/amdgpu/polaris10_*.bin*`), `amdgpu`, and `mesa-vulkan-drivers`.
    - Add your user to the `render` and `video` groups (`sudo usermod -aG render,video $USER`), then run `rocm/setup-rocm.sh` for host ROCm 6.4.4.
+
+## License
+
+This repository is licensed under the MIT License — see [`LICENSE`](LICENSE) for details.
+
+Note: Upstream patches under `rocm/`, `torch/patches/`, `macbox/patches/`, and
+`llm-lab-archive/patches/` remain subject to their respective upstream project
+licenses.
