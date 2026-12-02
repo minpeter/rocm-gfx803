@@ -47,7 +47,7 @@ defaults = ('#define GPU_KW_STOCK (GPU_MULTIPRESSOR_MAX_REGISTERS / '
             '(GPU_KERNEL_BLOCK_NUM_THREADS * GPU_KERNEL_MAX_REGISTERS))\n'
             '#define ccl_gpu_kernel_tuned(threads, waves) extern "C" __global__ void __launch_bounds__(threads, waves)\n'
             + defaults)
-k.write_text(f'/* gfx803: per-kernel launch bounds (blender-gfx803/scripts/tune_kernels.py) */\n{defaults}\n{s}')
+k.write_text(f'/* gfx803: per-kernel launch bounds (blender/scripts/tune_kernels.py) */\n{defaults}\n{s}')
 print(f'{len(names)} kernels tunable in {k}')
 
 # Inlining: Cycles keeps many device functions out of line (ccl_device_noinline), and a kernel that calls one pays

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # GPU queue 3: TripoSG (HIP diso flash decoder), then Hunyuan3D-2.1 shape, on the ROCm 7.14 rootfs.
-cd ~/torch-gfx803
+TORCH_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)" && cd "$TORCH_DIR" || exit 1
 O=work/out; N="microwave toilet fridge"
 step() { echo "=== $(date +%T) $*"; }
 step triposg

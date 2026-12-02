@@ -70,7 +70,7 @@ fi
 # Runtime: CYCLES_GFX803_RUNTIME=rocm10 runs Blender inside the ROCm 10.1 rootfs on the fork's HIP runtime with a
 # rebuilt ROCr that has gfx8 image support back (../../rocm/build-rocr10.sh) and the shim built against HIP 7
 # (shim/hip7). HSA_DISABLE_FRAGMENT_ALLOCATOR=0 undoes the fork's default (small allocations otherwise lose their
-# 2 MB GPU page fragments: Cycles kernels +18%). See README "ROCm 10.1 런타임".
+# 2 MB GPU page fragments: Cycles kernels +18%). See README "ROCm 10.1 Runtime".
 # `blender-gfx803 --exec <command> [args]` runs <command> instead of Blender with the same environment, for tools
 # that start Blender themselves (scripts/opendata-bench.sh runs the Open Data benchmark launcher this way; set
 # BLENDER to the Blender that tool starts, so the kernel source copy matches it).
@@ -81,6 +81,8 @@ else
   cmd=("$BLENDER" "$@")
 fi
 if [ "${CYCLES_GFX803_RUNTIME:-rocm6}" = rocm10 ]; then
+  chroot_bin="${ROCM10_CHROOT:-$rocm_dir/rocm10-chroot}"
+  [ -x "$chroot_bin" ] || { echo "ROCM10_CHROOT is not executable or missing: $chroot_bin" >&2; exit 1; }
   rocr="${ROCR10_PREFIX:-$HOME/rocm10/rocr-gfx803}/lib"
   [ -e "$rocr/libhsa-runtime64.so.1" ] || { echo "no rebuilt ROCr at $rocr: run rocm/build-rocr10.sh" >&2; exit 1; }
   [ -e "$here/shim/hip7/libamdhip64.so" ] || { echo "no HIP 7 shim: see README (shim/hip7)" >&2; exit 1; }
@@ -90,7 +92,7 @@ if [ "${CYCLES_GFX803_RUNTIME:-rocm6}" = rocm10 ]; then
   [ -n "${CYCLES_HIP_ADAPTIVE_COMPILE:-}" ] && opt+=(CYCLES_HIP_ADAPTIVE_COMPILE="$CYCLES_HIP_ADAPTIVE_COMPILE")
   [ -n "${CYCLES_KERNEL_PATH:-}" ] && opt+=(CYCLES_KERNEL_PATH="$CYCLES_KERNEL_PATH")
   [ -n "${CYCLES_CONCURRENT_STATES_FACTOR:-}" ] && opt+=(CYCLES_CONCURRENT_STATES_FACTOR="$CYCLES_CONCURRENT_STATES_FACTOR")
-  exec "$rocm_dir/rocm10-chroot" env LD_LIBRARY_PATH="$here/shim/hip7:$rocr:/opt/rocm/lib" \
+  exec "$chroot_bin" env LD_LIBRARY_PATH="$here/shim/hip7:$rocr:/opt/rocm/lib" \
     HSA_OVERRIDE_GFX_VERSION=8.0.3 ROC_ENABLE_PRE_VEGA=1 HIP_PATH=/opt/rocm \
     HSA_NO_SCRATCH_RECLAIM="$HSA_NO_SCRATCH_RECLAIM" HSA_DISABLE_FRAGMENT_ALLOCATOR="${HSA_DISABLE_FRAGMENT_ALLOCATOR:-0}" \
     "${opt[@]}" CYCLES_HIP_EXTRA_CFLAGS="$CYCLES_HIP_EXTRA_CFLAGS" "${cmd[@]}"

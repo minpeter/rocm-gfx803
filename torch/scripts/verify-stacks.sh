@@ -2,7 +2,7 @@
 # Re-verify torch on gfx803 for the ROCm 6.4.4 / 7.14 / 10.1 rootfs, with and without the rocBLAS sgemm shim.
 # Shares the GPU with the other lanes' queue: takes work/out10/logs/gpu-queue-7.lock and waits for an idle GPU.
 #   setsid nohup bash scripts/verify-stacks.sh > /dev/null 2>&1 < /dev/null &      -> work/verify/rocm<v>[_noshim].json
-cd ~/torch-gfx803 || exit 1
+TORCH_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)" && cd "$TORCH_DIR" || exit 1
 mkdir -p work/verify work/out10/logs
 vram() { cat /sys/class/drm/card*/device/mem_info_vram_used | head -1; }
 busy() { cat /sys/class/drm/card*/device/gpu_busy_percent | head -1; }

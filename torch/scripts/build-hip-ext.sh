@@ -20,7 +20,8 @@ uv pip install --python "$py" --no-build-isolation -v "$here/third_party/Hunyuan
   > "$here/logs/build-rasterizer.log" 2>&1 && echo "custom_rasterizer: OK" \
   || { echo "custom_rasterizer: FAILED (logs/build-rasterizer.log)"; status=1; }
 ( cd "$here/third_party/Hunyuan3D-2.1/hy3dpaint/DifferentiableRenderer" && \
-  c++ -O3 -Wall -shared -std=c++11 -fPIC $("$py" -m pybind11 --includes) mesh_inpaint_processor.cpp \
+  read -r -a pybind_inc <<< "$("$py" -m pybind11 --includes)" && \
+  c++ -O3 -Wall -shared -std=c++11 -fPIC "${pybind_inc[@]}" mesh_inpaint_processor.cpp \
   -o "mesh_inpaint_processor$("$py" -c 'import sysconfig;print(sysconfig.get_config_var("EXT_SUFFIX"))')" ) \
   > "$here/logs/build-inpaint.log" 2>&1 && echo "mesh_inpaint_processor: OK" \
   || { echo "mesh_inpaint_processor: FAILED (logs/build-inpaint.log)"; status=1; }

@@ -1,6 +1,6 @@
 """Repeated-call GPU-vs-CPU check of the fp32 ops the earlier ROCm 10.1 runs leaned on, with or without the rocBLAS
 sgemm shim (the image's KERNEL_BUGS.md: gfx803 fp32 GEMM right on the first call in a process, wrong later).
-The earlier bake-off's Idol and TripoSR runs entered ROCm 10.1 through blender-gfx803's rocm10-chroot, which does not
+The earlier bake-off's Idol and TripoSR runs entered ROCm 10.1 through rocm/rocm10-chroot, which does not
 preload the shim, so this decides whether their meshes can be reused.
 
   scripts/rocm-chroot 10 .venv/bin/python bakeoff/sgemm_check.py                  (shim preloaded)

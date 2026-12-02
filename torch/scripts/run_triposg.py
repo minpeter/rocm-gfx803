@@ -1,6 +1,6 @@
 """TripoSG (VAST-AI, 1.5B rectified-flow DiT + SDF VAE) on gfx803 under the ROCm 10.1 rootfs (torch 2.14).
 
-  cd ~/torch-gfx803 && scripts/rocm-chroot 10 .venv10/bin/python scripts/run_triposg.py work/out10 microwave toilet fridge
+  cd torch/ && scripts/rocm-chroot 10 .venv10/bin/python scripts/run_triposg.py work/out10 microwave toilet fridge
   DEVICE=cpu python scripts/run_triposg.py <out_dir> <name>...    fp32 CPU reference (hierarchical decoder)
 
 Reads <out_dir>/<name>/input.png (RGBA), writes triposg.glb, triposg_input.png, triposg_timing.json.

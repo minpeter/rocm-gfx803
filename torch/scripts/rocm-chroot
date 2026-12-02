@@ -7,7 +7,7 @@
 # The chroot clears the environment, so the image's own ENV (gfx803 override, pre-Vega enable, rocBLAS sgemm shim)
 # is restored here; extra variables go through `env X=Y` in the command.
 set -euo pipefail
-SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 if [ -n "${ROCM10_CHROOT:-}" ]; then
   CHROOT="$ROCM10_CHROOT"
   if [ ! -x "$CHROOT" ]; then
@@ -23,7 +23,11 @@ else
   fi
 fi
 v=$1; shift
-root="$HOME/rocm$v/rootfs"
+if [ "$v" = 10 ]; then
+  root="${ROCM10_ROOT:-$HOME/rocm10/rootfs}"
+else
+  root="$HOME/rocm$v/rootfs"
+fi
 [ -d "$root/opt/rocm" ] || { echo "no rootfs at $root (scripts/pull-rootfs.sh $v)" >&2; exit 1; }
 envs=(HSA_OVERRIDE_GFX_VERSION=8.0.3 ROC_ENABLE_PRE_VEGA=1 TORCH_BLAS_PREFER_HIPBLASLT=0 ROCM_PATH=/opt/rocm
       PATH=/opt/venv/bin:/opt/rocm/bin:/usr/local/bin:/usr/bin:/bin)
