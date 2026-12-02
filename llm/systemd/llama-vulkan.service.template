@@ -1,0 +1,41 @@
+# User systemd service template for llama.cpp OpenAI-compatible server (Mesa RADV Vulkan on RX 570).
+#
+# Install:
+#   mkdir -p ~/.config/systemd/user
+#   cp llm/systemd/llama-vulkan.service.template ~/.config/systemd/user/llama-vulkan.service
+#   # Edit ExecStart and MODEL below to match your repo checkout and GGUF path.
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now llama-vulkan.service
+#
+# Notes:
+#   - Requires the calling user to belong to the 'render' and 'video' groups.
+#   - Build llama-server first via: llm/build-llama-vulkan.sh
+
+[Unit]
+Description=llama.cpp OpenAI-compatible server (Mesa RADV Vulkan on RX 570)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h
+# Adjust to your rocm-gfx803 checkout path:
+ExecStart=%h/rocm-gfx803/llm/run-llama-vulkan.sh
+# Required: path to a quantized GGUF model that fits in 8 GiB VRAM
+Environment=MODEL=%h/models/your-model-Q4_K_M.gguf
+# Optional overrides (RX 570 8GB defaults shown):
+Environment=HOST=127.0.0.1
+Environment=PORT=8080
+Environment=NGL=99
+Environment=CTX_SIZE=8192
+Environment=THREADS=8
+Environment=FLASH_ATTN=on
+Environment=GGML_VK_VISIBLE_DEVICES=0
+# Environment=LLAMA_SERVER=%h/src/llama.cpp/build-vulkan/bin/llama-server
+# Environment=ALIAS=local-llm
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target
