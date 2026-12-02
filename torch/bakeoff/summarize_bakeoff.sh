@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # After the GPU runs on llm-lab (scripts/gpu-queue-*.sh): copy work/out here, then identical Blender renders
 # (4-angle turntable + input-view silhouette + 72-view silhouette search), metrics and the comparison sheet in $OUT.
-#   bash bakeoff/finish.sh            FRONT_<mesh>=<azimuth> overrides a model's front azimuth (Blender z-up frame)
+#   bash bakeoff/summarize_bakeoff.sh FRONT_<mesh>=<azimuth> overrides a model's front azimuth (Blender z-up frame)
 set -euo pipefail
 OUT=${OUT:-$HOME/.dori/out/3d-bakeoff}
 NAMES=${NAMES:-"microwave toilet fridge"}
