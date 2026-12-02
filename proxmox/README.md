@@ -95,3 +95,24 @@ On the Proxmox host (`pve`, AMD Zen 2 Threadripper PRO 3945WX), kernel module pa
 - `/sys/module/kvm_amd/parameters/avic` = **`N`** (intentionally kept off)
 
 AMD Zen 2 AVIC (Advanced Virtual Interrupt Controller) interacts poorly with nested SVM/KVM interrupt injection and passthrough MSI/x2APIC delivery, risking L2 guest stalls and interrupt delivery regressions. Keeping `kvm_amd.avic=N` preserves rock-solid nested KVM stability for `workstation` (`macbox` + Android emulators).
+
+---
+
+## 6. Host & Guest Hardware Diagnostics
+
+After booting the guest with VFIO passthrough, verify these three hardware checks (automated inside the guest by [`../rocm/verify-gfx803.sh`](../rocm/verify-gfx803.sh) and documented in full in [`../rocm/README.md`](../rocm/README.md#6-host-diagnostics-hardware-traps-and-linux-kernel-compatibility)):
+
+1. **Guest KFD PCIe AtomicOps (`sysfs`)**:
+   ```bash
+   grep -H '^flags' /sys/class/kfd/kfd/topology/nodes/*/io_links/0/properties
+   ```
+   Confirm bits 2 (`0x4`, `NO_ATOMICS_32_BIT`) and 3 (`0x8`, `NO_ATOMICS_64_BIT`) are clear (`(flags & 12) == 0`; verified `flags 1` on `workstation`). If set, re-check the single-function `.0` passthrough rule in [Section 2](#2-critical-single-function-0-rule-rocm-kfd-atomicops).
+2. **Host PCIe ASPM (BIOS / UEFI)**:
+   Passing `pcie_aspm=off` on the Proxmox host kernel command line alone can be ignored if the motherboard's ACPI FADT withholds OS ASPM control, leaving firmware-programmed L0s/L1 bits active on the physical root port and GPU. Disable PCIe ASPM in the PVE host BIOS/UEFI (or clear bits `0..1` of `CAP_EXP+10.w` via `setpci` on both root port and GPU endpoint) if you see VFIO or compute stalls.
+3. **Guest Stock VBIOS VRAM MCLK (`pp_dpm_mclk ≤ 1750 MHz`)**:
+   ```bash
+   cat /sys/class/drm/card*/device/pp_dpm_mclk
+   ```
+   Confirm the highest VRAM DPM state is `≤ 1750 MHz` (verified `1750Mhz` stock ceiling on `workstation`). Secondhand Polaris cards flashed with 2000–2100 MHz mining VBIOSes frequently suffer intermittent VM faults and unrecoverable compute hangs under ROCm.
+
+For Linux kernel compatibility, Linux 7.0 KFD H2D hang mitigation, and full runtime verification (`bash rocm/verify-gfx803.sh --host-only`), see [`../rocm/README.md`](../rocm/README.md).

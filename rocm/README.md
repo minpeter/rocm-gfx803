@@ -6,15 +6,16 @@ Runtime patches, upstream commit pins, and setup notes for running both **host R
 
 ```text
 rocm/
-├── README.md                  # Host ROCm 6.4.4 (Ubuntu 26.04 fixes), ROCm 7.1 coexistence, ROCm 10.1 rootfs & r800 ROCr build
+├── README.md                  # Host ROCm 6.4.4, ROCm 10.1 rootfs, verification, workloads & hardware diagnostics
 ├── UPSTREAM.txt               # Pinned upstream commits for ROCm/rocm-systems, ROCm/ROCR-Runtime (6.4.4), and Schaka/rocm-gfx803
-├── rocm-systems-gfx803.patch  # Combined 18-file patch (+608/-112) on ROCm/rocm-systems@7da43026 (fork patches + restored r800 addrlib)
+├── rocr-r800-addrlib.patch    # Clean-room 3-file patch (+22/-0) on ROCm/rocm-systems@7da43026 restoring r800 addrlib support
 ├── setup-rocm.sh              # Installs & pins AMD ROCm 6.4.4 HIP runtime + compiler (idempotent on Ubuntu 24.04 & 26.04)
 ├── oci_pull.py                # Docker-free GHCR OCI rootfs puller (parallel 64 MB resumable HTTP ranges + sha256 verify)
-├── rocm10-chroot              # Private mount-namespace chroot wrapper (unshare -m) for the ROCm 10.1 rootfs
+├── rocm10-chroot              # Private mount-namespace chroot wrapper (unshare -m) with Linux 7.0 H2D hang mitigation
+├── verify-gfx803.sh           # Clean-room end-to-end host + ROCm 10.1 chroot verification script (--host-only, --check-r800)
 ├── rocm10-bin/
 │   └── hipcc                  # Runs ROCm 10.1 hipcc (LLVM 24) via rocm10-chroot for host ROCm 6.4.4 / COV4 builds
-└── build-rocr10.sh            # Builds custom libhsa-runtime64.so (with r800 addrlib) inside the ROCm 10.1 rootfs -> ~/rocm10/rocr-gfx803
+└── build-rocr10.sh            # Fetches upstream ROCr patches & builds libhsa-runtime64.so (+r800 addrlib) -> ~/rocm10/rocr-gfx803
 ```
 
 ---
@@ -81,7 +82,7 @@ python3 rocm/oci_pull.py \
 
 ### Running Inside the Rootfs (`rocm10-chroot` & `rocm10-bin/hipcc`)
 
-[`rocm10-chroot`](rocm10-chroot) uses `sudo unshare --mount --propagation private` so `/proc`, `/sys`, `/dev`, `/run`, `/tmp`, and `$HOME` bind mounts exist **only** inside a private mount namespace for that command and never leak into host systemd `PrivateTmp`/`ProtectHome` namespaces.
+[`rocm10-chroot`](rocm10-chroot) uses `sudo unshare --mount --propagation private` so `/proc`, `/sys`, `/dev`, `/run`, `/tmp`, and `$HOME` bind mounts exist **only** inside a private mount namespace for that command and never leak into host systemd `PrivateTmp`/`ProtectHome` namespaces. It also exports `GPU_PINNED_MIN_XFER_SIZE="${GPU_PINNED_MIN_XFER_SIZE:-4096}"` by default to mitigate Linux 7.0 KFD H2D hangs on the pinned `8fdcf7b1` rootfs (caller-overridable; see [Section 4](#4-linux-70-kfd-h2d-hang-mitigation-and-rootfs-upgrade-path)).
 
 Standard `gfx803` environment inside the ROCm 10.1 rootfs (PyTorch / rocBLAS / MIOpen workloads):
 
@@ -103,7 +104,7 @@ rocm/rocm10-chroot env \
 
 ROCm 7+ removed addrlib's `r800` backend (`siaddrlib.cpp`, `ciaddrlib.cpp`, `egbaddrlib.cpp`) from ROCr's image extension. On `gfx803`, `ImageManagerKv` then fails every HSA image dimension query with `HSA_STATUS_ERROR_OUT_OF_RESOURCES`, causing CLR to disable image/texture support (breaking Blender Cycles textures and HIP/OpenCL image apps).
 
-[`build-rocr10.sh`](build-rocr10.sh) reproduces the exact `Schaka/rocm-gfx803` (`8fdcf7b1`) patch stack on `ROCm/rocm-systems@7da43026`, copies `r800` addrlib back from `ROCm/ROCR-Runtime@rocm-6.4.4`, builds `libhsa-runtime64.so` inside the ROCm 10.1 rootfs (invoking `rocm/rocm10-chroot` alongside itself), and installs it to **`~/rocm10/rocr-gfx803`** without modifying the rootfs's own `/opt/rocm`.
+[`rocr-r800-addrlib.patch`](rocr-r800-addrlib.patch) records our clean-room 3-file restoration (`+22/-0` on `ROCm/rocm-systems@7da43026`: `projects/rocr-runtime/runtime/hsa-runtime/CMakeLists.txt` `+3`, `image/addrlib/src/core/addrlib.cpp` `+17`, and `image/addrlib/src/core/addrlib.h` `+2`). Upstream `Schaka/rocm-gfx803` ROCr patches are **not** vendored in git; [`build-rocr10.sh`](build-rocr10.sh) clones `Schaka/rocm-gfx803` (`8fdcf7b1`) at build time, applies its ROCr patch stack on `ROCm/rocm-systems@7da43026`, copies `r800` addrlib back from `ROCm/ROCR-Runtime@rocm-6.4.4`, builds `libhsa-runtime64.so` inside the ROCm 10.1 rootfs (invoking `rocm/rocm10-chroot` alongside itself), and installs it to **`~/rocm10/rocr-gfx803`** without modifying the rootfs's own `/opt/rocm`.
 
 Prerequisites inside `~/rocm10/rootfs`: `cmake`, `ninja-build`, `pkg-config`, `xxd`, `libdrm-dev`, `libnuma-dev`, `libelf-dev`.
 
@@ -123,3 +124,221 @@ rocm/rocm10-chroot env \
 
 - `HSA_NO_SCRATCH_RECLAIM=1`: prevents repeated scratch reallocation stalls between large- and small-scratch kernels.
 - `HSA_DISABLE_FRAGMENT_ALLOCATOR=0`: re-enables ROCr's 2 MiB fragment allocator (disabled by default in the fork's `va-reuse-defer` patch for PyTorch caching allocator safety), restoring full bandwidth for small-BO SoA workloads such as Blender Cycles.
+
+---
+
+## 3. End-to-End Verification (`verify-gfx803.sh`)
+
+[`verify-gfx803.sh`](verify-gfx803.sh) is a clean-room verification script covering host ROCm 6.4.4 health, hardware/kernel diagnostics, ROCm 10.1 chroot compute accuracy, and optional `r800` addrlib image/texture support. Peak GPU VRAM during the suite stays under 256 MiB, so it can run safely alongside active GPU services.
+
+### Usage
+
+```bash
+# Full host + ROCm 10.1 chroot verification
+bash rocm/verify-gfx803.sh
+
+# Host-only diagnostics (skips ROCm 10.1 chroot checks)
+bash rocm/verify-gfx803.sh --host-only
+
+# Full suite + r800 addrlib HIP image/texture probe (defaults to ROCR_R800_LIB=$HOME/rocm10/rocr-gfx803/lib)
+bash rocm/verify-gfx803.sh --check-r800
+```
+
+### What It Verifies
+
+- **Host checks**:
+  - Kernel version advisory (`6.13.*`/`6.14.*` KFD regression warning; `7.0.*` H2D mitigation note).
+  - Read/write access on `/dev/kfd` and `/dev/dri/renderD128`, plus `render`/`video` group membership.
+  - KFD PCIe AtomicOps (`flags` in `/sys/class/kfd/kfd/topology/nodes/*/io_links/0/properties`, verifying 32-bit and 64-bit atomics are enabled).
+  - VRAM MCLK ceiling (`pp_dpm_mclk ≤ 1750 MHz` mining-VBIOS guard) and current VRAM used/total/free readout.
+  - PCIe ASPM policy (`/sys/module/pcie_aspm/parameters/policy`).
+  - Host `/opt/rocm/bin/rocminfo` (`gfx803` agent with `KERNEL_DISPATCH`) and Ubuntu 26.04 `libxml2.so.2` shim presence.
+- **ROCm 10.1 chroot checks** (skipped with `--host-only` or if `$ROCM10_ROOT/opt/rocm` is absent):
+  - PyTorch HIP visibility and `LD_PRELOAD=/opt/rocm/lib/libgfx803_sgemm_shim.so` presence.
+  - FP32 and FP16 GEMM accuracy against CPU FP64 across `512×512×512`, `1024×1024×1024`, `2048×2048×2048`, and non-square `1024×64×1024`.
+  - H2D/D2H round-trip copies with non-zero slice offsets and repeated `Conv2d` host-readback coherence.
+  - `torch.linalg` (`qr`, `cholesky`, `svd`) in an isolated subprocess.
+  - Triton FP16 `tl.dot` canary in an isolated subprocess.
+  - ONNX Runtime `MIGraphXExecutionProvider` inference with profiling verification (catches silent CPU fallback).
+  - `vllm` Python import and `/opt/venv/bin/vllm` CLI presence.
+  - Optional `--check-r800`: compiles and runs a minimal HIP probe against `$ROCR_R800_LIB` checking `hipDeviceAttributeImageSupport == 1`, `hipDeviceAttributeMaxTexture2DWidth > 0`, and `hipMallocArray == hipSuccess`.
+- **Trailing kernel log delta**: checks `journalctl -k --since` for any new `amdgpu` GPU resets, ring timeouts, or VM faults during the run.
+
+### Live-Verified RX 570 Baseline (`workstation`, Linux `7.0.0-44-generic`)
+
+| Mode | Result | Key Verified Outputs |
+|---|---|---|
+| `--host-only` | **10 passed, 0 warnings, 0 failed** | `node1` KFD AtomicOps `flags=1`, MCLK max `1750 MHz`, ASPM `[default]`, host `rocminfo` `gfx803`/`KERNEL_DISPATCH`, `libxml2.so.2` shim OK, clean `journalctl -k` delta |
+| Default | **15 passed, 0 warnings, 0 failed** | PyTorch `2.14.0+gitd70fd61` (HIP `7.16.26385`), Triton `3.8.0` (FP16 `tl.dot` `max_err=0.00e+00`), ONNX Runtime `1.29.0` + MIGraphX `2.18.0` (`MIGraphXExecutionProvider` verified, `max_err=1.43e-06`), vLLM `0.29.0+gfx803` |
+| `--check-r800` | **16 passed, 0 warnings, 0 failed** | `imageSupport=1`, `maxTex2D=16384`, `hipMallocArray=0` using `~/rocm10/rocr-gfx803/lib` |
+
+---
+
+## 4. Linux 7.0 KFD H2D Hang Mitigation and Rootfs Upgrade Path
+
+On Linux `7.0.0`, large pinned-memory H2D transfers in ROCm 10.1 CLR (`Schaka/rocm-gfx803@8fdcf7b1`) can trigger KFD MMU-notifier queue-eviction permanent hangs.
+
+- **Immediate mitigation on `8fdcf7b1` (enabled by default)**: [`rocm10-chroot`](rocm10-chroot) exports `GPU_PINNED_MIN_XFER_SIZE="${GPU_PINNED_MIN_XFER_SIZE:-4096}"` into every chroot invocation, steering transfers away from the failing pinned H2D path without rebuilding the rootfs. Callers can override it per command (for example, `GPU_PINNED_MIN_XFER_SIZE=8192 rocm/rocm10-chroot ...`).
+- **Rootfs upgrade path (`rocm10.1-gfx803-pr13` / future `latest-gfx803`)**: Upstream `Schaka/rocm-gfx803` PR #12 / PR #13 (`8a28235d`, published on GHCR under test tag `rocm10.1-gfx803-pr13` at `790c0f92`; see [`UPSTREAM.txt`](UPSTREAM.txt)) adds:
+  - `h2d-staged-copy` in CLR (eliminating the Linux 7.0 H2D hang natively without needing `GPU_PINNED_MIN_XFER_SIZE=4096`),
+  - D2H non-zero offset fix (preventing silent offset-0 writes on non-zero-offset host copies),
+  - ONNX Runtime `1.31.1` (built from `ROCm/onnxruntime`).
+- **100% `r800` ROCr compatibility**: `8fdcf7b1 -> 8a28235d` introduces **zero changes under `projects/rocr-runtime/`** — our custom `r800` addrlib `libhsa-runtime64.so` in `~/rocm10/rocr-gfx803/lib` drops cleanly onto `rocm10.1-gfx803-pr13` (and future ROCm 10.1 rebuilds) without rebuilding ROCr.
+
+To pull and verify `rocm10.1-gfx803-pr13` alongside your existing rootfs:
+
+```bash
+python3 rocm/oci_pull.py \
+  schaka/rocm-migraphx-ort-torch-builder \
+  rocm10.1-gfx803-pr13 \
+  ~/rocm10/rootfs-pr13
+
+ROCM10_ROOT=~/rocm10/rootfs-pr13 bash rocm/verify-gfx803.sh --check-r800
+```
+
+---
+
+## 5. Preinstalled Chroot Workloads Quick-Start
+
+All commands below reuse the ROCm 10.1 `/opt/venv` already unpacked in `~/rocm10/rootfs` — no Docker daemon and no multi-hour local ROCm/PyTorch builds.
+
+### vLLM (`0.29.0+gfx803`, preinstalled at `/opt/venv/bin/vllm`)
+
+`/opt/venv/bin/vllm` is preinstalled inside `~/rocm10/rootfs` (`vllm 0.29.0+gfx803` import and CLI presence verified live by [`verify-gfx803.sh`](verify-gfx803.sh)). For an 8 GiB RX 570/580, pass `libgfx803_sgemm_shim.so`, constrain VRAM/context explicitly, and use `--enforce-eager`:
+
+```bash
+rocm/rocm10-chroot env \
+  HSA_OVERRIDE_GFX_VERSION=8.0.3 \
+  ROC_ENABLE_PRE_VEGA=1 \
+  TORCH_BLAS_PREFER_HIPBLASLT=0 \
+  LD_PRELOAD=/opt/rocm/lib/libgfx803_sgemm_shim.so \
+  /opt/venv/bin/vllm serve <hf-model-id> \
+    --dtype float16 \
+    --gpu-memory-utilization 0.80 \
+    --max-model-len 2048 \
+    --enforce-eager \
+    --host 127.0.0.1 \
+    --port 8000
+```
+
+> Lower `--gpu-memory-utilization` (or pause competing GPU services) if sharing the 8 GiB card with another workload.
+
+### ONNX Runtime (`MIGraphXExecutionProvider`)
+
+ONNX Runtime (`1.29.0` + MIGraphX `2.18.0` on `8fdcf7b1`; `1.31.1` on `rocm10.1-gfx803-pr13`) is preinstalled in `/opt/venv` and verified live by [`verify-gfx803.sh`](verify-gfx803.sh) (`MIGraphXExecutionProvider` confirmed active via ORT profiling JSON, `max_err=1.43e-06`).
+
+Minimal smoke test against an existing `.onnx` model (confirming `MIGraphXExecutionProvider` executes without silently falling back to CPU):
+
+```bash
+rocm/rocm10-chroot /opt/venv/bin/python - <<'PY'
+import json, os, tempfile, numpy as np, onnxruntime as ort
+
+print("ORT:", ort.__version__, "Providers:", ort.get_available_providers())
+with tempfile.TemporaryDirectory() as td:
+    so = ort.SessionOptions()
+    so.enable_profiling = True
+    so.profile_file_prefix = os.path.join(td, "ort_prof")
+    sess = ort.InferenceSession("model.onnx", sess_options=so, providers=["MIGraphXExecutionProvider"])
+    feeds = {i.name: np.zeros([d if isinstance(d, int) else 1 for d in i.shape], dtype=np.float32) for i in sess.get_inputs()}
+    _ = sess.run(None, feeds)
+    eps = {e.get("args", {}).get("provider") for e in json.load(open(sess.end_profiling()))}
+    assert "MIGraphXExecutionProvider" in eps, f"Unexpected EPs: {eps}"
+    print("Verified MIGraphXExecutionProvider:", sorted(ep for ep in eps if ep))
+PY
+```
+
+### ComfyUI on ROCm 10.1 Chroot *(Optional Recipe)*
+
+> **Optional recipe**: ComfyUI is not preinstalled in `~/rocm10/rootfs`; this recipe layers it onto the chroot's patched PyTorch 2.14 / MIOpen / rocBLAS stack.
+
+Running ComfyUI inside `rocm10-chroot` avoids multi-hour ROCm 6.4 Docker builds and avoids unpatched ROCm 6.4 kernel/LayerNorm/WGM8/TC-coherence image corruption reported on Polaris GPUs. Create a `--system-site-packages` virtual environment on top of `/opt/venv` so PyPI does not overwrite the rootfs's ROCm `torch*` wheels:
+
+```bash
+# 1. Clone ComfyUI and create a layered venv over /opt/venv
+git clone https://github.com/comfyanonymous/ComfyUI.git ~/ComfyUI
+rocm/rocm10-chroot /opt/venv/bin/python -m venv --system-site-packages ~/comfyui-venv
+
+# 2. Install ComfyUI dependencies while preserving prebuilt torch/torchvision/torchaudio
+rocm/rocm10-chroot bash -euc '
+  grep -Ev "^(torch|torchvision|torchaudio)($|[<>=!~])" ~/ComfyUI/requirements.txt > /tmp/comfy-reqs.txt
+  ~/comfyui-venv/bin/pip install -r /tmp/comfy-reqs.txt
+'
+
+# 3. Launch with --lowvram for 8 GiB Polaris cards
+rocm/rocm10-chroot env \
+  HSA_OVERRIDE_GFX_VERSION=8.0.3 \
+  ROC_ENABLE_PRE_VEGA=1 \
+  TORCH_BLAS_PREFER_HIPBLASLT=0 \
+  LD_PRELOAD=/opt/rocm/lib/libgfx803_sgemm_shim.so \
+  ~/comfyui-venv/bin/python ~/ComfyUI/main.py \
+    --listen 127.0.0.1 \
+    --port 8188 \
+    --lowvram
+```
+
+> Add `--fp32-vae` if a specific checkpoint's VAE produces FP16 NaNs on your model.
+
+---
+
+## 6. Host Diagnostics, Hardware Traps, and Linux Kernel Compatibility
+
+### Linux Kernel Compatibility Matrix (`amdgpu` / `amdkfd` on `gfx803`)
+
+| Kernel Range | Status on Polaris (`gfx803`) | Notes |
+|---|---|---|
+| **`≤ 6.11`** | Working | Stable baseline `amdgpu`/`amdkfd` behavior. |
+| **`6.12.x` (`≥ 6.12.21`)** | Working | LTS branch with Polaris KFD fixes backported by `6.12.21`. |
+| **`6.13` – `6.14`** | **Broken (avoid)** | Known `/dev/kfd` and `/dev/dri` segfault regressions on `gfx803`. |
+| **`≥ 6.15.8`** | Working | `6.13`–`6.14` KFD regression resolved. |
+| **`7.0.0`** | **Working (verified live)** | Verified on `workstation` (`7.0.0-44-generic`) with `GPU_PINNED_MIN_XFER_SIZE=4096` (default in `rocm10-chroot`) or upstream `h2d-staged-copy` (`rocm10.1-gfx803-pr13`). |
+
+- **`cik_event_interrupt` caveat (Linux `≥ 6.14.1`, including `7.x`)**: Upstream `amdkfd` (`cik_event_interrupt.c`) assumes mailbox updates on GFX7/GFX8 without hardware confirmation, which can rarely cause a silent permanent wait in `InterruptSignal::WaitRelaxed()` with an empty `dmesg`.
+
+### PCIe AtomicOps `sysfs` Check
+
+ROCm KFD requires 32-bit and 64-bit PCIe AtomicOps between the GPU and its upstream root port. Check directly via `sysfs`:
+
+```bash
+grep -H '^flags' /sys/class/kfd/kfd/topology/nodes/*/io_links/0/properties
+# Healthy output has bits 2 (0x4, NO_ATOMICS_32_BIT) and 3 (0x8, NO_ATOMICS_64_BIT) clear:
+# e.g., (flags & 12) == 0  ->  flags 1 on workstation
+```
+
+If bit 2 or bit 3 is set, `amdkfd` rejects atomics. On bare metal, inspect BIOS PCIe settings and try a CPU-attached x16 slot; in Proxmox/QEMU VFIO passthrough, pass **only** single-function `.0` with `pcie=1` (see [`../proxmox/README.md`](../proxmox/README.md#2-critical-single-function-0-rule-rocm-kfd-atomicops)).
+
+### VRAM MCLK Ceiling (`pp_dpm_mclk ≤ 1750 MHz`) vs. Mining-VBIOS Instability
+
+Many secondhand RX 570/580 cards carry mining-flashed VBIOSes that push 7 Gbps Hynix VRAM to `2000`–`2100 MHz` with aggressive memory timing straps. Under sustained ROCm compute, marginal VRAM timings trigger intermittent VM faults and unrecoverable `s_waitcnt vmcnt(0)` hangs.
+
+```bash
+cat /sys/class/drm/card*/device/pp_dpm_mclk
+# Stock RX 570 ceiling should be <= 1750Mhz (verified max 1750Mhz on workstation)
+```
+
+If the top DPM state exceeds `1750 MHz`, cap MCLK or flash a stock VBIOS matching your card's exact memory vendor and strap (a mismatched Samsung vs. Hynix strap fails `amdgpu` driver probe with `-22`).
+
+### PCIe ASPM BIOS / Dual-End `setpci` Note
+
+Passing `pcie_aspm=off` on the Linux kernel command line alone can be silently ignored when the motherboard's ACPI FADT withholds OS ASPM control, leaving firmware-programmed L0s/L1 bits enabled in PCIe Link Control.
+
+- **Preferred fix**: disable PCIe ASPM directly in BIOS/UEFI.
+- **Fallback**: if BIOS lacks an ASPM toggle and compute workloads stall, clear bits `0..1` of PCIe Link Control (`CAP_EXP+10.w`) via `setpci` on **both** the GPU endpoint and its upstream CPU PCIe Root Port.
+
+### Multi-GPU / APU iGPU (`HIP_VISIBLE_DEVICES`)
+
+On systems with an integrated AMD APU GPU or multiple GPUs, KFD/HIP can enumerate the wrong device or segfault during agent initialization. Pin workloads explicitly to the Polaris card with `HIP_VISIBLE_DEVICES` (or `ROCR_VISIBLE_DEVICES`), or disable an unused iGPU in BIOS.
+
+### Hung GPU Process Warning (Inspect Before `kill -9`)
+
+If a `gfx803` compute process stalls silently on the GPU, sending `kill -9` immediately can trigger a KFD queue preemption failure (`qcm fence wait loop timeout expired`) that wedges the GPU until a reboot or power cycle. Inspect `rocm-smi`, `journalctl -k`, and process/GPU state before force-killing.
+
+### Why Vulkan Beats HIP for GGUF `llama.cpp` on Polaris
+
+Polaris (GCN 3 / `gfx803`) lacks the `v_dot4` (`dp4a`) and `v_add3_u32` instructions that `llama.cpp`'s quantized HIP/MMQ kernels rely on, forcing multi-instruction `v_mul_i32_i24` software emulation. For GGUF quantized LLM inference on Polaris, Vulkan substantially outperforms HIP; reserve the ROCm 10.1 chroot for FP16/FP32 PyTorch, Triton, MIGraphX/ONNX Runtime, and vLLM workloads.
+
+### Upstream Watchlist
+
+Tracked in [`UPSTREAM.txt`](UPSTREAM.txt) (informational — not yet adopted):
+
+- **`Schaka/rocm-gfx803` Draft PR #10 (ROCm 10.2 bring-up)**: Currently open and unverified on hardware. Future migration impacts to watch include ROCr `__fmm_release` and GTT AQL ring changes (which will likely require rebasing `build-rocr10.sh` and `rocr-r800-addrlib.patch`), MIOpen dropping `gfx803` Winograd and adding a LightGBM solver selector (`MIOPEN_ENABLE_LGBM_SELECTOR=0`), and Triton 3.9 changes.
+- **`Schaka/rocm-gfx803` PR #8 (`torch.topk`)**: Tracks a known ROCm 10.1 / PyTorch 2.14 GPU fault on small FP32 `torch.topk` shapes (such as `[2, 4], k=2`).
