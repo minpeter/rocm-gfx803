@@ -1,70 +1,70 @@
 # Blender 5.2.2 LTS `gfx803` (Workstation / Ubuntu 26.04.1)
 
-Ubuntu 26.04.1 LTS(`workstation`, 커널 7.0, 시스템 ROCm 7.1 공존 환경)의 **Blender 5.2.2 LTS**에서 **래퍼 스크립트나 `LD_LIBRARY_PATH` 없이** AMD Radeon RX 570(`gfx803`, 8GB VRAM)으로 Cycles HIP 및 EEVEE를 렌더링하기 위한 구성입니다.
+Configuration for rendering Cycles HIP and EEVEE on an AMD Radeon RX 570 (`gfx803`, 8GB VRAM) with **Blender 5.2.2 LTS** on Ubuntu 26.04.1 LTS (`workstation`, Linux kernel 7.0, coexisting with system ROCm 7.1) — **with no wrapper script and no `LD_LIBRARY_PATH`**.
 
-기존 `llm-lab` VM 구성(`../README.md`)과 달리, Blender 공식 바이너리의 `DT_RUNPATH: [$ORIGIN/lib]`를 활용해 `$ORIGIN/lib/libamdhip64.so` 심(shim) + 사전 컴파일된 COV4 커널(`kernel_gfx803.fatbin.zst`) + OIDN HIP 플러그인 격리만으로 어떤 진입 경로(`blender`, BlenderMCP, 데스크톱 런처, 서브프로세스)에서 실행해도 자동 동작합니다.
+Unlike the earlier `llm-lab` VM setup (`../README.md`), this leverages the official Blender binary's `DT_RUNPATH: [$ORIGIN/lib]` together with a `$ORIGIN/lib/libamdhip64.so` shim, a precompiled COV4 kernel (`kernel_gfx803.fatbin.zst`), and OIDN HIP plugin isolation so it works automatically from every entry point (`blender`, BlenderMCP, desktop launchers, and subprocesses).
 
-## 파일 구성
+## Files
 
-| 파일 | 설명 |
+| File | Description |
 |---|---|
-| `hip_gfx803_shim.c` | `$ORIGIN/lib/libamdhip64.so` 심 소스. `/opt/rocm-6.4.4` 고정 바인딩, `gfx803` 전용 `major 8 → 10` 보고, `hipModuleOccupancyMaxPotentialBlockSize` `blockSizeLimit` 선행 전달 및 `*gridSize` 일관 재계산 |
-| `rebuild_gfx803.sh` | 심 + `kernel_gfx803.fatbin.zst`(`-mcode-object-version=4 -O3`, 256스레드/84 VGPR) 빌드·ELF 회귀 게이트 검증·OIDN ROCm 7.1 플러그인 격리·원자적(`mv -f`) 설치 스크립트 |
-| `build_info.txt` | 검증된 Blender 5.2.2 LTS(`d13f752e3b9c`) / ROCm 6.4.4 빌드 메타데이터 및 SHA256 기록 |
-| `regression_verify.py` | 32-bit Linear OpenEXR `np.isfinite()` + OIDN 선행 초기화 + `TexCoord`/볼륨/AO/Bevel/SSS/MNEE/Displacement/Hair Motion/Bake 회귀 검증 스크립트 |
-| `bench_suite.py` | Cycles HIP vs CPU 및 EEVEE OpenGL vs Vulkan 벤치마크 스크립트 |
+| `hip_gfx803_shim.c` | Source for the `$ORIGIN/lib/libamdhip64.so` shim. Pins bindings to `/opt/rocm-6.4.4`, reports `major 8 → 10` for `gfx803` only, forwards `blockSizeLimit` to `hipModuleOccupancyMaxPotentialBlockSize`, and recomputes `*gridSize` consistently |
+| `rebuild_gfx803.sh` | Builds the shim and `kernel_gfx803.fatbin.zst` (`-mcode-object-version=4 -O3`, 256 threads / 84 VGPR), runs ELF regression gate checks, isolates the OIDN ROCm 7.1 plugin, and installs atomically (`mv -f`) |
+| `build_info.txt` | Verified Blender 5.2.2 LTS (`d13f752e3b9c`) / ROCm 6.4.4 build metadata and SHA256 checksums |
+| `regression_verify.py` | Regression verification script covering 32-bit Linear OpenEXR `np.isfinite()`, OIDN-first initialization, `TexCoord`, volumes, AO, Bevel, SSS, MNEE, Displacement, Hair Motion, and Bake |
+| `bench_suite.py` | Cycles HIP vs CPU and EEVEE OpenGL vs Vulkan benchmark script |
 
-> 바이너리 아티팩트(`libamdhip64.so`, `kernel_gfx803.fatbin.zst`)는 레포에 포함하지 않습니다. `rebuild_gfx803.sh`로 3분 내에 재현할 수 있습니다.
+> Binary artifacts (`libamdhip64.so`, `kernel_gfx803.fatbin.zst`) are excluded from the repository. They can be reproduced in under 3 minutes using `rebuild_gfx803.sh`.
 
-## 핵심 해결 사항
+## Key Fixes
 
-1. **LLVM 19 COV5 `gfx803` 페이지-0 폴트 근본 원인 확정 및 해결**
-   - ROCm 6.4.4(LLVM 19) 기본 Code Object v5(`amdhsa.version 1.2`)로 `gfx803` 커널을 빌드하면, GCN3에 GFX9+ `src_private_base` 레지스터가 없어 `ccl_device_noinline` 함수(`svm_node_tex_coord`, `volume_estimate_extrema`, `svm_node_closure_bsdf` 등)에서 `implicitarg_ptr` 베이스가 누락되고 아래처럼 0번 페이지를 직접 역참조하는 코드가 생성됩니다:
+1. **LLVM 19 COV5 `gfx803` Page-0 Fault Root-Caused and Fixed**
+   - When building `gfx803` kernels with ROCm 6.4.4 (LLVM 19)'s default Code Object v5 (`amdhsa.version 1.2`), GCN3 lacks the GFX9+ `src_private_base` register, causing `ccl_device_noinline` functions (`svm_node_tex_coord`, `volume_estimate_extrema`, `svm_node_closure_bsdf`, etc.) to drop the `implicitarg_ptr` base and emit a direct page-0 dereference:
      ```asm
      s_mov_b64 s[4:5], 0xc0
      s_load_dword s6, s[4:5], 0x0   ; GPU VM fault at page 0
      ```
-   - **`-mcode-object-version=4`** (`amdhsa.version 1.1`, ELF ABI v2)로 컴파일하면 HSA `queue_ptr` SGPR(`0x44`)에서 private aperture를 정상 로드하여 `0xc0`/`0xc8` 버그가 **0건**이 됩니다. Blender 원본 소스(`ao.h`, `bevel.h`, `raycast.h` 등)를 수정할 필요가 없습니다.
-2. **OIDN 선행 로드 시 시스템 ROCm 7.1 오염 차단**
-   - Ubuntu 26.04 시스템에 `libamdhip64.so.7` / `libhsa-runtime64.so.1.18.0`(ROCm 7.1, `gfx803` doorbell 오류로 실패)이 설치되어 있으며, Blender 번들 `libOpenImageDenoise_device_hip.so.2.5.0`이 `libamdhip64.so.7`을 `DT_NEEDED`로 요구합니다.
-   - Cycles보다 먼저 OIDN이 초기화되면(예: EEVEE 컴포지터 디노이즈) 시스템 ROCm 7.1 HSA가 프로세스 link-map에 먼저 올라와 Cycles HIP이 CPU로 조용히 폴백합니다.
-   - `gfx803`을 어차피 지원하지 않는 `libOpenImageDenoise_device_hip.so*`를 `lib-gfx803/disabled/`로 격리해 초기화 순서와 무관하게 ROCm 7.1 유입을 완전히 차단했습니다.
-3. **Polaris(wave64, 4 SIMD/CU) 커널 튜닝**
-   - `config.h`만 임시 오버라이드해 `GPU_KERNEL_BLOCK_NUM_THREADS=256`, `GPU_KERNEL_MAX_REGISTERS=84`(3 waves/SIMD)로 컴파일했습니다.
-   - `shade_surface` VGPR 스필 `3`개, `shade_volume` VGPR 스필 `56`개, 압축 커널 크기 `961 KiB`.
-   - `block_sizes.h`는 원본(1024)을 유지합니다.
+   - Compiling with **`-mcode-object-version=4`** (`amdhsa.version 1.1`, ELF ABI v2) properly loads the private aperture from the HSA `queue_ptr` SGPR (`0x44`), reducing `0xc0`/`0xc8` faults to **0**. No modifications to upstream Blender sources (`ao.h`, `bevel.h`, `raycast.h`, etc.) are needed.
+2. **Preventing System ROCm 7.1 Contamination When OIDN Initializes First**
+   - Ubuntu 26.04 ships `libamdhip64.so.7` / `libhsa-runtime64.so.1.18.0` (ROCm 7.1, which fails on `gfx803` with doorbell errors), and Blender's bundled `libOpenImageDenoise_device_hip.so.2.5.0` lists `libamdhip64.so.7` in `DT_NEEDED`.
+   - If OIDN initializes before Cycles (e.g., EEVEE compositor denoising), system ROCm 7.1 HSA enters the process link-map first and causes Cycles HIP to silently fall back to CPU.
+   - Isolating `libOpenImageDenoise_device_hip.so*` (which does not support `gfx803` anyway) into `lib-gfx803/disabled/` completely blocks ROCm 7.1 from loading regardless of initialization order.
+3. **Polaris (wave64, 4 SIMD/CU) Kernel Tuning**
+   - Temporarily overrides only `config.h` to compile with `GPU_KERNEL_BLOCK_NUM_THREADS=256` and `GPU_KERNEL_MAX_REGISTERS=84` (3 waves/SIMD).
+   - Results in `3` VGPR spills in `shade_surface`, `56` VGPR spills in `shade_volume`, and a compressed kernel size of `961 KiB`.
+   - Keeps `block_sizes.h` untouched at its upstream value (`1024`).
 
-## 설치 / 재빌드 방법
+## Installation / Rebuild
 
-Blender 5.2.x를 새로 설치하거나 패치 업데이트한 뒤 한 번 실행하면 됩니다:
+Run once after installing or patch-updating Blender 5.2.x:
 
 ```bash
 bash blender/workstation-5.2/rebuild_gfx803.sh "$HOME/.local/opt/blender-5.2"
 ```
 
-Blender 사용자 설정(`userpref.blend`)에서 Cycles 연산 장치는 **HIP (RX 570 단독, CPU 체크 해제)**, EEVEE 백엔드는 **OpenGL (`radeonsi` ACO)** 를 권장합니다. CLI 헤드리스 강제 지정:
+In Blender user preferences (`userpref.blend`), **HIP (RX 570 only, CPU unchecked)** is recommended for Cycles and **OpenGL (`radeonsi` ACO)** for EEVEE. To force HIP in headless CLI mode:
 
 ```bash
 blender -b scene.blend -E CYCLES -o /path/to/out_#### -f 1 -- --cycles-device HIP
 ```
 
-## 회귀 검증 및 벤치마크
+## Regression Verification & Benchmarks
 
 ```bash
-# 전체 회귀 테스트 (OIDN 선행 로드, TexCoord, 불균일 볼륨 unbiased/biased, AO/Bevel/SSS, MNEE/Disp/Hair/Motion, Bake)
+# Full regression suite (OIDN-first init, TexCoord, heterogeneous volume unbiased/biased, AO/Bevel/SSS, MNEE/Disp/Hair/Motion, Bake)
 blender --background --python blender/workstation-5.2/regression_verify.py
 
-# 벤치마크 예시 (960x540 128spp PBR + TexCoord + Glass + SSS)
+# Benchmark example (960x540 128spp PBR + TexCoord + Glass + SSS)
 blender --background --python blender/workstation-5.2/bench_suite.py -- pbr HIP /tmp/pbr_hip.png 128 960 540 false
 ```
 
-측정 환경: Ubuntu 26.04.1 LTS (커널 `7.0.0-44-generic`), Blender 5.2.2 LTS, ROCm 6.4.4, AMD Ryzen Threadripper PRO 3945WX (12c/24t), AMD Radeon RX 570 8GB (`gfx803`). (백그라운드 배치 렌더 3건 동시 실행 중 측정)
+Test environment: Ubuntu 26.04.1 LTS (kernel `7.0.0-44-generic`), Blender 5.2.2 LTS, ROCm 6.4.4, AMD Ryzen Threadripper PRO 3945WX (12c/24t), AMD Radeon RX 570 8GB (`gfx803`). (Measured while 3 background batch renders were running concurrently.)
 
-| 시나리오 | CPU (24T) | HIP `gfx803` (COV4 256/84) | 속도비 | CPU 대비 MAE |
+| Scenario | CPU (24T) | HIP `gfx803` (COV4 256/84) | Speedup | MAE vs CPU |
 |---|---:|---:|---:|---:|
 | PBR + `TexCoord` + Glass + SSS (960×540, 128 spp) | 33.01s | **13.03s** | **2.53×** | 0.002 / 255 |
 | PBR + `TexCoord` + Glass + SSS Full HD (1920×1080, 64 spp + OIDN) | 81.31s | **36.05s** | **2.26×** | 0.003 / 255 |
-| 복합 씬: PBR + 불균일 볼륨 + AO + Bevel (960×540, 64 spp + OIDN) | 34.68s | **21.98s** | **1.58×** | 0.405 / 255 |
+| Complex scene: PBR + heterogeneous volume + AO + Bevel (960×540, 64 spp + OIDN) | 34.68s | **21.98s** | **1.58×** | 0.405 / 255 |
 | EEVEE 960×540 (64 TAA) | OpenGL `radeonsi`: **1.96s** | Vulkan `radv`: 2.51s | OpenGL 1.28× | — |
 
 ## Council Review
