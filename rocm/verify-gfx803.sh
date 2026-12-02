@@ -84,7 +84,7 @@ else warn "PCIe ASPM policy sysfs node unavailable"; fi
 
 if [ -x /opt/rocm/bin/rocminfo ]; then
   rinfo="$(/opt/rocm/bin/rocminfo 2>/dev/null || true)"
-  if printf '%s\n' "$rinfo" | grep -q 'gfx803' && printf '%s\n' "$rinfo" | grep -q 'KERNEL_DISPATCH'; then
+  if [[ "$rinfo" == *gfx803* && "$rinfo" == *KERNEL_DISPATCH* ]]; then
     ok "Host rocminfo: gfx803 agent with KERNEL_DISPATCH"
   else fail "Host rocminfo: gfx803 / KERNEL_DISPATCH not detected"; fi
 else warn "Host /opt/rocm/bin/rocminfo not installed"; fi
