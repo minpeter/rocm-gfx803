@@ -1,0 +1,174 @@
+{
+  "model": "hip_3dgs_v2_absgs_fullres",
+  "dataset": "work/dataset_fullroom_undist",
+  "eval_split": "interval=20 (18 strictly unseen held-out full-room frames, matching heldout_frames.json)",
+  "spirula_18_unseen": {
+    "eval_source": "spirula_zero_lr_colmap",
+    "num_eval_views": 18,
+    "psnr": 26.776,
+    "cc_psnr": 27.393,
+    "al_psnr": 28.131,
+    "alcc_psnr": 28.91,
+    "ssim": 0.9208,
+    "cc_ssim": 0.9214,
+    "alcc_ssim": 0.9287,
+    "l1": 0.03,
+    "n_splats": 416524,
+    "op_lt_005_pct": 10.91,
+    "aniso_gt_10_pct": 25.03,
+    "smax_p99": 0.093,
+    "smax_max": 0.4111
+  },
+  "native_train_and_eval": {
+    "arch": "gfx803",
+    "device": "AMD Radeon RX 570 Series",
+    "final_splats": 416524,
+    "heldout_views": 18,
+    "it_per_sec": 7.227296978530156,
+    "iters": 3500,
+    "ms_per_iter": 138.36431559,
+    "native_heldout_raw_psnr": 27.3100618786282,
+    "native_heldout_raw_ssim": 0.930293106370502,
+    "per_view_native": [
+      {
+        "frame": "f0001_00.jpg",
+        "psnr": 26.325897216796875,
+        "ssim": 0.9244020581245422
+      },
+      {
+        "frame": "f0021_00.jpg",
+        "psnr": 30.170438766479492,
+        "ssim": 0.9581297039985657
+      },
+      {
+        "frame": "f0040_01.jpg",
+        "psnr": 26.838653564453125,
+        "ssim": 0.9495276212692261
+      },
+      {
+        "frame": "f0045_05.jpg",
+        "psnr": 31.93388557434082,
+        "ssim": 0.9801797866821289
+      },
+      {
+        "frame": "f0061_00.jpg",
+        "psnr": 27.778213500976562,
+        "ssim": 0.9428500533103943
+      },
+      {
+        "frame": "f0081_00.jpg",
+        "psnr": 28.468223571777344,
+        "ssim": 0.9191710948944092
+      },
+      {
+        "frame": "f0101_00.jpg",
+        "psnr": 28.504892349243164,
+        "ssim": 0.9470180869102478
+      },
+      {
+        "frame": "f0121_00.jpg",
+        "psnr": 23.775110244750977,
+        "ssim": 0.8838287591934204
+      },
+      {
+        "frame": "f0141_00.jpg",
+        "psnr": 27.50269317626953,
+        "ssim": 0.9401569366455078
+      },
+      {
+        "frame": "f0163_00.jpg",
+        "psnr": 29.046831130981445,
+        "ssim": 0.9428149461746216
+      },
+      {
+        "frame": "f0183_00.jpg",
+        "psnr": 24.51310157775879,
+        "ssim": 0.9036410450935364
+      },
+      {
+        "frame": "f0203_00.jpg",
+        "psnr": 28.255191802978516,
+        "ssim": 0.9267592430114746
+      },
+      {
+        "frame": "f0223_00.jpg",
+        "psnr": 18.414899826049805,
+        "ssim": 0.8583765029907227
+      },
+      {
+        "frame": "f0243_00.jpg",
+        "psnr": 26.71451187133789,
+        "ssim": 0.9417490363121033
+      },
+      {
+        "frame": "f0256_05.jpg",
+        "psnr": 31.921695709228516,
+        "ssim": 0.9690831303596497
+      },
+      {
+        "frame": "f0268_00.jpg",
+        "psnr": 27.630910873413086,
+        "ssim": 0.9101930856704712
+      },
+      {
+        "frame": "f0288_00.jpg",
+        "psnr": 26.75251579284668,
+        "ssim": 0.9308604001998901
+      },
+      {
+        "frame": "f0308_00.jpg",
+        "psnr": 27.033447265625,
+        "ssim": 0.916534423828125
+      }
+    ],
+    "ppisp_lambda": -1.0,
+    "progressive_resolutions": [
+      [
+        530,
+        945
+      ],
+      [
+        796,
+        1418
+      ],
+      [
+        1061,
+        1891
+      ]
+    ],
+    "radius_guard_triggers": 130,
+    "sh_degree": 3,
+    "stage_ms": {
+      "bwd_sel_adam": 114.45152500000002,
+      "loss_ppisp": 6.691282714285714,
+      "proj": 0.45481686081205097,
+      "rast_fwd": 11.159866230828422,
+      "sort_bin": 8.158857039042882
+    },
+    "train_sec": 484.275104565,
+    "train_views": 325,
+    "version": "hip_3dgs_v2_absgs_ppisp_fullres"
+  },
+  "deltas_vs_hip_v1_b3": {
+    "alcc_psnr": 0.727,
+    "cc_psnr": 0.952,
+    "raw_psnr": 1.103,
+    "ssim": 0.0203,
+    "alcc_ssim": 0.0149
+  },
+  "deltas_vs_spirula_ultra": {
+    "alcc_psnr": -0.818,
+    "cc_psnr": 0.67,
+    "raw_psnr": 5.061,
+    "ssim": 0.0236,
+    "alcc_ssim": -0.0048
+  },
+  "deliverables": {
+    "ply": "work/hip_native_v2/hip_native_room_v2.ply",
+    "spz": "deliverables/hip_native_room.spz",
+    "spz_mib": 10.214,
+    "sog": "deliverables/hip_native_room.sog",
+    "sog_mib": 5.089,
+    "compare_png": "deliverables/hip_v2_absgs_compare.png"
+  }
+}
