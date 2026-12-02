@@ -1,0 +1,51 @@
+# Compiled binaries & shared libraries
+*.so
+*.so.*
+*.o
+*.a
+*.out
+*.fatbin
+*.fatbin.zst
+blender/shim/libamdhip64.so
+blender/shim/hip7/libamdhip64.so
+3dgs-hip/prototypes/hip_3dgs_rasterizer
+3dgs-hip/prototypes/hip_3dgs_trainer
+3dgs-hip/native_trainer_v3/hip_3dgs_v3
+3dgs-hip/native_trainer_v3/ply_to_spz
+3dgs-hip/native_trainer_v3/rocm_headers/
+
+# Python / tests / virtualenvs
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+extra_*/
+
+# Secrets, runtime state & logs
+token
+*.token
+*.pid
+*.log
+
+# Large media, weights & 3D outputs
+*.wav
+*.mp3
+*.m4a
+*.mov
+*.MOV
+*.mp4
+*.ply
+*.spz
+*.sog
+*.glb
+*.blend1
+*.safetensors
+*.ckpt
+*.pt
+*.pth
+*.gguf
+*.nemo
+models/
+weights/
+transcripts/
