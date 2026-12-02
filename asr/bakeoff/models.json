@@ -1,0 +1,90 @@
+[
+ {
+  "key": "qwen3_asr_1.7b_ko",
+  "repo": "TeamUNIVA/qwen3_asr_1.7b_ko",
+  "kind": "qwen"
+ },
+ {
+  "key": "qwen3_asr_1.7b_ko_beta",
+  "repo": "TeamUNIVA/qwen3_asr_1.7b_ko_beta",
+  "kind": "qwen"
+ },
+ {
+  "key": "Qwen3-ASR-1.7B",
+  "repo": "Qwen/Qwen3-ASR-1.7B",
+  "kind": "qwen"
+ },
+ {
+  "key": "Qwen3-ASR-0.6B",
+  "repo": "Qwen/Qwen3-ASR-0.6B",
+  "kind": "qwen"
+ },
+ {
+  "key": "whisper-large-v3",
+  "repo": "openai/whisper-large-v3",
+  "kind": "whisper"
+ },
+ {
+  "key": "whisper-large-v3-turbo",
+  "repo": "openai/whisper-large-v3-turbo",
+  "kind": "whisper"
+ },
+ {
+  "key": "whisper-medium",
+  "repo": "openai/whisper-medium",
+  "kind": "whisper"
+ },
+ {
+  "key": "whisper-medium-komixv2",
+  "repo": "seastar105/whisper-medium-komixv2",
+  "kind": "whisper"
+ },
+ {
+  "key": "BuzzASR-korean",
+  "repo": "BuzzASR/korean",
+  "kind": "whisper"
+ },
+ {
+  "key": "whisper-medium-korean-500ksteps",
+  "repo": "PThi35/whisper-medium-korean-500ksteps",
+  "kind": "whisper",
+  "note": "model card is an empty template; training data undocumented"
+ },
+ {
+  "key": "whisper-large-v3-turbo-korean-lqa-1500",
+  "repo": "ryanhan813/whisper-large-v3-turbo-korean-lqa-1500",
+  "kind": "whisper",
+  "note": "model card is an empty template; training data undocumented"
+ },
+ {
+  "key": "SenseVoiceSmall",
+  "repo": "FunAudioLLM/SenseVoiceSmall",
+  "kind": "sensevoice"
+ },
+ {
+  "key": "nemotron-3.5-asr-streaming-0.6b",
+  "repo": "nvidia/nemotron-3.5-asr-streaming-0.6b",
+  "kind": "nemotron"
+ },
+ {
+  "key": "whisper-large-v2",
+  "repo": "openai/whisper-large-v2",
+  "kind": "whisper"
+ },
+ {
+  "key": "whisper-small",
+  "repo": "openai/whisper-small",
+  "kind": "whisper"
+ },
+ {
+  "key": "whisper-small-komixv2",
+  "repo": "seastar105/whisper-small-komixv2",
+  "kind": "whisper"
+ },
+ {
+  "key": "whisper-large-v3-turbo-korean-imtak",
+  "repo": "imTak/whisper_large_v3_turbo_Korean2",
+  "kind": "whisper",
+  "note": "Zeroth + Common Voice 17 fine-tune (not Zeroth-only)"
+ }
+]
