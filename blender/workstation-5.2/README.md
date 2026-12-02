@@ -1,6 +1,6 @@
 # Blender 5.2.2 LTS `gfx803` (Workstation / Ubuntu 26.04.1)
 
-Configuration for rendering Cycles HIP and EEVEE on an AMD Radeon RX 570 (`gfx803`, 8GB VRAM) with **Blender 5.2.2 LTS** on Ubuntu 26.04.1 LTS (`workstation`, Linux kernel 7.0, coexisting with system ROCm 7.1) — **with no wrapper script and no `LD_LIBRARY_PATH`**.
+Configuration for rendering Cycles HIP and EEVEE on AMD Polaris GPUs (`gfx803`: RX 470/480/570/580/590 8GB) on bare-metal Linux or Proxmox VFIO with **Blender 5.2.2 LTS** — **with no wrapper script and no `LD_LIBRARY_PATH`** (verified on Ubuntu 26.04.1 LTS / Linux kernel 7.0 with an RX 570 8GB, coexisting with system ROCm 7.1).
 
 Unlike the earlier `llm-lab` VM setup (`../README.md`), this leverages the official Blender binary's `DT_RUNPATH: [$ORIGIN/lib]` together with a `$ORIGIN/lib/libamdhip64.so` shim, a precompiled COV4 kernel (`kernel_gfx803.fatbin.zst`), and OIDN HIP plugin isolation so it works automatically from every entry point (`blender`, BlenderMCP, desktop launchers, and subprocesses).
 
@@ -66,13 +66,3 @@ Test environment: Ubuntu 26.04.1 LTS (kernel `7.0.0-44-generic`), Blender 5.2.2 
 | PBR + `TexCoord` + Glass + SSS Full HD (1920×1080, 64 spp + OIDN) | 81.31s | **36.05s** | **2.26×** | 0.003 / 255 |
 | Complex scene: PBR + heterogeneous volume + AO + Bevel (960×540, 64 spp + OIDN) | 34.68s | **21.98s** | **1.58×** | 0.405 / 255 |
 | EEVEE 960×540 (64 TAA) | OpenGL `radeonsi`: **1.96s** | Vulkan `radv`: 2.51s | OpenGL 1.28× | — |
-
-## Council Review
-
-Rounds: 2
-
-| Delegate | Round 1 | Round 2 |
-| --- | --- | --- |
-| Claude Opus 5.5 | 7.5/10 | 9/10 |
-| GPT-6.2 Sol | 7/10 | 8.5/10 |
-| Gemini 4 Neon | 5.5/10 | 9.5/10 |
