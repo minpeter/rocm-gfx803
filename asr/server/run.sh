@@ -12,7 +12,7 @@
 #   ASR_*                  Forwarded into the chroot (ASR_MODEL, ASR_BATCH_SIZE, ASR_PORT, ...)
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 APP_DIR="${APP_DIR:-${ASR_APP_DIR:-$SCRIPT_DIR}}"

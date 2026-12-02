@@ -66,7 +66,7 @@ To avoid silent fallback or HSA initialization failure:
 
 ## 2. ROCm 10.1 (`Schaka/rocm-gfx803`) Rootfs + Custom `r800` Addrlib ROCr
 
-For PyTorch 2.x/3D inference, modern `hipcc` (AMD clang 24), MIOpen/rocBLAS/MIOpen-enabled AI stacks, and ROCm 10.1 runtime testing, we run the [`Schaka/rocm-gfx803`](https://github.com/Schaka/rocm-gfx803) Ubuntu 26.04 OCI image unpacked as an unprivileged rootfs (no Docker required).
+For PyTorch 2.x/3D inference, modern `hipcc` (AMD clang 24), rocBLAS/MIOpen-enabled AI stacks, and ROCm 10.1 runtime testing, we run the [`Schaka/rocm-gfx803`](https://github.com/Schaka/rocm-gfx803) Ubuntu 26.04 OCI image unpacked as an unprivileged rootfs (no Docker required).
 
 ### Pulling the Rootfs (`oci_pull.py`)
 

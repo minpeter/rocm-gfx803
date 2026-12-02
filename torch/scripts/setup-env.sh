@@ -6,7 +6,7 @@
 # The venv inherits the rootfs torch/torchvision (a .pth link to /opt/venv) and pins them with the rootfs constraints, so
 # nothing replaces the gfx803 build with an official wheel (those dropped gfx803).
 set -euo pipefail
-here="$(cd "$(dirname "$0")/.." && pwd)"
+here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 venv="$here/${1:-.venv}"
 [ -x "$venv/bin/python" ] || uv venv --python /opt/venv/bin/python "$venv"
 # /opt/venv is itself a venv, so --system-site-packages would expose the base interpreter, not its torch.
