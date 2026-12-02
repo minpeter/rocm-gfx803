@@ -1,3 +1,5 @@
+![rocm-gfx803 — A $50 Polaris card running ROCm 10.1, PyTorch 2.14, Blender 5.2 LTS, and native HIP 3DGS on Radeon RX 570 8GB](assets/hero.png)
+
 # rocm-gfx803
 
 A full 2026 systems-engineering toolkit and workstation stack for a single **$50 AMD Polaris (`gfx803`: RX 470 / 480 / 570 / 580 / 590 8GB)** — running on **bare-metal Linux** or **Proxmox VE VFIO**. By bridging host **ROCm 6.4.4**, a Docker-free **ROCm 10.1** (`Schaka/rocm-gfx803`) chroot with restored `r800` addrlib image support, and **Mesa RADV / `radeonsi` / VA-API**, it unlocks Blender 5.2 Cycles HIP, native HIP 3DGS/2DGS, Triton wave64 `Qwen3-ASR`, GPU-accelerated LLMs, PyTorch 2.14, and shared macOS Tahoe + Android GPU acceleration on one 8 GiB card.
