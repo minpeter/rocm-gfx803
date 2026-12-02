@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+# Verify host and ROCm 10.1 chroot health on AMD Polaris (gfx803).
+# Peak GPU test VRAM stays well under 256 MiB (safe alongside running GPU services).
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+CHROOT_CMD="$SCRIPT_DIR/rocm10-chroot"
+ROCM10_ROOT="${ROCM10_ROOT:-$HOME/rocm10/rootfs}"
+ROCR_R800_LIB="${ROCR_R800_LIB:-$HOME/rocm10/rocr-gfx803/lib}"
+
+HOST_ONLY=0; CHECK_R800=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --host-only)  HOST_ONLY=1 ;;
+    --check-r800) CHECK_R800=1 ;;
+    -h|--help)    echo "Usage: $(basename "$0") [--host-only] [--check-r800]"; exit 0 ;;
+    *)            echo "Unknown flag: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+PASS=0; WARN=0; FAIL=0
+ok()   { PASS=$((PASS + 1)); printf '[PASS] %s\n' "$*"; }
+warn() { WARN=$((WARN + 1)); printf '[WARN] %s\n' "$*"; }
+fail() { FAIL=$((FAIL + 1)); printf '[FAIL] %s\n' "$*"; }
+run_step() {
+  local label="$1" out rc=0; shift
+  out="$("$@" 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ]; then ok "$label: $(printf '%s' "$out" | tail -n 1)"
+  else fail "$label (exit $rc): $(printf '%s' "$out" | tail -n 3 | tr '\n' ' ')"; fi
+}
+
+RUN_START="$(date '+%Y-%m-%d %H:%M:%S')"
+echo "=== Host checks ==="
+krel="$(uname -r)"
+case "$krel" in
+  6.13.*|6.14.*) warn "Kernel $krel: known KFD segfault regressions on gfx803 (use <=6.12 or >=6.15)" ;;
+  7.0.*)         ok "Kernel $krel (rocm10-chroot sets GPU_PINNED_MIN_XFER_SIZE=4096; PR #12/#13 adds h2d-staged-copy)" ;;
+  *)             ok "Kernel $krel" ;;
+esac
+
+if [ -r /dev/kfd ] && [ -w /dev/kfd ] && [ -r /dev/dri/renderD128 ] && [ -w /dev/dri/renderD128 ]; then
+  ok "Device access: /dev/kfd and /dev/dri/renderD128 readable/writable"
+else fail "Device access: missing rw permission on /dev/kfd or /dev/dri/renderD128"; fi
+
+groups_pad=" $(id -Gn) "
+if [[ "$groups_pad" == *" render "* && "$groups_pad" == *" video "* ]]; then
+  ok "Groups: user in render and video"
+else warn "Groups: user should belong to render and video (current: $(id -Gn))"; fi
+
+atomics_found=0
+for link in /sys/class/kfd/kfd/topology/nodes/*/io_links/0/properties; do
+  [ -r "$link" ] || continue; atomics_found=1
+  node_id="$(basename "$(dirname "$(dirname "$(dirname "$link")")")")"
+  flags="$(awk '$1 == "flags" { print $2 }' "$link")"
+  if [ -n "$flags" ] && [ $((flags & 12)) -eq 0 ]; then
+    ok "KFD PCIe AtomicOps (node$node_id): 32-bit & 64-bit enabled (flags=$flags)"
+  else warn "KFD PCIe AtomicOps (node$node_id): atomics restricted (flags=${flags:-unknown})"; fi
+done
+[ "$atomics_found" -eq 1 ] || warn "KFD topology io_links not found under /sys/class/kfd"
+
+drm_found=0
+for dev in /sys/class/drm/card*/device; do
+  [ -r "$dev/mem_info_vram_total" ] || continue
+  drm_found=1; card="$(basename "$(dirname "$dev")")"
+  if [ -r "$dev/pp_dpm_mclk" ]; then
+    max_mclk="$(awk '{ gsub(/[^0-9]/, "", $2); if ($2 + 0 > m) m = $2 + 0 } END { print m + 0 }' "$dev/pp_dpm_mclk")"
+    if [ "$max_mclk" -gt 1750 ]; then warn "VRAM MCLK ($card): max ${max_mclk} MHz > 1750 MHz (mining-VBIOS marginality)"
+    else ok "VRAM MCLK ($card): max ${max_mclk} MHz (<= 1750 MHz)"; fi
+  fi
+  used_b="$(cat "$dev/mem_info_vram_used")"; total_b="$(cat "$dev/mem_info_vram_total")"
+  ok "VRAM ($card): $((used_b / 1048576)) MiB used / $((total_b / 1048576)) MiB total ($(((total_b - used_b) / 1048576)) MiB free)"
+done
+[ "$drm_found" -eq 1 ] || warn "No AMD DRM card with mem_info_vram_total found"
+
+if [ -r /sys/module/pcie_aspm/parameters/policy ]; then
+  aspm_raw="$(cat /sys/module/pcie_aspm/parameters/policy)"
+  aspm_cur="$(printf '%s' "$aspm_raw" | sed -n 's/.*\[\([^]]*\)\].*/\1/p')"
+  case "$aspm_cur" in
+    powersave|powersupersave) warn "PCIe ASPM policy: [$aspm_cur] (consider default/performance if GPU stalls)" ;;
+    *)                        ok "PCIe ASPM policy: [${aspm_cur:-$aspm_raw}]" ;;
+  esac
+else warn "PCIe ASPM policy sysfs node unavailable"; fi
+
+if [ -x /opt/rocm/bin/rocminfo ]; then
+  rinfo="$(/opt/rocm/bin/rocminfo 2>/dev/null || true)"
+  if printf '%s\n' "$rinfo" | grep -q 'gfx803' && printf '%s\n' "$rinfo" | grep -q 'KERNEL_DISPATCH'; then
+    ok "Host rocminfo: gfx803 agent with KERNEL_DISPATCH"
+  else fail "Host rocminfo: gfx803 / KERNEL_DISPATCH not detected"; fi
+else warn "Host /opt/rocm/bin/rocminfo not installed"; fi
+
+if [ -e /usr/lib/x86_64-linux-gnu/libxml2.so.16 ]; then
+  if [ -e /opt/rocm/lib/llvm/lib/libxml2.so.2 ]; then ok "Ubuntu 26.04 libxml2.so.2 shim present"
+  else warn "Ubuntu 26.04 host missing /opt/rocm/lib/llvm/lib/libxml2.so.2 shim"; fi
+fi
+
+if [ "$HOST_ONLY" -eq 0 ] && [ -d "$ROCM10_ROOT/opt/rocm" ] && [ -x "$CHROOT_CMD" ]; then
+  echo "=== ROCm 10.1 chroot checks ==="
+  run_step "PyTorch + SGEMM shim + GEMM/H2D/D2H/Conv2d" "$CHROOT_CMD" env LD_PRELOAD=/opt/rocm/lib/libgfx803_sgemm_shim.so /opt/venv/bin/python - <<'PY'
+import os, torch
+assert os.path.exists("/opt/rocm/lib/libgfx803_sgemm_shim.so") and "libgfx803_sgemm_shim.so" in os.environ.get("LD_PRELOAD", "")
+assert torch.cuda.is_available(), "torch.cuda unavailable"
+dev, archs = torch.cuda.get_device_name(0), torch.cuda.get_arch_list()
+torch.manual_seed(0)
+for m, k, n in [(512, 512, 512), (1024, 1024, 1024), (2048, 2048, 2048), (1024, 64, 1024)]:
+    a, b = torch.randn(m, k), torch.randn(k, n); r32 = a.double() @ b.double()
+    e32 = ((a.cuda() @ b.cuda()).cpu().double() - r32).abs().max().item() / r32.abs().max().item()
+    a16, b16 = a.half(), b.half(); r16 = a16.double() @ b16.double()
+    e16 = ((a16.cuda() @ b16.cuda()).cpu().double() - r16).abs().max().item() / r16.abs().max().item()
+    assert e32 < 1e-4 and e16 < 5e-3, f"GEMM {m}x{k}x{n}: e32={e32} e16={e16}"
+buf = torch.arange(4096, dtype=torch.float32); g = buf.cuda()
+assert torch.equal(g[13:1037].cpu(), buf[13:1037]) and torch.equal(buf[17:1041].cuda().cpu(), buf[17:1041])
+conv, inp = torch.nn.Conv2d(16, 16, 3, padding=1).cuda().eval(), torch.randn(2, 16, 32, 32, device="cuda")
+with torch.no_grad():
+    ref = conv(inp).cpu()
+    for _ in range(5): assert torch.equal(conv(inp).cpu(), ref)
+print(f"torch {torch.__version__} (HIP {torch.version.hip}), {dev} {archs}, GEMM/H2D/D2H/Conv2d OK")
+PY
+
+  run_step "torch.linalg (qr/cholesky/svd)" "$CHROOT_CMD" env LD_PRELOAD=/opt/rocm/lib/libgfx803_sgemm_shim.so /opt/venv/bin/python - <<'PY'
+import torch
+torch.manual_seed(0); x = torch.randn(64, 64, device="cuda")
+q, r = torch.linalg.qr(x); assert torch.allclose(q @ r, x, atol=1e-4, rtol=1e-4)
+spd = x.T @ x + 64.0 * torch.eye(64, device="cuda")
+L = torch.linalg.cholesky(spd); assert torch.allclose(L @ L.T, spd, atol=1e-3, rtol=1e-3)
+u, s, vh = torch.linalg.svd(x); assert torch.allclose(u @ torch.diag(s) @ vh, x, atol=1e-4, rtol=1e-4)
+print("qr, cholesky, svd allclose OK")
+PY
+
+  run_step "Triton FP16 tl.dot" "$CHROOT_CMD" bash -euc '
+    tmp="$(mktemp /tmp/triton_canary_XXXXXX.py)"; trap "rm -f \"$tmp\"" EXIT
+    cat > "$tmp" <<'\''PY'\''
+import torch, triton, triton.language as tl
+@triton.jit
+def dot_k(ap, bp, cp, sam, sak, sbk, sbn, scm, scn, B: tl.constexpr):
+    m, n, k = tl.arange(0, B), tl.arange(0, B), tl.arange(0, B)
+    a, b = tl.load(ap + m[:, None]*sam + k[None, :]*sak), tl.load(bp + k[:, None]*sbk + n[None, :]*sbn)
+    tl.store(cp + m[:, None]*scm + n[None, :]*scn, tl.dot(a, b).to(tl.float16))
+torch.manual_seed(0)
+a, b = torch.randn(32, 32, device="cuda", dtype=torch.float16), torch.randn(32, 32, device="cuda", dtype=torch.float16)
+c = torch.empty_like(a)
+dot_k[(1,)](a, b, c, a.stride(0), a.stride(1), b.stride(0), b.stride(1), c.stride(0), c.stride(1), B=32)
+err = (c.float() - (a.float() @ b.float()).half().float()).abs().max().item()
+assert err < 1e-2, f"triton err={err}"; print(f"triton {triton.__version__} tl.dot FP16 max_err={err:.2e}")
+PY
+    /opt/venv/bin/python "$tmp"'
+
+  run_step "ORT MIGraphXExecutionProvider" "$CHROOT_CMD" /opt/venv/bin/python - <<'PY'
+import json, os, re, tempfile, numpy as np, onnxruntime as ort
+def vi(n):
+    o = bytearray()
+    while n > 0x7F: o.append((n & 0x7F) | 0x80); n >>= 7
+    o.append(n); return bytes(o)
+fv = lambda k, v: vi((k << 3) | 0) + vi(v)
+fb = lambda k, b: (lambda d: vi((k << 3) | 2) + vi(len(d)) + d)(b.encode() if isinstance(b, str) else b)
+ti = lambda n, ds: fb(1, n) + fb(2, fb(1, fv(1, 1) + fb(2, b"".join(fb(1, fv(1, d)) for d in ds))))
+gr = fb(1, fb(1, "A") + fb(1, "B") + fb(2, "Y") + fb(4, "MatMul")) + fb(2, "g") + fb(11, ti("A", [16, 16])) + fb(11, ti("B", [16, 16])) + fb(12, ti("Y", [16, 16]))
+mdl = fv(1, 7) + fb(7, gr) + fb(8, fb(1, "") + fv(2, 13))
+with tempfile.TemporaryDirectory() as td:
+    so = ort.SessionOptions(); so.enable_profiling = True; so.profile_file_prefix = os.path.join(td, "p")
+    sess = ort.InferenceSession(mdl, sess_options=so, providers=["MIGraphXExecutionProvider"])
+    a, b = np.random.default_rng(0).standard_normal((2, 16, 16)).astype(np.float32)
+    y = sess.run(None, {"A": a, "B": b})[0]
+    eps = {e.get("args", {}).get("provider") for e in json.load(open(sess.end_profiling()))}
+    err = float(np.max(np.abs(y - (a @ b))))
+    assert "MIGraphXExecutionProvider" in eps and err < 1e-4, f"eps={eps} err={err}"
+vh = open("/opt/rocm/include/migraphx/version.h").read() if os.path.exists("/opt/rocm/include/migraphx/version.h") else ""
+mgx = ".".join(re.findall(r"MIGRAPHX_VERSION_(?:MAJOR|MINOR|PATCH)\s+(\d+)", vh)) or "unknown"
+print(f"ort {ort.__version__}, MIGraphX {mgx}, EP verified, max_err={err:.2e}")
+PY
+
+  run_step "vLLM import & CLI" "$CHROOT_CMD" bash -euc 'test -x /opt/venv/bin/vllm && /opt/venv/bin/python -c "import vllm; print(f\"vllm {vllm.__version__} (/opt/venv/bin/vllm present)\")"'
+
+  if [ "$CHECK_R800" -eq 1 ]; then
+    if [ -e "$ROCR_R800_LIB/libhsa-runtime64.so.1" ]; then
+      run_step "r800 addrlib image/texture support" "$CHROOT_CMD" env LD_LIBRARY_PATH="$ROCR_R800_LIB" bash -euc '
+        tmp="$(mktemp -d /tmp/r800_probe_XXXXXX)"; trap "rm -rf \"$tmp\"" EXIT
+        cat > "$tmp/p.c" <<'\''C'\''
+#include <stdio.h>
+#include <hip/hip_runtime_api.h>
+int main(void) {
+  int img = 0, tex2d = 0; hipArray_t arr = NULL;
+  hipError_t e1 = hipDeviceGetAttribute(&img, hipDeviceAttributeImageSupport, 0);
+  hipError_t e2 = hipDeviceGetAttribute(&tex2d, hipDeviceAttributeMaxTexture2DWidth, 0);
+  hipChannelFormatDesc d = hipCreateChannelDesc(32, 0, 0, 0, hipChannelFormatKindFloat);
+  hipError_t e3 = hipMallocArray(&arr, &d, 16, 16, hipArrayDefault); if (arr) hipFreeArray(arr);
+  printf("imageSupport=%d maxTex2D=%d hipMallocArray=%d\n", img, tex2d, (int)e3);
+  return (e1 == hipSuccess && img == 1 && e2 == hipSuccess && tex2d > 0 && e3 == hipSuccess) ? 0 : 1;
+}
+C
+        gcc -D__HIP_PLATFORM_AMD__ -I/opt/rocm/include "$tmp/p.c" -L/opt/rocm/lib -Wl,-rpath,/opt/rocm/lib -lamdhip64 -o "$tmp/p" && "$tmp/p"'
+    else fail "r800 addrlib check: $ROCR_R800_LIB/libhsa-runtime64.so.1 not found"; fi
+  fi
+elif [ "$HOST_ONLY" -eq 1 ]; then echo "=== ROCm 10.1 chroot checks skipped (--host-only) ==="
+else warn "ROCm 10.1 chroot skipped: rootfs not found at $ROCM10_ROOT"; fi
+
+echo "=== Kernel log delta ==="
+if klog="$(journalctl -k --since "$RUN_START" --no-pager 2>/dev/null)"; then
+  if printf '%s\n' "$klog" | grep -iE 'amdgpu.*(GPU reset|ring .* timeout|VM fault|page fault|error)' >/dev/null; then
+    fail "New amdgpu errors in journalctl since $RUN_START"
+  else ok "No new amdgpu resets/timeouts/VM faults since $RUN_START"; fi
+elif dmesg >/dev/null 2>&1; then warn "journalctl unavailable; dmesg readable without run-delta filtering"
+else warn "Kernel log unreadable (need adm group or root)"; fi
+printf '=== Summary: %d passed, %d warnings, %d failed ===\n' "$PASS" "$WARN" "$FAIL"
+[ "$FAIL" -eq 0 ]

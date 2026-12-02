@@ -17,13 +17,16 @@ grep -q "^$(id -un):" "$root/etc/passwd" || getent passwd "$(id -un)" | sudo tee
 for g in $(id -Gn); do
   grep -q "^$g:" "$root/etc/group" || getent group "$g" | sudo tee -a "$root/etc/group" >/dev/null
 done
+# Mitigate Linux 7.0 KFD MMU-notifier H2D hangs on 8fdcf7b1 (caller-overridable).
+GPU_PINNED_MIN_XFER_SIZE="${GPU_PINNED_MIN_XFER_SIZE:-4096}"
 # $HOME last and non-recursive: the rootfs sits inside it, so an rbind would copy the binds made just before.
 exec sudo unshare --mount --propagation private -- bash -euc '
-  root=$1 home=$2 cwd=$3 spec=$4 groups=$5; shift 5
+  root=$1 home=$2 cwd=$3 spec=$4 groups=$5 pinned_min_xfer=$6; shift 6
   mount -t proc proc "$root/proc"
   for d in /sys /dev /run /tmp; do mkdir -p "$root$d"; mount --rbind "$d" "$root$d"; done
   mkdir -p "$root$home"; mount --bind "$home" "$root$home"
   exec chroot --userspec="$spec" --groups="$groups" "$root" /usr/bin/env -i HOME="$home" USER="${SUDO_USER:-}" \
     PATH=/opt/rocm/bin:/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 TERM="${TERM:-dumb}" \
+    GPU_PINNED_MIN_XFER_SIZE="$pinned_min_xfer" \
     bash -c "cd \"\$1\" 2>/dev/null || cd; shift; exec \"\$@\"" _ "$cwd" "$@"
-' _ "$root" "$HOME" "$PWD" "$(id -u):$(id -g)" "$(id -G | tr ' ' ',')" "$@"
+' _ "$root" "$HOME" "$PWD" "$(id -u):$(id -g)" "$(id -G | tr ' ' ',')" "$GPU_PINNED_MIN_XFER_SIZE" "$@"
