@@ -6,6 +6,7 @@
 *.out
 *.fatbin
 *.fatbin.zst
+*.rom
 blender/shim/libamdhip64.so
 blender/shim/hip7/libamdhip64.so
 3dgs-hip/prototypes/hip_3dgs_rasterizer

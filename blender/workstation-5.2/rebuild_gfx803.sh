@@ -2,7 +2,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BLENDER_DIR="${1:-/home/<USER>/.local/opt/blender-5.2}"
+BLENDER_DIR="${1:-$HOME/.local/opt/blender-5.2}"
 ROCM_DIR="${ROCM_DIR:-/opt/rocm-6.4.4}"
 SHIM_DIR="$BLENDER_DIR/lib-gfx803"
 SRC_DIR="$BLENDER_DIR/5.2/scripts/addons_core/cycles/source"

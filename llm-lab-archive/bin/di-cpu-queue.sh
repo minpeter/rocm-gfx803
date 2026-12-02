@@ -2,7 +2,7 @@
 # queue-file CPU lane: waits for the first CPU chain, then runs ~/di-cpu-queue.txt line by line
 # (re-read every iteration so lines can be appended while running).
 # line: label|engine-dir(abs or relative to ~/models/hf)|module:Class|threads|extra options
-H=/home/<USER>/models/hf
+H=$HOME/models/hf
 Q=$HOME/di-cpu-queue.txt
 until grep -q CPU-CHAIN-DONE /tmp/di-cpu-chain.log 2>/dev/null; do sleep 60; done
 while :; do

@@ -4,7 +4,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-User=minpeter
+User=<USER>
 SupplementaryGroups=render video
 ExecStart=/home/<USER>/llama.cpp/build/bin/llama-server \
   -m /home/<USER>/models/Qwen3-8B-UD-Q4_K_XL.gguf \

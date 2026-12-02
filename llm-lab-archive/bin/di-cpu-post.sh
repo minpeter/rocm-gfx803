@@ -3,7 +3,7 @@
 # started marker and re-run di-cpu-run.sh with the same line (kit resume = error rows only), then re-score.
 # srv_engine labels get --option timeout=7200 (default 1800 s per request is too short for 27B Q8 on 25k-token rows).
 # Logs to /tmp/di-cpu-post.log.
-H=/home/<USER>/models/hf
+H=$HOME/models/hf
 Q=$HOME/di-cpu-queue.txt
 log() { echo "$(date -u +%FT%TZ) $*" >> /tmp/di-cpu-post.log; }
 n_err() { python3 -c "

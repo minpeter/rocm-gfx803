@@ -1,6 +1,6 @@
 # Proxmox VE Host & VM Config for AMD RX 570 (`gfx803`) VFIO Passthrough
 
-Host VFIO binding, VBIOS image, custom CPU model (`+invtsc`), and QEMU/KVM VM configs for passing through a **PowerColor AMD Radeon RX 570 8GB (Polaris 10 / `gfx803`)** on a **Threadripper PRO 3945WX** Proxmox VE 9.x host (`pve`).
+Host VFIO binding, custom CPU model (`+invtsc`), and sanitized QEMU/KVM VM configs for passing through a **PowerColor AMD Radeon RX 570 8GB (Polaris 10 / `gfx803`)** on a **Threadripper PRO 3945WX** Proxmox VE 9.x host (`pve`).
 
 ## Contents
 
@@ -8,15 +8,16 @@ Host VFIO binding, VBIOS image, custom CPU model (`+invtsc`), and QEMU/KVM VM co
 proxmox/
 ├── README.md                    # VFIO passthrough rules, llm-lab -> workstation migration, +invtsc & AVIC notes
 ├── pve-modprobe.conf            # Host /etc/modprobe.d/ VFIO & blacklist config (1002:67df, 1002:aaf0)
-├── rx570-4100.rom               # Dumped RX 570 VBIOS (/usr/share/kvm/rx570-4100.rom on PVE host)
 ├── pve-cpu-models.conf          # Host /etc/pve/virtual-guest/cpu-models.conf (host-invtsc)
-├── pve-vm-1053-workstation.conf # Active VM 1053 (workstation, Ubuntu 26.04.1 LTS, sanitized sshkeys)
-└── pve-vm-130.conf              # [Retired] Former VM 130 (llm-lab, Ubuntu 24.04)
+├── pve-vm-1053-workstation.conf # Active VM 1053 (workstation, Ubuntu 26.04.1 LTS; MAC/UUID/IP/sshkeys redacted)
+└── pve-vm-130.conf              # [Retired] Former VM 130 (llm-lab, Ubuntu 24.04; MAC/UUID/IP redacted)
 ```
+
+> Vendor VBIOS `.rom` binaries are intentionally omitted from git; dump your own card's VBIOS to `/usr/share/kvm/rx570-4100.rom` on the PVE host.
 
 ---
 
-## 1. Host VFIO Passthrough (`pve-modprobe.conf` & `rx570-4100.rom`)
+## 1. Host VFIO Passthrough (`pve-modprobe.conf` & VBIOS)
 
 On the Proxmox VE host (`pve`):
 
@@ -29,7 +30,7 @@ On the Proxmox VE host (`pve`):
    ```
    - `1002:67df` = AMD Radeon RX 570 (`0000:41:00.0`, GPU)
    - `1002:aaf0` = Ellesmere HDMI Audio (`0000:41:00.1`, kept bound to `vfio-pci` on the host so `snd_hda_intel` does not touch the card)
-2. **Install the dumped VBIOS** (`rx570-4100.rom`) to `/usr/share/kvm/rx570-4100.rom` on the PVE host so OVMF/QEMU cleanly initializes Polaris 10 across VM reboots.
+2. **Dump & install your card's VBIOS** to `/usr/share/kvm/rx570-4100.rom` on the PVE host (e.g. via `echo 1 > /sys/bus/pci/devices/0000:41:00.0/rom && cat /sys/bus/pci/devices/0000:41:00.0/rom > /usr/share/kvm/rx570-4100.rom && echo 0 > /sys/bus/pci/devices/0000:41:00.0/rom`) so OVMF/QEMU cleanly initializes Polaris 10 across VM reboots.
 
 ---
 
