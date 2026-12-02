@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Run Blender with the gfx803 HIP shim: Cycles then lists the Polaris GPU as a HIP device and compiles its kernels
 # for gfx803 with ROCm's hipcc on first use (cached in ~/.cache/cycles/kernels).
-here="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+here="$(cd "$SCRIPT_DIR/.." && pwd)"
+rocm_dir="$(cd "$SCRIPT_DIR/../../rocm" && pwd)"
 ROCM="${ROCM_PATH:-/opt/rocm}"
 BLENDER="${BLENDER:-$HOME/.local/opt/blender-5.2/blender}"
 export LD_LIBRARY_PATH="$here/shim:$ROCM/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -55,18 +57,18 @@ if [ -z "${CYCLES_KERNEL_PATH:-}" ]; then
   fi
 fi
 # Compiler: kernels are built by ROCm 10.1's hipcc (LLVM 24, from the Schaka/rocm-gfx803 rootfs via
-# scripts/rocm10-chroot). Measured on room-wp26 9846 with the 6.4.4 runtime: path tracing 20.65 -> 19.62 s. The
+# ../../rocm/rocm10-chroot). Measured on room-wp26 9846 with the 6.4.4 runtime: path tracing 20.65 -> 19.62 s. The
 # define keeps the two compilers' kernels apart in Cycles' cache (its key does not include the compiler).
 # CYCLES_GFX803_HIPCC=rocm6 or a missing rootfs keeps ROCm 6.4.4's hipcc.
 # (/opt/rocm/bin in the rootfs is an absolute symlink that resolves into the host when seen from outside: check
 # the real core-<version>/bin/hipcc.)
 r10=$(ls "${ROCM10_ROOT:-$HOME/rocm10/rootfs}"/opt/rocm/core-*/bin/hipcc 2>/dev/null | tail -1)
 if [ "${CYCLES_GFX803_HIPCC:-rocm10}" = rocm10 ] && [ -n "$r10" ]; then
-  export PATH="$here/scripts/rocm10-bin:$PATH"
+  export PATH="$rocm_dir/rocm10-bin:$PATH"
   export CYCLES_HIP_EXTRA_CFLAGS="$CYCLES_HIP_EXTRA_CFLAGS -DGFX803_HIPCC_ROCM10"
 fi
 # Runtime: CYCLES_GFX803_RUNTIME=rocm10 runs Blender inside the ROCm 10.1 rootfs on the fork's HIP runtime with a
-# rebuilt ROCr that has gfx8 image support back (scripts/build-rocr10.sh) and the shim built against HIP 7
+# rebuilt ROCr that has gfx8 image support back (../../rocm/build-rocr10.sh) and the shim built against HIP 7
 # (shim/hip7). HSA_DISABLE_FRAGMENT_ALLOCATOR=0 undoes the fork's default (small allocations otherwise lose their
 # 2 MB GPU page fragments: Cycles kernels +18%). See README "ROCm 10.1 런타임".
 # `blender-gfx803 --exec <command> [args]` runs <command> instead of Blender with the same environment, for tools
@@ -80,7 +82,7 @@ else
 fi
 if [ "${CYCLES_GFX803_RUNTIME:-rocm6}" = rocm10 ]; then
   rocr="${ROCR10_PREFIX:-$HOME/rocm10/rocr-gfx803}/lib"
-  [ -e "$rocr/libhsa-runtime64.so.1" ] || { echo "no rebuilt ROCr at $rocr: run scripts/build-rocr10.sh" >&2; exit 1; }
+  [ -e "$rocr/libhsa-runtime64.so.1" ] || { echo "no rebuilt ROCr at $rocr: run rocm/build-rocr10.sh" >&2; exit 1; }
   [ -e "$here/shim/hip7/libamdhip64.so" ] || { echo "no HIP 7 shim: see README (shim/hip7)" >&2; exit 1; }
   # Cycles only checks whether these exist (an empty CYCLES_KERNEL_PATH or CYCLES_HIP_ADAPTIVE_COMPILE still counts),
   # so they are passed only when set.
@@ -88,7 +90,7 @@ if [ "${CYCLES_GFX803_RUNTIME:-rocm6}" = rocm10 ]; then
   [ -n "${CYCLES_HIP_ADAPTIVE_COMPILE:-}" ] && opt+=(CYCLES_HIP_ADAPTIVE_COMPILE="$CYCLES_HIP_ADAPTIVE_COMPILE")
   [ -n "${CYCLES_KERNEL_PATH:-}" ] && opt+=(CYCLES_KERNEL_PATH="$CYCLES_KERNEL_PATH")
   [ -n "${CYCLES_CONCURRENT_STATES_FACTOR:-}" ] && opt+=(CYCLES_CONCURRENT_STATES_FACTOR="$CYCLES_CONCURRENT_STATES_FACTOR")
-  exec "$here/scripts/rocm10-chroot" env LD_LIBRARY_PATH="$here/shim/hip7:$rocr:/opt/rocm/lib" \
+  exec "$rocm_dir/rocm10-chroot" env LD_LIBRARY_PATH="$here/shim/hip7:$rocr:/opt/rocm/lib" \
     HSA_OVERRIDE_GFX_VERSION=8.0.3 ROC_ENABLE_PRE_VEGA=1 HIP_PATH=/opt/rocm \
     HSA_NO_SCRATCH_RECLAIM="$HSA_NO_SCRATCH_RECLAIM" HSA_DISABLE_FRAGMENT_ALLOCATOR="${HSA_DISABLE_FRAGMENT_ALLOCATOR:-0}" \
     "${opt[@]}" CYCLES_HIP_EXTRA_CFLAGS="$CYCLES_HIP_EXTRA_CFLAGS" "${cmd[@]}"

@@ -6,11 +6,11 @@
 # fork's CLR turns image support off ("Image extension queries failed"): Cycles cannot create textures. This script
 # rebuilds the fork's exact ROCr (same rocm-systems commit, same gfx803 patches, in the same order) plus the r800
 # backend copied back from ROCm 6.4.4, and installs it to $PREFIX (the rootfs's own /opt/rocm is left untouched).
-# Use it by putting $PREFIX/lib first on LD_LIBRARY_PATH inside scripts/rocm10-chroot.
+# Use it by putting $PREFIX/lib first on LD_LIBRARY_PATH inside rocm/rocm10-chroot.
 #
-# Usage: scripts/build-rocr10.sh            (work dir ~/rocr-build, prefix ~/rocm10/rocr-gfx803)
+# Usage: rocm/build-rocr10.sh               (work dir ~/rocr-build, prefix ~/rocm10/rocr-gfx803)
 set -euo pipefail
-here="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 W="${WORK:-$HOME/rocr-build}"
 PREFIX="${PREFIX:-$HOME/rocm10/rocr-gfx803}"
 ROCM_SYSTEMS_REF=7da43026e4f2ef7600433c38c820732f7a205d22   # io.rocm.gfx803.pins of the rootfs image
@@ -78,7 +78,7 @@ EOF
 
 # Build inside the 10.1 rootfs: its clang builds the image blit kernels (gfx803 is in their target list) and the
 # result must link against the rootfs's glibc.
-"$here/scripts/rocm10-chroot" bash -euc "
+"$SCRIPT_DIR/rocm10-chroot" bash -euc "
   cd '$W/src10/projects/rocr-runtime'
   rm -rf build
   cmake -S . -B build -G Ninja -DCMAKE_INSTALL_PREFIX='$PREFIX' -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/opt/rocm \
