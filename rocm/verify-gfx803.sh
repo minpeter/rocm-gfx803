@@ -110,7 +110,9 @@ if [ "$HOST_ONLY" -eq 0 ] && [ -d "$ROCM10_ROOT/opt/rocm" ] && [ -x "$CHROOT_CMD
     "ROCM_PATH=/opt/rocm"
   )
   if [ -n "$CHROOT_LD_PRELOAD" ]; then
-    if { sudo -n true 2>/dev/null && sudo -n chroot "$ROCM10_ROOT" /usr/bin/test -f "$CHROOT_LD_PRELOAD" 2>/dev/null; } || { ! sudo -n true 2>/dev/null && [ -f "$ROCM10_ROOT$CHROOT_LD_PRELOAD" ]; }; then
+    if [ -e "$ROCM10_ROOT$CHROOT_LD_PRELOAD" ] \
+      || { [[ "$CHROOT_LD_PRELOAD" == /opt/rocm/lib/* ]] && compgen -G "$ROCM10_ROOT/opt/rocm/core-*/lib/${CHROOT_LD_PRELOAD#/opt/rocm/lib/}" >/dev/null; } \
+      || sudo -n chroot "$ROCM10_ROOT" /usr/bin/test -e "$CHROOT_LD_PRELOAD" 2>/dev/null; then
       chroot_env+=("LD_PRELOAD=$CHROOT_LD_PRELOAD")
     else
       warn "CHROOT_LD_PRELOAD not found in $ROCM10_ROOT: $CHROOT_LD_PRELOAD (running without LD_PRELOAD)"

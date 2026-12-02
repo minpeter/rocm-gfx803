@@ -93,7 +93,9 @@ env_args=(
 )
 
 if [ -n "$CHROOT_LD_PRELOAD" ]; then
-  if { sudo -n true 2>/dev/null && sudo -n chroot "$ROCM10_ROOT" /usr/bin/test -f "$CHROOT_LD_PRELOAD" 2>/dev/null; } || { ! sudo -n true 2>/dev/null && [ -f "$ROCM10_ROOT$CHROOT_LD_PRELOAD" ]; }; then
+  if [ -e "$ROCM10_ROOT$CHROOT_LD_PRELOAD" ] \
+    || { [[ "$CHROOT_LD_PRELOAD" == /opt/rocm/lib/* ]] && compgen -G "$ROCM10_ROOT/opt/rocm/core-*/lib/${CHROOT_LD_PRELOAD#/opt/rocm/lib/}" >/dev/null; } \
+    || sudo -n chroot "$ROCM10_ROOT" /usr/bin/test -e "$CHROOT_LD_PRELOAD" 2>/dev/null; then
     env_args=("LD_PRELOAD=$CHROOT_LD_PRELOAD" "${env_args[@]}")
   fi
 fi

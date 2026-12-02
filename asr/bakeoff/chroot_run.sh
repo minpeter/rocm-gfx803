@@ -29,6 +29,7 @@ fi
 
 PRELOAD=""
 if [ -e "$ROOTFS/opt/rocm/lib/libgfx803_sgemm_shim.so" ] \
+  || compgen -G "$ROOTFS/opt/rocm/core-*/lib/libgfx803_sgemm_shim.so" >/dev/null \
   || sudo -n chroot "$ROOTFS" /usr/bin/test -e /opt/rocm/lib/libgfx803_sgemm_shim.so 2>/dev/null; then
   PRELOAD="LD_PRELOAD=/opt/rocm/lib/libgfx803_sgemm_shim.so"
 fi

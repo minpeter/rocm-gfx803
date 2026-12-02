@@ -32,9 +32,11 @@ fi
 chmod 600 "$TOKEN_FILE"
 
 # The sgemm shim corrects gfx803 fp32 GEMM. fp16 ASR still links rocBLAS.
-# Check host rootfs path first so interactive users without NOPASSWD sudo do not silently lose the shim.
+# Inside the rootfs, /opt/rocm/lib is a chroot-absolute symlink (-> /etc/alternatives/rocm-lib -> /opt/rocm/core-*/lib),
+# so also check $ROOTFS/opt/rocm/core-*/lib on the host to avoid losing the shim without NOPASSWD sudo.
 PRELOAD=""
 if [ -e "$ROOTFS/opt/rocm/lib/libgfx803_sgemm_shim.so" ] \
+  || compgen -G "$ROOTFS/opt/rocm/core-*/lib/libgfx803_sgemm_shim.so" >/dev/null \
   || sudo -n chroot "$ROOTFS" /usr/bin/test -e /opt/rocm/lib/libgfx803_sgemm_shim.so 2>/dev/null; then
   PRELOAD="LD_PRELOAD=/opt/rocm/lib/libgfx803_sgemm_shim.so"
 fi

@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 hf() {  # hf <repo> <file> <dest dir>
   mkdir -p "$3/$(dirname "$2")"
-  [ -s "$3/$2" ] || curl -sfL -C - --retry 20 --retry-all-errors -o "$3/$2.part" "https://huggingface.co/$1/resolve/main/$2" && mv "$3/$2.part" "$3/$2"
+  [ -s "$3/$2" ] || { curl -sfL -C - --retry 20 --retry-all-errors -o "$3/$2.part" "https://huggingface.co/$1/resolve/main/$2" && mv "$3/$2.part" "$3/$2"; }
 }
 apply_patch() {  # apply_patch <git dir> <patch>: applies once, passes if already applied, fails on drift
   if git -C "$1" apply --check "$2" 2>/dev/null; then
