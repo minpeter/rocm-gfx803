@@ -2,7 +2,7 @@
 
 AMD Polaris(gfx803: RX 470/480/570/580/590)에서 PyTorch 모델을 돌리는 프로젝트입니다. 공식 ROCm/PyTorch 휠은 gfx803을 뺐습니다. 이 레포는 커뮤니티 gfx803 빌드 위에서 CUDA 전용 경로를 하나씩 바꿔 이미지→3D 모델 두 개(Idol, TripoSR)를 돌리고, 둘을 비교합니다.
 
-대상 머신: Proxmox VM `llm-lab`(VM 130, Ubuntu 24.04) + RX 570 8GB 패스스루. GPU 패스스루·KFD·ROCm 런타임 준비는 [blender-gfx803](../blender-gfx803) 1~2단계를 따릅니다.
+대상 머신: Proxmox VM `llm-lab`(VM 130, Ubuntu 24.04) + RX 570 8GB 패스스루. GPU 패스스루·KFD·ROCm 런타임 준비는 [blender/](../blender/) 1~2단계를 따릅니다.
 
 ## 진행 상황
 
