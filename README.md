@@ -4,24 +4,24 @@
 
 # rocm-gfx803
 
-A full 2026 systems-engineering toolkit and workstation stack for a single **$50 AMD Polaris (`gfx803`: RX 470 / 480 / 570 / 580 / 590 8GB)** — running on **bare-metal Linux** or **Proxmox VE VFIO**. By bridging host **ROCm 6.4.4**, a Docker-free **ROCm 10.1** (`Schaka/rocm-gfx803`) chroot with restored `r800` addrlib image support, and **Mesa RADV / `radeonsi` / VA-API**, it unlocks Blender 5.2 Cycles HIP, native HIP 3DGS/2DGS, Triton wave64 `Qwen3-ASR`, GPU-accelerated LLMs, PyTorch 2.14, and shared macOS Tahoe + Android GPU acceleration on one 8 GiB card.
+A full 2026 systems-engineering showcase and workstation stack for a single **$50 AMD Polaris (`gfx803`: RX 470 / 480 / 570 / 580 / 590 8 GiB)** — running on **bare-metal Linux** or **Proxmox VE VFIO**. By bridging host **ROCm 6.4.4**, a **ROCm 10.1** OCI chroot (`unshare -m`, no Docker daemon required, pulling `Schaka/rocm-gfx803`) with restored `r800` addrlib image support, and **Mesa RADV / `radeonsi` / VA-API**, it unlocks Blender 5.2 Cycles HIP, native HIP 3DGS/2DGS, Triton wave64 `Qwen3-ASR`, GPU-accelerated LLMs, PyTorch 2.14, and shared macOS Tahoe + Android GPU acceleration on one 8 GiB card.
 
 ## At a Glance — Verified Highlights
 
-| Workload | Engineering Breakthrough | Verified on RX 570 8GB | Module |
+| Workload | Engineering Breakthrough | Verified on RX 570 8 GiB | Module |
 |---|---|---|---|
-| **Blender 5.2.2 LTS Cycles HIP** | `-mcode-object-version=4` (COV4) fix for LLVM 19 page-0 fault, `$ORIGIN/lib` shim, OIDN ROCm 7.1 isolation | **2.53×** vs 24T CPU (`13.03s` vs `33.01s`); **2.26×** at 1080p + OIDN (`36.05s` vs `81.31s`) | [`blender/workstation-5.2/`](blender/workstation-5.2/README.md) |
+| **Blender 5.2.2 LTS Cycles HIP** | `-mcode-object-version=4` (COV4) fix for LLVM 19 page-0 fault, `$ORIGIN/lib` shim, OIDN ROCm 7.1 isolation | **`52.5s`** optical caustics (1600×900, 176 spp + OIDN); **`13.03s`** PBR+Glass+SSS; **`36.05s`** 1080p + OIDN *(2.53× / 2.26× vs contended 24T CPU under 3 bg renders)* | [`blender/workstation-5.2/`](blender/workstation-5.2/README.md) |
 | **Zero-PyTorch Native HIP 3DGS / 2DGS** | Wave64 `__shfl` reductions (64× fewer global atomics), AbsGS, PPISP-lite, 2DGS flat-surfel + 3D hull pruner | **`<760 MiB` VRAM**, **`29.181 dB` ALCC-PSNR**, `9.41 it/s` (`237,444` splats, `6.028 MiB` SPZ) | [`3dgs-hip/`](3dgs-hip/README.md) |
 | **`Qwen3-ASR` (0.6B/1.7B) Triton Wave64 Engine** | Custom Triton FP16 GQA flash-decode (~32× faster) & small-M GEMM/GEMV kernels + BACO reset recovery | **`~199 GB/s`** (~90% peak BW), **`14.3–15.4×` realtime** @ `B=8`, #1 **`2.08%` CER** (17-model bakeoff) | [`asr/`](asr/README.md) |
-| **GPU-Accelerated LLM Serving** | Mesa RADV Vulkan `llama.cpp` (bypassing Polaris `v_dot4` HIP gaps) + Docker-free ROCm 10.1 chroot `vLLM 0.29.0+gfx803` | Full 7B–9B `Q4_K_M` GPU offload + `ik_llama.cpp` hybrid MoE serving | [`llm/`](llm/README.md) |
-| **Docker-Free ROCm 10.1 + PyTorch 2.14** | `oci_pull.py` + `unshare -m` `rocm10-chroot` + 3-file `r800` addrlib patch + `verify-gfx803.sh` + `gfx803_ops` | **`2.2 TFLOPS`** fp16 (`1.3 TFLOPS` fp32), **`16/16`** live checks, `imageSupport=1` | [`rocm/`](rocm/README.md), [`torch/`](torch/README.md) |
+| **GPU-Accelerated LLM Serving** | Mesa RADV Vulkan `llama.cpp` (bypassing Polaris `v_dot4` HIP gaps) + ROCm 10.1 OCI chroot `vLLM 0.29.0+gfx803` | Live `RADV POLARIS10` (Mesa 26.0.8) + `vLLM 0.29.0+gfx803`; 7B–9B `Q4_K_M` offload, `bench-llm.sh` & hybrid MoE | [`llm/`](llm/README.md) |
+| **ROCm 10.1 OCI Chroot + PyTorch 2.14** | `oci_pull.py` + `unshare -m` `rocm10-chroot` (no Docker daemon) + 3-file `r800` addrlib patch + `verify-gfx803.sh` + `gfx803_ops` | **`2.2 TFLOPS`** fp16 (`1.3 TFLOPS` fp32), **`16/16`** live checks, `imageSupport=1` | [`rocm/`](rocm/README.md), [`torch/`](torch/README.md) |
 | **Shared macOS Tahoe + Android GPU** | `macbox`/`reims-vgpu` Linux 7.0 `udmabuf` mTHP guard (`ShmemPmdMapped: 0 kB`) + VA-API + headless Xwayland `-gpu host` | **`14s`** cold boot, **`27.1 fps`** GlassBench (`gt100ms=0`), **`60 fps / 8000 kbps`** VA-API | [`macbox/`](macbox/README.md) |
 
 ![Measured Korean STT and Native HIP 3DGS benchmarks on Radeon RX 570 8 GiB](assets/benchmarks.png)
 
 ## Quick Start
 
-Works directly on **bare-metal Ubuntu 24.04 / 26.04 LTS** or inside a **Proxmox VE VFIO guest** (see [Proxmox VE RX 570 (`gfx803`) Passthrough Quick Notes](#proxmox-ve-rx-570-gfx803-passthrough-quick-notes) if virtualizing):
+Tested on **Ubuntu 24.04 / 26.04 LTS** (bare-metal Linux or inside a **Proxmox VE VFIO guest** — see [Proxmox VE RX 570 (`gfx803`) Passthrough Quick Notes](#proxmox-ve-rx-570-gfx803-passthrough-quick-notes) if virtualizing; `setup-rocm.sh` uses Ubuntu APT):
 
 ```bash
 # 1. Clone the repository
@@ -32,7 +32,7 @@ git clone https://github.com/minpeter/rocm-gfx803.git && cd rocm-gfx803
 # Re-login (or run 'newgrp render') so render/video group access applies
 ./rocm/verify-gfx803.sh --host-only
 
-# 3. Optional: pull the Docker-free ROCm 10.1 chroot, build r800 image support, and run all 16 checks
+# 3. Optional: pull the ROCm 10.1 OCI rootfs (no Docker daemon), build r800 image support, and run all 16 checks
 python3 rocm/oci_pull.py schaka/rocm-migraphx-ort-torch-builder latest-gfx803 ~/rocm10/rootfs \
   && ./rocm/build-rocr10.sh \
   && ./rocm/verify-gfx803.sh --check-r800
@@ -50,7 +50,7 @@ Both renders exercise Cycles features introduced after AMD Polaris OpenCL suppor
 
 | Tier | Modules | What to Expect |
 |---|---|---|
-| **Out-of-the-box reproducible on Polaris 8GB Linux** | [`rocm/`](rocm/README.md), [`blender/workstation-5.2/`](blender/workstation-5.2/README.md), [`llm/`](llm/README.md) | Turnkey scripts for host ROCm 6.4.4 + Docker-free ROCm 10.1 chroot + `r800` addrlib patch + 16-check verifier, Blender 5.2.2 LTS Cycles HIP COV4 setup, and Mesa RADV Vulkan `llama.cpp` + ROCm 10.1 `vLLM` serving. |
+| **Scripted & reproducible on Ubuntu 24.04 / 26.04 Polaris 8 GiB** | [`rocm/`](rocm/README.md), [`blender/workstation-5.2/`](blender/workstation-5.2/README.md), [`llm/`](llm/README.md) | Scripted setup for host ROCm 6.4.4 (Ubuntu APT) + `unshare -m` ROCm 10.1 OCI chroot + `r800` addrlib patch + 16-check verifier, source/script build for Blender 5.2.2 LTS Cycles HIP COV4 (no prebuilt release binaries), and Mesa RADV Vulkan `llama.cpp` + ROCm 10.1 `vLLM` serving. |
 | **Reference engineering blueprints** *(bring your own weights, COLMAP scene, or kernel/host config)* | [`3dgs-hip/`](3dgs-hip/README.md), [`asr/`](asr/README.md), [`torch/`](torch/README.md), [`macbox/`](macbox/README.md), [`proxmox/`](proxmox/README.md) | Working source, custom HIP/Triton kernels, patches, and benchmark harnesses for native HIP 3DGS/2DGS, Triton wave64 `Qwen3-ASR`, `gfx803_ops` & 3D pipelines, Linux 7.0 `udmabuf` `macbox` vGPU, and optional Proxmox VFIO. |
 
 ## Architecture
@@ -98,7 +98,7 @@ flowchart TB
 | Directory | Status | Module Role & Key Components | Docs |
 |---|---|---|---|
 | `proxmox/` | **Active** | Optional Proxmox VE 9.3.0 VFIO single-function `.0` passthrough (`pve-modprobe.conf`), `custom-host-invtsc` CPU model for nested KVM, `kvm_amd.avic=N`, and sanitized reference VM configs. | [proxmox/README.md](proxmox/README.md) |
-| `rocm/` | **Active** | Unified ROCm runtime layer: host ROCm 6.4.4 installer (`setup-rocm.sh` for Ubuntu 24.04/26.04 with ROCm 7.1 coexistence), Docker-free `oci_pull.py` + private-namespace `rocm10-chroot` (with Linux 7.0 H2D hang mitigation), clean-room 3-file `rocr-r800-addrlib.patch` restoring HSA image/texture support, `verify-gfx803.sh`, and kernel/hardware diagnostics. | [rocm/README.md](rocm/README.md) |
+| `rocm/` | **Active** | Unified ROCm runtime layer: host ROCm 6.4.4 installer (`setup-rocm.sh` for Ubuntu 24.04/26.04 with ROCm 7.1 coexistence), `oci_pull.py` + private-namespace `rocm10-chroot` (no Docker daemon, with Linux 7.0 H2D hang mitigation), clean-room 3-file `rocr-r800-addrlib.patch` restoring HSA image/texture support, `verify-gfx803.sh`, and kernel/hardware diagnostics. | [rocm/README.md](rocm/README.md) |
 | `blender/workstation-5.2/` | **Active (Recommended)** | Recommended Blender 5.2+ Cycles HIP stack: zero-wrapper `$ORIGIN/lib` shim, precompiled `-mcode-object-version=4` (`256/84`) kernel fixing the LLVM 19 COV5 page-0 fault, OIDN ROCm 7.1 isolation, and reproducible CPU-vs-HIP render suites. | [blender/workstation-5.2/README.md](blender/workstation-5.2/README.md) |
 | `blender/` | **Active (Wrapper & 5.0 Tools)** | Adaptive `blender-gfx803` wrapper, kernel source tuning, Blender 5.0 Open Data benchmark harness, HIP compute-capability shim (`hipshim.c`), and COV5/ROCm 10.1 debugging notes. | [blender/README.md](blender/README.md) |
 | `3dgs-hip/` | **Active** | Zero-PyTorch native ROCm 6.4.4 HIP 3DGS / 2DGS flat-surfel trainer (wave64 reductions, AbsGS, PPISP-lite, fused SH-rest backward+Adam, SPZ export, and 3D hull pruner), sized to coexist alongside ASR on one 8 GiB card. | [3dgs-hip/README.md](3dgs-hip/README.md) |
@@ -163,13 +163,13 @@ rocm-gfx803/
 
 ## Ecosystem Comparison & Upstream Credits
 
-This repository is a **complementary downstream consumer** of [`Schaka/rocm-gfx803`](https://github.com/Schaka/rocm-gfx803), not a competing ROCm distribution. Credit goes to **`Schaka/rocm-gfx803`** for the foundational upstream ROCm 10.1 / PyTorch 2.14 / Triton / MIGraphX / ONNX Runtime / vLLM compiler & runtime fixes and prebuilt GHCR OCI images — we pull their published image Docker-free via `rocm/oci_pull.py` + `rocm/rocm10-chroot` (and fetch their ROCr patches upstream in `rocm/build-rocr10.sh`) rather than duplicating their CI build pipeline. For users specifically looking for standalone DIY ROCm 6.4.0 Dockerfiles for self-hosted AI web apps (**Ollama + Open WebUI**, **ComfyUI**, **WhisperX**), see [`robertrosenbusch/gfx803_rocm`](https://github.com/robertrosenbusch/gfx803_rocm).
+This repository is a **complementary downstream consumer** of [`Schaka/rocm-gfx803`](https://github.com/Schaka/rocm-gfx803), not a competing ROCm distribution. Credit goes to **`Schaka/rocm-gfx803`** for the foundational upstream ROCm 10.1 / PyTorch 2.14 / Triton / MIGraphX / ONNX Runtime / vLLM compiler & runtime fixes and prebuilt GHCR OCI images — we pull their published OCI rootfs without a Docker daemon via `rocm/oci_pull.py` + `rocm/rocm10-chroot` (`unshare -m`, and fetch their ROCr patches upstream in `rocm/build-rocr10.sh`) rather than duplicating their CI build pipeline. For users specifically looking for standalone DIY ROCm 6.4.0 Dockerfiles for self-hosted AI web apps (**Ollama + Open WebUI**, **ComfyUI**, **WhisperX**), see [`robertrosenbusch/gfx803_rocm`](https://github.com/robertrosenbusch/gfx803_rocm).
 
 | Dimension | [`Schaka/rocm-gfx803`](https://github.com/Schaka/rocm-gfx803) | [`robertrosenbusch/gfx803_rocm`](https://github.com/robertrosenbusch/gfx803_rocm) | `minpeter/rocm-gfx803` (this repo) |
 |---|---|---|---|
-| **Primary Focus** | Prebuilt modern ROCm 10.x compute/AI stack & low-level correctness fixes for RX 460–590 | DIY Dockerfiles for self-hosted AI web apps with zero host ROCm install | End-to-end single-GPU AMD Polaris 8GB (RX 470/480/570/580/590) bare-metal & Proxmox VFIO workstation stack (compute, rendering, AI, virtualized GPU) |
-| **ROCm / Base OS** | **ROCm 10.1.0** (`ubuntu-26.04`; archived `6.4.4` / `7.14`) | **ROCm 6.4.0** (`ubuntu-24.04`; archived `5.4–6.3.4`, experimental `6.4.1`/`7.0`) | Dual runtime: Host **ROCm 6.4.4** (Ubuntu 24.04 / 26.04 LTS, Linux 7.0 + ROCm 7.1 isolation) + **ROCm 10.1** chroot (via Schaka) + Mesa RADV/VA-API |
-| **Packaging** | Prebuilt **GHCR OCI / Docker images** (`docker buildx bake` CI) | **DIY Dockerfiles** (local build ~1–3 h, 40–50 GB disk; no prebuilt registry images) | **Docker-free** host APT script (`setup-rocm.sh`) + `oci_pull.py` + `unshare -m` chroot + native HIP/C/systemd (Docker only for `macbox`) |
+| **Primary Focus** | Prebuilt modern ROCm 10.x compute/AI stack & low-level correctness fixes for RX 460–590 | DIY Dockerfiles for self-hosted AI web apps with zero host ROCm install | End-to-end single-GPU AMD Polaris 8 GiB (RX 470/480/570/580/590) bare-metal & Proxmox VFIO workstation stack (compute, rendering, AI, virtualized GPU) |
+| **ROCm / Base OS** | **ROCm 10.1.0** (`ubuntu-26.04`; archived `6.4.4` / `7.14`) | **ROCm 6.4.0** (`ubuntu-24.04`; archived `5.4–6.3.4`, experimental `6.4.1`/`7.0`) | Dual runtime: Host **ROCm 6.4.4** (Ubuntu 24.04 / 26.04 LTS, Linux 7.0 + ROCm 7.1 isolation) + **ROCm 10.1** OCI chroot (via Schaka) + Mesa RADV/VA-API |
+| **Packaging** | Prebuilt **GHCR OCI / Docker images** (`docker buildx bake` CI) | **DIY Dockerfiles** (local build ~1–3 h, 40–50 GB disk; no prebuilt registry images) | Host Ubuntu APT script (`setup-rocm.sh`) + `oci_pull.py` + `unshare -m` OCI chroot (no Docker daemon) + native HIP/C/systemd (Docker only for `macbox`) |
 | **Runtime & Patches** | Extensive `rocm-systems` fixes (legacy doorbell, TC fence, H2D/D2H staged copies, SDMA `sfence`, 131K AQL ring), `libgfx803_sgemm_shim.so`, Tensile/MIOpen/rocSOLVER fixes, validation suites | Recompiled stock `rocBLAS` (`rocm-6.4.0`) + env overrides (`HSA_OVERRIDE_GFX_VERSION`, `ROC_ENABLE_PRE_VEGA`); no ROCr/MIOpen/Tensile patches | Consumes Schaka's ROCm 10.1 stack + clean-room 3-file **`rocr-r800-addrlib.patch`** (HSA image/texture support), Linux 7.0 H2D mitigation (`GPU_PINNED_MIN_XFER_SIZE=4096`), Blender `$ORIGIN/lib` + COV4, `verify-gfx803.sh` |
 | **PyTorch / Triton / ORT / vLLM** | **PyTorch 2.14** (`torchvision 0.28`, `torchaudio 2.11`), **4 core Triton GCN3 patches**, **MIGraphX**, **ORT `1.29.0`** on `latest-gfx803` (`1.31.1` on PR #13), vendored **vLLM `v0.29.0`**, `llama-cpp-gfx803` packed-`dp4a` patch | **PyTorch 2.6.0** (local wheel build), **Ollama `v0.9.0` + Open WebUI**, `llama.cpp` HIP Dockerfile; no Triton / MIGraphX / ORT / vLLM | Consumes Schaka's **PyTorch 2.14 / ORT / MIGraphX / vLLM** rootfs + **`gfx803_ops`** (`deform_conv2d`, chunked FP16 SDPA) & **custom Triton wave64 FP16 decode/GEMM kernels** |
 | **LLM Serving** | Vendored **vLLM `v0.29.0`** in ROCm 10.1 rootfs + `llama-cpp-gfx803` packed-`dp4a` HIP patch | **Ollama `v0.9.0` + Open WebUI** and `llama.cpp` HIP Dockerfiles (no vLLM) | Mesa RADV Vulkan `llama.cpp` builder/launcher/bench (`llm/`), **ROCm 10.1 chroot `vLLM v0.29.0+gfx803`** launcher, systemd templates, `ik_llama.cpp` hybrid MoE patches & diagnostics (`tools/`) |
