@@ -83,7 +83,7 @@ Idol is pure PyTorch with no custom CUDA extensions. Changes made:
 
 ## Comparison Results (`room-wp26`, 3 Photos, RX 570)
 
-Inputs: crops of `public/photos/9227` (microwave), `9895` (toilet), and `9314` (black cabinet) with backgrounds removed by BiRefNet into one shared RGBA input per object (for the cabinet, the upper-left projector and shelf were removed with `scripts/clean_mask.py`). All renders use identical Blender Cycles lighting and camera (`20°` elevation), aligning each model's input view to `0°` and stepping by `90°` (`bakeoff/finish.sh`).
+Inputs: crops of `public/photos/9227` (microwave), `9895` (toilet), and `9314` (black cabinet) with backgrounds removed by BiRefNet into one shared RGBA input per object (for the cabinet, the upper-left projector and shelf were removed with `scripts/clean_mask.py`). All renders use identical Blender Cycles lighting and camera (`20°` elevation), aligning each model's input view to `0°` and stepping by `90°` ([`bakeoff/summarize_bakeoff.sh`](bakeoff/summarize_bakeoff.sh)).
 
 | Object | Mesh | Time (s) | Triangles | Watertight | IoU (Model Cam) | IoU (Box-Aligned) | IoU (Best of 72 Views) |
 |---|---|---|---|---|---|---|---|

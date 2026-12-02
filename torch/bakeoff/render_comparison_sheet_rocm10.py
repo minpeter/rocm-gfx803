@@ -1,6 +1,6 @@
 """Comparison sheets for the ROCm 10.1 bake-off (Korean labels), from bakeoff/rocm10.py's metrics.json.
 
-  uv run --with pillow python bakeoff/sheet10.py <out_dir> <name>...
+  uv run --with pillow python bakeoff/render_comparison_sheet_rocm10.py <out_dir> <name>...
   -> compare_<name>.png (every model x 4 clay angles), overview.png (every model x object, front view) and,
      when cpu_vs_gpu.json exists, cpu_vs_gpu.png (CPU fp32 reference next to the gfx803 output)
 """

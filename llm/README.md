@@ -13,7 +13,7 @@ Two complementary GPU-accelerated serving paths are provided:
 
 ```text
 llm/
-├── README.md                                  # This guide (Vulkan llama.cpp, ROCm 10.1 vLLM, 8 GiB sizing, patches & archive)
+├── README.md                                  # This guide (Vulkan llama.cpp, ROCm 10.1 vLLM, 8 GiB sizing, patches & tools)
 ├── build-llama-vulkan.sh                      # Builds llama.cpp (-DGGML_VULKAN=ON) & verifies RADV POLARIS10 device enumeration
 ├── run-llama-vulkan.sh                        # OpenAI-compatible Vulkan llama-server launcher tuned for RX 570 8GB
 ├── run-vllm.sh                                # ROCm 10.1 chroot vLLM (v0.29.0+gfx803) OpenAI-compatible launcher
@@ -22,12 +22,10 @@ llm/
 │   ├── llama-vulkan.service.template          # User systemd unit template for Vulkan llama-server
 │   └── vllm-gfx803.service.template           # User systemd unit template for ROCm 10.1 chroot vLLM
 ├── patches/                                   # 6 files: REPOS.txt, ik_llama.cpp/llama.cpp/decision-index patches, dg-readout.cpp
-└── archive/                                   # Curated reusable diagnostic utilities
-    ├── bin/
-    │   ├── gguf-meta.py                       # Zero-dependency GGUF header & KV metadata inspector
-    │   └── hybrid-diag.sh                     # Vulkan hybrid MoE (-ncmoe) sweep & per-op Vulkan perf profiler
-    └── misc/bw/
-        └── stream.c                           # OpenMP STREAM host RAM bandwidth microbenchmark (CPU/hybrid MoE bounds)
+└── tools/                                     # Standalone diagnostic utilities
+    ├── gguf-meta.py                           # Zero-dependency GGUF header & KV metadata inspector
+    ├── hybrid-diag.sh                         # Vulkan hybrid MoE (-ncmoe) sweep & per-op Vulkan perf profiler
+    └── stream.c                               # OpenMP STREAM host RAM bandwidth microbenchmark (CPU/hybrid MoE bounds)
 ```
 
 ---
@@ -185,7 +183,7 @@ The RX 570 provides **8,192 MiB** of GDDR5 VRAM. Match your model class and back
 |---|---|---|---|
 | **Coexistence** (alongside ASR / `macbox` / Blender) | **~1.5 – 2.5 GiB** | **Vulkan `llama.cpp`**: 0.5B–3B dense (`Q4_K_M` / `Q8_0` GGUF)<br>**vLLM FP16**: 0.5B–1.5B | `CTX_SIZE=4096` (`llama.cpp`), or `GPU_MEM_UTIL=0.25–0.30` / `MAX_MODEL_LEN=2048` (`vLLM`) |
 | **Dedicated RX 570** (other GPU services paused) | **~5.0 – 7.0 GiB** | **Vulkan `llama.cpp`**: 7B–9B dense (`Q4_K_M` / `UD-Q4_K_XL` GGUF)<br>**vLLM FP16**: ~3B dense | Full GPU offload `-ngl 99 -fa on`, `CTX_SIZE=8192–16384` (see [`systemd/llama-vulkan.service.template`](systemd/llama-vulkan.service.template)) |
-| **Large Sparse MoE** (26B–35B total, A3B/A4B active) | **System RAM + optional partial GPU offload** | **CPU / Hybrid `ik_llama.cpp`**: `Q4_0` repack (`-rtr`) + fused MoE | 12+ CPU threads, `-rtr -rea off -fa on`, `GGML_VK_VISIBLE_DEVICES=99` for pure CPU or `-ncmoe` selective layer offload (see [`patches/ik_llama.cpp.patch`](patches/ik_llama.cpp.patch) and [`archive/bin/hybrid-diag.sh`](archive/bin/hybrid-diag.sh)) |
+| **Large Sparse MoE** (26B–35B total, A3B/A4B active) | **System RAM + optional partial GPU offload** | **CPU / Hybrid `ik_llama.cpp`**: `Q4_0` repack (`-rtr`) + fused MoE | 12+ CPU threads, `-rtr -rea off -fa on`, `GGML_VK_VISIBLE_DEVICES=99` for pure CPU or `-ncmoe` selective layer offload (see [`patches/ik_llama.cpp.patch`](patches/ik_llama.cpp.patch) and [`tools/hybrid-diag.sh`](tools/hybrid-diag.sh)) |
 
 > Check real-time VRAM availability before loading larger models:
 > ```bash
@@ -209,12 +207,12 @@ The RX 570 provides **8,192 MiB** of GDDR5 VRAM. Match your model class and back
 
 ---
 
-## Curated Diagnostic Utilities (`archive/`)
+## Diagnostic Utilities (`tools/`)
 
-[`archive/`](archive/) retains 3 standalone diagnostic utilities from the earlier Proxmox VE VM 130 (`llm-lab`) bring-up that remain useful for GGUF inspection, Vulkan hybrid MoE tuning, and host memory bandwidth measurement:
+[`tools/`](tools/) provides 3 standalone diagnostic utilities for GGUF inspection, Vulkan hybrid MoE tuning, and host memory bandwidth measurement:
 
 | File | Description |
 |---|---|
-| [`archive/bin/gguf-meta.py`](archive/bin/gguf-meta.py) | Zero-dependency Python GGUF header and key-value metadata inspector (`python3 llm/archive/bin/gguf-meta.py model.gguf`). |
-| [`archive/bin/hybrid-diag.sh`](archive/bin/hybrid-diag.sh) | Vulkan hybrid MoE (`-ncmoe`) parameter sweep and `GGML_VK_PERF_LOGGER=1` per-op timing summary helper. |
-| [`archive/misc/bw/stream.c`](archive/misc/bw/stream.c) | Minimal OpenMP STREAM-style host RAM copy/triad/read microbenchmark (`gcc -O3 -fopenmp stream.c -o stream`) for bounding CPU/hybrid MoE token throughput. |
+| [`tools/gguf-meta.py`](tools/gguf-meta.py) | Zero-dependency Python GGUF header and key-value metadata inspector (`python3 llm/tools/gguf-meta.py model.gguf`). |
+| [`tools/hybrid-diag.sh`](tools/hybrid-diag.sh) | Vulkan hybrid MoE (`-ncmoe`) parameter sweep and `GGML_VK_PERF_LOGGER=1` per-op timing summary helper. |
+| [`tools/stream.c`](tools/stream.c) | Minimal OpenMP STREAM-style host RAM copy/triad/read microbenchmark (`gcc -O3 -fopenmp llm/tools/stream.c -o stream`) for bounding CPU/hybrid MoE token throughput. |

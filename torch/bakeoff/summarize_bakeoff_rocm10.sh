@@ -2,7 +2,7 @@
 # ROCm 10.1 bake-off (lane 3d-bakeoff-rocm10), after the GPU runs (scripts/gpu-queue-7.sh): collect every model's GLB,
 # the same floater cleanup for all, identical Blender clay renders (4-angle turntable) of the cleaned meshes,
 # metrics.json (with bakeoff/rocm10.py's 72-view silhouette IoU) and the comparison sheets in $OUT.
-#   bash bakeoff/finish10.sh          FRONT_<mesh>=<azimuth> overrides a model's front azimuth (Blender z-up frame)
+#   bash bakeoff/summarize_bakeoff_rocm10.sh  FRONT_<mesh>=<azimuth> overrides a model's front azimuth (Blender z-up frame)
 #   COLLECT=0 skips the copies (re-render/re-measure what is already in $OUT)
 set -euo pipefail
 OUT=${OUT:-$HOME/.dori/out/3d-bakeoff-rocm10}
@@ -68,5 +68,5 @@ for side in cpu_ref gpu_check cpu_check; do  # CPU fp32 references and the cross
 done
 [ -d "$OUT/cpu_ref" ] && py "$here/bakeoff/rocm10.py" cpugpu_all "$OUT"
 py "$here/bakeoff/rocm10.py" metrics "$OUT" $NAMES
-py "$here/bakeoff/sheet10.py" "$OUT" $NAMES
+py "$here/bakeoff/render_comparison_sheet_rocm10.py" "$OUT" $NAMES
 echo FINISH10_DONE
