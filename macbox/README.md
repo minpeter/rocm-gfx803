@@ -17,6 +17,7 @@ macbox/
 ├── config/
 │   ├── macbox.env                             # Active host config: 12 vCPU / 16 GiB / macbox.slice / discard=ignore
 │   ├── vm.toml                                # Active VM config (MESA_VK_ENABLE_SUBMIT_THREAD=1, usb-kbd.x-ignore-idle=on)
+│   ├── simlock-host-android.template.json     # Host ~/.simlock/config.json template (workstation-android, Pixel 9 API 35, 60 fps / 6000 kbps)
 │   └── live.conf                              # [Legacy Archive Only] Old -macbox RADV live switches (unused on --upstream)
 ├── guest/
 │   ├── simlock-worker-launch.sh               # Guest LaunchAgent preflight (true monotonic 90s iOS runtime wait + PID-verified safe stale lock cleanup)
@@ -27,6 +28,12 @@ macbox/
     ├── macbox.slice                           # /etc/systemd/system/macbox.slice (top-level CPUWeight=400, IOWeight=500, MemoryLow=18G vs user.slice=100)
     ├── 99-macbox.conf                         # /etc/sysctl.d/99-macbox.conf (vm.max_map_count=2097152)
     ├── macbox.service                         # ~/.config/systemd/user/macbox.service (90s Docker readiness loop + 300s graceful stop)
+    ├── android-gpu-desktop.service            # ~/.config/systemd/user/android-gpu-desktop.service (headless sway + rootless Xwayland :20 on renderD128)
+    ├── mac-sim-idle.service                   # ~/.config/systemd/user/mac-sim-idle.service (shut down idle pool simulators after 15m, SSH master safe)
+    ├── mac-sim-idle.timer                     # ~/.config/systemd/user/mac-sim-idle.timer (every 5m trigger for mac-sim-idle.service)
+    ├── com.callstack.simlock.gateway.service.template   # Template for host ~/.config/systemd/user/com.callstack.simlock.gateway.service
+    ├── com.callstack.simlock.worker.service.template    # Template for host ~/.config/systemd/user/com.callstack.simlock.worker.service
+    ├── com.callstack.simlock.worker-kvm.conf.template   # Drop-in template for worker.service.d/kvm.conf (`sg kvm` ExecStart override for /dev/kvm)
     ├── udmabuf-tmpfiles.conf                  # /etc/tmpfiles.d/udmabuf.conf (reboot-persistent list_limit=16384, size_limit_mb=1024 for CONFIG_UDMABUF=y)
     ├── simlock-port-firewall.sh               # /usr/local/sbin/simlock-port-firewall.sh (iptables -w 5, crash-safe atomic swap, IPv4 lo+docker0, IPv6 lo)
     └── simlock-port-firewall.service          # /etc/systemd/system/simlock-port-firewall.service (Before=docker.service)
@@ -104,9 +111,53 @@ macbox/
 ## Hardware Limits & Architectural Ceilings (Verified on Polaris 10 `gfx803`)
 
 1. **No `VK_EXT_host_image_copy`, `VK_EXT_fragment_shader_interlock`, or `VK_EXT_image_drm_format_modifier`** in Mesa RADV on GFX8/Polaris (`float16=false`, 256 MiB visible VRAM BAR).
-2. **L2 Nested KVM + 4 KiB NPT Pages on Linux 7.0**: Staying on Ubuntu's Linux `7.0` kernel (keeping ROCm KFD / Proxmox stability) uses 4 KiB memfd pages (`MADV_COLLAPSE` skipped until Linux `>= 7.2` or distro backport of `5bf888673e0d`), and Proxmox L1 VM `workstation` currently masks `invtsc` and `kvm_amd.avic=N`.
-   - When an official Ubuntu kernel with `5bf888673e0d` (`>= 7.2`) arrives, 2 MiB huge pages resume automatically without code changes (+10–15% nested NPT efficiency).
+2. **L2 Nested KVM, `+invtsc` Enabled, and 4 KiB NPT Pages on Linux 7.0**:
+   - **`+invtsc` is enabled end-to-end** on Proxmox VE (`../proxmox/pve-cpu-models.conf` / `qm set 1053 --cpu custom-host-invtsc`), exposing `nonstop_tsc` to L1 Ubuntu (`workstation`) and `TSCI` to L2 macOS XNU (`macbox`), and reducing nested `qemu.log` `invtsc` warnings from **`12 → 0`**.
+   - **`kvm_amd.avic=N` remains intentionally off** on the Zen 2 Proxmox host for nested KVM interrupt stability.
+   - **4 KiB memfd NPT on Linux `< 7.2`**: Staying on Ubuntu's Linux `7.0` kernel (keeping ROCm KFD / Proxmox stability) skips `MADV_COLLAPSE` until an official Ubuntu kernel `>= 7.2` (or distro backport of `5bf888673e0d`, tracked in `rocm-gfx803#1`) arrives, at which point 2 MiB huge pages resume automatically without code changes (+10–15% nested NPT efficiency).
    - Exclusive VFIO RX 570 passthrough to macOS (native `AMDRadeonX4000.kext` `0x67DF1002`) would give ~95–100% native Metal, but forfeits simultaneous Linux ROCm 10.1 / Blender HIP / Android Vulkan sharing.
+
+### Verified Concurrency Ceiling & `slim` vs `full` Mode
+
+Measured on **12C/24T Threadripper PRO 3945WX + RX 570 8GB**:
+
+- **Bottleneck order**:
+  1. **CPU** (12 physical cores + nested L2 KVM + `metal2vulkan` command translation) is the **#1 bottleneck**.
+  2. **RX 570 VCE H.264 hardware encoder** at 60 fps is the **#2 bottleneck** under multi-stream load.
+  3. **RAM** (`12.5–13.6 GiB / 16 GiB` free inside the macOS guest) and **VRAM** (`~0.85 GiB / 8 GiB` used) are **NOT** bottlenecks.
+
+| Workload | Verified Practical Concurrency |
+|---|---|
+| iOS `slim` 1x (`402×874`) | **3–4** simulators |
+| iOS `full` 1x (`402×874`) | **2–3** simulators |
+| iOS 3x Retina | **1–2** simulators |
+| Android Pixel 9 API 35 (`-gpu host`) | **4–6** emulators |
+| Combined iOS + Android | **5–6** total devices |
+
+- **`slim` vs `full` mode**: `slim` mode intentionally disables `widgets` (`com.apple.chronod`) to cut background Simulator CPU overhead. Blank home-screen widget boxes in `slim` mode are **expected behavior**, not a GPU or `reims-vgpu` rendering bug; switching a simulator to `full` mode restores Maps/Calendar widgets.
+
+---
+
+## Host Android GPU Acceleration & Simlock Gateway/Worker
+
+In addition to `macbox.service`, the `workstation` host runs the unified Simlock gateway (`0.8.0`), Android worker, GPU-accelerated headless Xwayland display, and idle simulator reaper as user systemd units:
+
+- **`systemd/android-gpu-desktop.service`** (`~/.local/bin/android-gpu-desktop`): Runs a headless `sway` compositor on `/dev/dri/renderD128` (`WLR_BACKENDS=headless`, `WLR_RENDERER=gles2`) with a rootless `Xwayland :20` server so Android emulators launched with `DISPLAY=:20 -gpu host` render on the RX 570 instead of silently falling back to CPU software rendering (never touches a physical monitor).
+- **`systemd/mac-sim-idle.service` + `systemd/mac-sim-idle.timer`**: Fires every 5 minutes and shuts down idle `mac-sim` pool simulators after `MAC_SIM_IDLE_MINUTES=15` (`MAC_SIM_SSH_MASTER=no` ensures systemd never tears down an active SSH ControlMaster shared by agent commands).
+- **`systemd/com.callstack.simlock.gateway.service.template`** & **`systemd/com.callstack.simlock.worker.service.template`**: Clean user unit templates for the host Simlock gateway (`ws://127.0.0.1:4701`) and `workstation-android` worker (configured via `config/simlock-host-android.template.json` with `<SIMLOCK_WORKER_TOKEN>` replaced).
+- **`systemd/com.callstack.simlock.worker-kvm.conf.template`**: Drop-in (`~/.config/systemd/user/com.callstack.simlock.worker.service.d/kvm.conf`) wrapping `ExecStart` with `/usr/bin/sg kvm -c ...` so Android emulators always inherit `/dev/kvm` access even if the `systemd --user` instance started before adding the user to the `kvm` group.
+
+---
+
+## Troubleshooting: Shared RX 570 GPU Reset / RADV IOSurface Stride Corruption
+
+Because the RX 570 (`gfx803`) is shared simultaneously with Linux Vulkan and ROCm KFD workloads, an external heavy GPU workload (such as `spirula`, `brush_app`, or a misbehaving compute/Vulkan shader) can occasionally trigger an `amdgpu ring gfx` timeout and BACO GPU reset.
+
+- **Symptoms**: After an `amdgpu` GPU reset, the already-running `reims-vgpu` / Mesa RADV `POLARIS10` context inside `macbox` can exhibit scanline-corrupted IOSurface stride output and Simlock streaming/command timeouts.
+- **Recovery**: Restart `macbox` cleanly once the GPU reset completes so `reims-vgpu` recreates its Vulkan device and IOSurface pool:
+  ```bash
+  systemctl --user restart macbox.service
+  ```
 
 ---
 
