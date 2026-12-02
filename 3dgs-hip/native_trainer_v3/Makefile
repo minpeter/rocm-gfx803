@@ -1,0 +1,42 @@
+# Native ROCm HIP 3DGS / 2DGS Trainer v3 for AMD Polaris (gfx803)
+# Zero PyTorch / Zero CUDA build using ROCm 6.4.4 hipcc directly.
+#
+# Overridable variables (pass on CLI, e.g. `make OPENSPLAT_VENDOR=/path/to/OpenSplat/vendor`):
+#   HIPCC            - ROCm 6.4.4 hipcc compiler (/opt/rocm-6.4.4/bin/hipcc or /opt/rocm/bin/hipcc)
+#   ARCH             - AMDGPU target architecture (default: gfx803 for Polaris RX 570/580)
+#   OPENSPLAT_VENDOR - Path to OpenSplat's `vendor/` directory providing:
+#                        - tinyglm/   (header-only CUDA/HIP-compatible glm math: tinyglm.hpp)
+#                        - nanoflann/ (header-only KD-tree for k-NN initial scale: nanoflann.hpp)
+#                        - nlohmann/  (header-only JSON I/O: nlohmann/json.hpp)
+#                      Clone from https://github.com/pierotofy/OpenSplat and point to its `vendor/` dir.
+#   ROCM_LOCAL_INC   - Path containing ROCm 6.4.4 `hipcub/` and `rocprim/` headers
+#                      (required by hip_3dgs_v3.hip for DeviceScan & DoubleBuffer DeviceRadixSort).
+#                      If installed system-wide in ROCm 6.4.4, override with `/opt/rocm-6.4.4/include`;
+#                      otherwise extract `hipcub-dev` and `rocprim-dev` 6.4.4 headers into a local dir.
+
+HIPCC            ?= /opt/rocm-6.4.4/bin/hipcc
+ARCH             ?= gfx803
+OPENSPLAT_VENDOR ?= ../../OpenSplat/vendor
+ROCM_LOCAL_INC   ?= ./rocm_headers/opt/rocm-6.4.4/include
+
+CXXFLAGS := -O3 --offload-arch=$(ARCH) -std=c++17 -DUSE_HIP -D__HIP_PLATFORM_AMD__ \
+            -Wno-deprecated-pragma \
+            -I. -I$(ROCM_LOCAL_INC) \
+            -I$(OPENSPLAT_VENDOR)/tinyglm \
+            -I$(OPENSPLAT_VENDOR)/nanoflann \
+            -I$(OPENSPLAT_VENDOR) \
+            -I/usr/include/opencv4
+
+LDFLAGS := -lopencv_core -lopencv_imgcodecs -lopencv_imgproc
+
+TARGET := hip_3dgs_v3
+
+.PHONY: all clean
+
+all: $(TARGET)
+
+$(TARGET): hip_3dgs_v3.hip gsplat_gfx803.cuh colmap_io.hpp
+	$(HIPCC) $(CXXFLAGS) hip_3dgs_v3.hip -o $(TARGET) $(LDFLAGS)
+
+clean:
+	rm -f $(TARGET)
