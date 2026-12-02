@@ -2,7 +2,7 @@
 
 **Zero-PyTorch, Zero-CUDA** native ROCm HIP 3D Gaussian Splatting (3DGS) and 2DGS flat-surfel trainer compiled directly with `/opt/rocm-6.4.4/bin/hipcc -O3 --offload-arch=gfx803` for **AMD Radeon RX 570 8GB (Polaris 10 / `gfx803`, 32 CUs, Wavefront-64)**.
 
-Designed to run full multi-view COLMAP training, finite-difference gradient self-tests, and transmittance-weighted visibility audits within a **`<760 MiB` VRAM budget** so it cleanly coexists on a single RX 570 alongside heavy KFD HIP services (`korean-asr-api`, ~5.6–7.8 GiB).
+Designed to run full multi-view COLMAP training, finite-difference gradient self-tests, and transmittance-weighted visibility audits within a **`<760 MiB` VRAM budget** so it cleanly coexists on a single RX 570 alongside heavy KFD HIP services (`korean-asr-api`, ~5.58–6.47 GiB).
 
 ---
 
@@ -159,6 +159,6 @@ Dataset: 343 undistorted room frames (**325 train / 18 strictly unseen held-out*
 
 ## Known RX 570 Coexistence Caveat (Vulkan 3DGS vs KFD HIP)
 
-On AMD Radeon RX 570 (`gfx803`, 8 GiB VRAM), running **Vulkan-based 3DGS trainers** (`spirula`, `brush_app` via Burn/wgpu) concurrently with a heavy **ROCm KFD HIP workload** (such as `korean-asr-api` holding ~5.6–7.8 GiB VRAM) can trigger `amdgpu ring gfx` timeouts and **BACO GPU resets** (`VRAM is lost due to GPU reset`), tearing down co-resident GPU processes.
+On AMD Radeon RX 570 (`gfx803`, 8 GiB VRAM), running **Vulkan-based 3DGS trainers** (`spirula`, `brush_app` via Burn/wgpu) concurrently with a heavy **ROCm KFD HIP workload** (such as `korean-asr-api` holding ~5.58–6.47 GiB VRAM) can trigger `amdgpu ring gfx` timeouts and **BACO GPU resets** (`VRAM is lost due to GPU reset`), tearing down co-resident GPU processes.
 
 In contrast, this native ROCm HIP trainer (`hip_3dgs_v3`) stays exclusively on the KFD compute path, keeps its working set under **`<760 MiB`** via 2%-slack `GpuBuf` allocations, `hipCUB` DoubleBuffer sorting, fused SH-rest backward+Adam, and dynamic `max_radius` capping, and synchronizes per step (`hipStreamSynchronize(0)`) — allowing sustained multi-thousand-iteration training to coexist cleanly alongside `korean-asr-api` without GPU resets.

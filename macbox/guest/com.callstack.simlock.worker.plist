@@ -7,7 +7,7 @@
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>PATH</key>
-		<string>/Users/dev/.local/bin:/usr/local/bin:/Users/dev/.macbox/bin:/Users/dev/.local/bin:/Users/dev/.local/portable-ruby/current/bin:/Users/dev/.local/share/gem/ruby/3.4.0/bin:/Users/dev/go/bin:/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<string>/Users/dev/.local/bin:/usr/local/bin:/Users/dev/.macbox/bin:/Users/dev/.local/portable-ruby/current/bin:/Users/dev/.local/share/gem/ruby/3.4.0/bin:/Users/dev/go/bin:/usr/local/go/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
 		<key>SIMLOCK_HOME</key>
 		<string>/Users/dev/.simlock</string>
 	</dict>

@@ -2,7 +2,8 @@
 # Zero PyTorch / Zero CUDA build using ROCm 6.4.4 hipcc directly.
 #
 # Overridable variables (pass on CLI, e.g. `make OPENSPLAT_VENDOR=/path/to/OpenSplat/vendor`):
-#   HIPCC            - ROCm 6.4.4 hipcc compiler (/opt/rocm-6.4.4/bin/hipcc or /opt/rocm/bin/hipcc)
+#   ROCM_DIR         - ROCm 6.4.4 installation prefix (default: /opt/rocm-6.4.4)
+#   HIPCC            - ROCm 6.4.4 hipcc compiler (default: $(ROCM_DIR)/bin/hipcc)
 #   ARCH             - AMDGPU target architecture (default: gfx803 for Polaris RX 570/580)
 #   OPENSPLAT_VENDOR - Path to OpenSplat's `vendor/` directory providing:
 #                        - tinyglm/   (header-only CUDA/HIP-compatible glm math: tinyglm.hpp)
@@ -11,13 +12,13 @@
 #                      Clone from https://github.com/pierotofy/OpenSplat and point to its `vendor/` dir.
 #   ROCM_LOCAL_INC   - Path containing ROCm 6.4.4 `hipcub/` and `rocprim/` headers
 #                      (required by hip_3dgs_v3.hip for DeviceScan & DoubleBuffer DeviceRadixSort).
-#                      If installed system-wide in ROCm 6.4.4, override with `/opt/rocm-6.4.4/include`;
-#                      otherwise extract `hipcub-dev` and `rocprim-dev` 6.4.4 headers into a local dir.
+#                      Defaults to `./rocm_headers/opt/rocm-6.4.4/include` if present, otherwise `$(ROCM_DIR)/include`.
 
-HIPCC            ?= /opt/rocm-6.4.4/bin/hipcc
+ROCM_DIR         ?= /opt/rocm-6.4.4
+HIPCC            ?= $(ROCM_DIR)/bin/hipcc
 ARCH             ?= gfx803
-OPENSPLAT_VENDOR ?= ../../OpenSplat/vendor
-ROCM_LOCAL_INC   ?= ./rocm_headers/opt/rocm-6.4.4/include
+OPENSPLAT_VENDOR ?= ../../../OpenSplat/vendor
+ROCM_LOCAL_INC   ?= $(if $(wildcard ./rocm_headers/opt/rocm-6.4.4/include),./rocm_headers/opt/rocm-6.4.4/include,$(ROCM_DIR)/include)
 
 CXXFLAGS := -O3 --offload-arch=$(ARCH) -std=c++17 -DUSE_HIP -D__HIP_PLATFORM_AMD__ \
             -Wno-deprecated-pragma \
@@ -39,4 +40,4 @@ $(TARGET): hip_3dgs_v3.hip gsplat_gfx803.cuh colmap_io.hpp
 	$(HIPCC) $(CXXFLAGS) hip_3dgs_v3.hip -o $(TARGET) $(LDFLAGS)
 
 clean:
-	rm -f $(TARGET)
+	rm -f $(TARGET) ply_to_spz

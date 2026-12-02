@@ -4,16 +4,29 @@
 *.o
 *.a
 *.out
+*.co
 *.fatbin
 *.fatbin.zst
 *.rom
+build/
+build-*/
 blender/shim/libamdhip64.so
 blender/shim/hip7/libamdhip64.so
+blender/tests/smoke
+blender/tests/scratch
+blender/tests/flatpriv
+blender/tests/membench
+blender/tests/soabench
+/hip_3dgs_rasterizer
+/hip_3dgs_trainer
+OpenSplat/
 3dgs-hip/prototypes/hip_3dgs_rasterizer
 3dgs-hip/prototypes/hip_3dgs_trainer
 3dgs-hip/native_trainer_v3/hip_3dgs_v3
 3dgs-hip/native_trainer_v3/ply_to_spz
 3dgs-hip/native_trainer_v3/rocm_headers/
+3dgs-hip/*.bin
+3dgs-hip/**/*.ppm
 
 # Python / tests / virtualenvs
 __pycache__/
@@ -21,6 +34,7 @@ __pycache__/
 .pytest_cache/
 .venv/
 venv/
+torch/.venv*/
 extra_*/
 
 # Secrets, runtime state & logs
@@ -28,8 +42,14 @@ token
 *.token
 *.pid
 *.log
+vllm.env
 
-# Large media, weights & 3D outputs
+# ASR bakeoff runtime outputs
+asr/bakeoff/results/
+asr/bakeoff/dlstate/
+asr/bakeoff/DONE.flag
+
+# Large media, weights, VM images & 3D outputs
 *.wav
 *.mp3
 *.m4a
@@ -47,6 +67,10 @@ token
 *.pth
 *.gguf
 *.nemo
+*.layers/
+*.part
+*.qcow2
+*.fd
 models/
 weights/
 transcripts/
