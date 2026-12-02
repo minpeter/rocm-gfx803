@@ -8,7 +8,9 @@
 # Build from repository root:
 #   docker build -f rocm/Dockerfile -t ghcr.io/minpeter/rocm-gfx803:latest .
 
-ARG BASE_IMAGE=ghcr.io/schaka/rocm-migraphx-ort-torch-builder:latest-gfx803
+# Pinned to Schaka ROCm 10.1 digest (8fdcf7b1 / ROCM_SYSTEMS_REF=7da43026) so future latest-gfx803
+# moves to ROCm 10.2 cannot silently break the r800 ROCr build. Override via --build-arg BASE_IMAGE=...
+ARG BASE_IMAGE=ghcr.io/schaka/rocm-migraphx-ort-torch-builder:rocm10.1-gfx803@sha256:60ac8963d7d43899d242973e1a346233f350816971419f423883a46609b116ca
 ARG ROCM_SYSTEMS_REF=7da43026e4f2ef7600433c38c820732f7a205d22
 ARG FORK_REV=8fdcf7b1305d0cfc6fc8c1fc7b1bfb5f73494e78
 

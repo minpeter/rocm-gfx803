@@ -68,6 +68,8 @@ else fail "Device access: missing rw permission on /dev/kfd or /dev/dri/renderD1
 groups_pad=" $(id -Gn) "
 if [[ "$groups_pad" == *" render "* && "$groups_pad" == *" video "* ]]; then
   ok "Groups: user in render and video"
+elif [ "$(id -u)" -eq 0 ]; then
+  ok "Groups: running as root (direct /dev/kfd and /dev/dri access)"
 else warn "Groups: user should belong to render and video (current: $(id -Gn))"; fi
 
 atomics_found=0
@@ -111,13 +113,24 @@ if [ -x /opt/rocm/bin/rocminfo ]; then
   else fail "Host rocminfo: gfx803 / KERNEL_DISPATCH not detected"; fi
 else warn "Host /opt/rocm/bin/rocminfo not installed"; fi
 
-if [ -e /usr/lib/x86_64-linux-gnu/libxml2.so.16 ]; then
+IN_CONTAINER=0
+if [ "$HOST_ONLY" -eq 0 ] && [ ! -d "$ROCM10_ROOT/opt/rocm" ] && [ -x /opt/venv/bin/python ] && [ -d /opt/rocm ]; then
+  IN_CONTAINER=1
+fi
+
+if [ "$IN_CONTAINER" -eq 0 ] && [ -e /usr/lib/x86_64-linux-gnu/libxml2.so.16 ]; then
   if [ -e /opt/rocm/lib/llvm/lib/libxml2.so.2 ]; then ok "Ubuntu 26.04 libxml2.so.2 shim present"
   else warn "Ubuntu 26.04 host missing /opt/rocm/lib/llvm/lib/libxml2.so.2 shim"; fi
 fi
 
-if [ "$HOST_ONLY" -eq 0 ] && [ -d "$ROCM10_ROOT/opt/rocm" ] && [ -x "$CHROOT_CMD" ]; then
-  echo "=== ROCm 10.1 chroot checks ==="
+if [ "$HOST_ONLY" -eq 0 ] && { [ "$IN_CONTAINER" -eq 1 ] || { [ -d "$ROCM10_ROOT/opt/rocm" ] && [ -x "$CHROOT_CMD" ]; }; }; then
+  if [ "$IN_CONTAINER" -eq 1 ]; then
+    echo "=== ROCm 10.1 container checks ==="
+    rocm_runner=(env)
+  else
+    echo "=== ROCm 10.1 chroot checks ==="
+    rocm_runner=("$CHROOT_CMD" env)
+  fi
   chroot_env=(
     "HSA_OVERRIDE_GFX_VERSION=${HSA_OVERRIDE_GFX_VERSION:-8.0.3}"
     "ROC_ENABLE_PRE_VEGA=${ROC_ENABLE_PRE_VEGA:-1}"
@@ -125,16 +138,17 @@ if [ "$HOST_ONLY" -eq 0 ] && [ -d "$ROCM10_ROOT/opt/rocm" ] && [ -x "$CHROOT_CMD
     "ROCM_PATH=/opt/rocm"
   )
   if [ -n "$CHROOT_LD_PRELOAD" ]; then
-    if [ -e "$ROCM10_ROOT$CHROOT_LD_PRELOAD" ] \
+    if { [ "$IN_CONTAINER" -eq 1 ] && [ -e "$CHROOT_LD_PRELOAD" ]; } \
+      || [ -e "$ROCM10_ROOT$CHROOT_LD_PRELOAD" ] \
       || { [[ "$CHROOT_LD_PRELOAD" == /opt/rocm/lib/* ]] && compgen -G "$ROCM10_ROOT/opt/rocm/core-*/lib/${CHROOT_LD_PRELOAD#/opt/rocm/lib/}" >/dev/null; } \
-      || sudo -n chroot "$ROCM10_ROOT" /usr/bin/test -e "$CHROOT_LD_PRELOAD" 2>/dev/null; then
+      || { [ "$IN_CONTAINER" -eq 0 ] && sudo -n chroot "$ROCM10_ROOT" /usr/bin/test -e "$CHROOT_LD_PRELOAD" 2>/dev/null; }; then
       chroot_env+=("LD_PRELOAD=$CHROOT_LD_PRELOAD")
     else
-      warn "CHROOT_LD_PRELOAD not found in $ROCM10_ROOT: $CHROOT_LD_PRELOAD (running without LD_PRELOAD)"
+      warn "CHROOT_LD_PRELOAD not found: $CHROOT_LD_PRELOAD (running without LD_PRELOAD)"
     fi
   fi
 
-  run_step "PyTorch + SGEMM shim + GEMM/H2D/D2H/Conv2d" "$CHROOT_CMD" env "${chroot_env[@]}" /opt/venv/bin/python - <<'PY'
+  run_step "PyTorch + SGEMM shim + GEMM/H2D/D2H/Conv2d" "${rocm_runner[@]}" "${chroot_env[@]}" /opt/venv/bin/python - <<'PY'
 import os, torch
 preload = os.environ.get("LD_PRELOAD", "")
 assert not preload or os.path.exists(preload), f"LD_PRELOAD missing: {preload}"
@@ -161,7 +175,7 @@ with torch.no_grad():
 print(f"torch {torch.__version__} (HIP {torch.version.hip}), {dev} {archs}, {len(shapes)} GEMM shapes/H2D/D2H/Conv2d OK")
 PY
 
-  run_step "PyTorch LayerNorm & RMSNorm (fp32/fp16, 64..1280)" "$CHROOT_CMD" env "${chroot_env[@]}" /opt/venv/bin/python - <<'PY'
+  run_step "PyTorch LayerNorm & RMSNorm (fp32/fp16, 64..1280)" "${rocm_runner[@]}" "${chroot_env[@]}" /opt/venv/bin/python - <<'PY'
 import torch, torch.nn.functional as F
 torch.manual_seed(0)
 max_e32, max_e16 = 0.0, 0.0
@@ -185,8 +199,8 @@ for w in (64, 320, 640, 768, 1024, 1280):
 print(f"LayerNorm & RMSNorm 64..1280 OK (max_fp32={max_e32:.2e}, max_fp16={max_e16:.2e})")
 PY
 
-  run_step "Interleaved Conv2d switching & sort-TopK" "$CHROOT_CMD" env "${chroot_env[@]}" /opt/venv/bin/python - <<'PY'
-import torch, torch.nn as nn
+  run_step "Interleaved Conv2d switching & sort-TopK" "${rocm_runner[@]}" "${chroot_env[@]}" /opt/venv/bin/python - <<'PY'
+import sys, torch, torch.nn as nn
 torch.manual_seed(42)
 # 1. Interleaved Conv2d/ConvTranspose2d state-poisoning probe (MIOpen coherence across 50 switches).
 monitor = nn.Conv2d(64, 64, 1).cuda().eval()
@@ -217,10 +231,18 @@ for shape, k, dim in (((2, 4), 2, -1), ((8, 64), 5, -1), ((32000,), 50, 0)):
     d = dim % x.ndim
     gv, gi = sv.narrow(d, 0, k).cpu(), si.narrow(d, 0, k).cpu()
     assert torch.equal(gv, rv) and torch.equal(torch.gather(x, d, gi), rv), f"sort-topk mismatch {shape}"
-print(f"50x interleaved Conv2d max_drift={max_drift:.2e}, sort-TopK parity OK")
+# 3. If gfx803_ops autoload is active (turnkey image), verify direct torch.topk([2, 4], 2) succeeds on GPU!
+extra = ""
+if "gfx803_ops" in sys.modules:
+    x = torch.randn(2, 4)
+    rv, ri = torch.topk(x, 2, dim=-1)
+    gv, gi = torch.topk(x.cuda(), 2, dim=-1)
+    assert torch.equal(gv.cpu(), rv) and torch.equal(gi.cpu(), ri)
+    extra = ", gfx803_ops autoload torch.topk OK"
+print(f"50x interleaved Conv2d max_drift={max_drift:.2e}, sort-TopK parity OK{extra}")
 PY
 
-  run_step "torch.linalg (qr/cholesky/svd)" "$CHROOT_CMD" env "${chroot_env[@]}" /opt/venv/bin/python - <<'PY'
+  run_step "torch.linalg (qr/cholesky/svd)" "${rocm_runner[@]}" "${chroot_env[@]}" /opt/venv/bin/python - <<'PY'
 import torch
 torch.manual_seed(0); x = torch.randn(64, 64, device="cuda")
 q, r = torch.linalg.qr(x); assert torch.allclose(q @ r, x, atol=1e-4, rtol=1e-4)
@@ -231,7 +253,7 @@ print("qr, cholesky, svd allclose OK")
 PY
 
   # shellcheck disable=SC2016
-  run_step "Triton FP16 tl.dot" "$CHROOT_CMD" env "${chroot_env[@]}" bash -euc '
+  run_step "Triton FP16 tl.dot" "${rocm_runner[@]}" "${chroot_env[@]}" bash -euc '
     tmp="$(mktemp /tmp/triton_canary_XXXXXX.py)"; trap "rm -f \"$tmp\"" EXIT
     cat > "$tmp" <<'\''PY'\''
 import torch, triton, triton.language as tl
@@ -249,7 +271,7 @@ assert err < 1e-2, f"triton err={err}"; print(f"triton {triton.__version__} tl.d
 PY
     /opt/venv/bin/python "$tmp"'
 
-  run_step "ORT MIGraphXExecutionProvider" "$CHROOT_CMD" env "${chroot_env[@]}" /opt/venv/bin/python - <<'PY'
+  run_step "ORT MIGraphXExecutionProvider" "${rocm_runner[@]}" "${chroot_env[@]}" /opt/venv/bin/python - <<'PY'
 import json, os, re, tempfile, numpy as np, onnxruntime as ort
 def vi(n):
     o = bytearray()
@@ -273,18 +295,20 @@ mgx = ".".join(re.findall(r"MIGRAPHX_VERSION_(?:MAJOR|MINOR|PATCH)\s+(\d+)", vh)
 print(f"ort {ort.__version__}, MIGraphX {mgx}, EP verified, max_err={err:.2e}")
 PY
 
-  run_step "vLLM import & CLI" "$CHROOT_CMD" env "${chroot_env[@]}" bash -euc 'test -x /opt/venv/bin/vllm && /opt/venv/bin/python -c "import vllm; print(f\"vllm {vllm.__version__} (/opt/venv/bin/vllm present)\")"'
+  run_step "vLLM import & CLI" "${rocm_runner[@]}" "${chroot_env[@]}" bash -euc 'test -x /opt/venv/bin/vllm && /opt/venv/bin/python -c "import vllm; print(f\"vllm {vllm.__version__} (/opt/venv/bin/vllm present)\")"'
 
   if [ "$CHECK_R800" -eq 1 ]; then
     r800_dir=""
-    if [ -e "$ROCM10_ROOT/opt/rocr-r800/lib/libhsa-runtime64.so.1" ]; then
+    if [ "$IN_CONTAINER" -eq 1 ] && [ -e /opt/rocr-r800/lib/libhsa-runtime64.so.1 ]; then
+      r800_dir="/opt/rocr-r800/lib"
+    elif [ -e "$ROCM10_ROOT/opt/rocr-r800/lib/libhsa-runtime64.so.1" ]; then
       r800_dir="/opt/rocr-r800/lib"
     elif [ -e "$ROCR_R800_LIB/libhsa-runtime64.so.1" ]; then
       r800_dir="$ROCR_R800_LIB"
     fi
     if [ -n "$r800_dir" ]; then
       # shellcheck disable=SC2016
-      run_step "r800 addrlib image/texture support" "$CHROOT_CMD" env \
+      run_step "r800 addrlib image/texture support" "${rocm_runner[@]}" \
         HSA_OVERRIDE_GFX_VERSION="${HSA_OVERRIDE_GFX_VERSION:-8.0.3}" \
         ROC_ENABLE_PRE_VEGA="${ROC_ENABLE_PRE_VEGA:-1}" \
         ROCM_PATH=/opt/rocm \
@@ -327,6 +351,8 @@ if klog="$(journalctl -k --since "$RUN_START" --no-pager 2>/dev/null)"; then
   if printf '%s\n' "$klog" | grep -iE 'amdgpu.*(GPU reset|ring .* timeout|VM fault|page fault|error)' >/dev/null; then
     fail "New amdgpu errors in journalctl since $RUN_START"
   else ok "No new amdgpu resets/timeouts/VM faults since $RUN_START"; fi
+elif [ "$IN_CONTAINER" -eq 1 ]; then
+  printf '[INFO] Kernel log delta skipped inside container (run journalctl -k on host)\n'
 elif dmesg >/dev/null 2>&1; then warn "journalctl unavailable; dmesg readable without run-delta filtering"
 else warn "Kernel log unreadable (need adm group or root)"; fi
 printf '=== Summary: %d passed, %d warnings, %d failed ===\n' "$PASS" "$WARN" "$FAIL"

@@ -1,0 +1,47 @@
+name: Hardware Verification Report (gfx803)
+description: Submit a verify-gfx803.sh --json receipt to add your Polaris GPU / Linux kernel to the compatibility matrix.
+title: "[Hardware Report] <GPU model> on <OS / Kernel>"
+labels: ["hardware-report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Run the verifier on your Polaris (`gfx803`) system and paste the JSON receipt below:
+        ```bash
+        # Docker:
+        docker run --rm --device=/dev/kfd --device=/dev/dri --group-add=video --group-add=render \
+          ghcr.io/minpeter/rocm-gfx803:latest verify-gfx803 --check-r800 --json -
+        # Or bare-metal / chroot:
+        ./rocm/verify-gfx803.sh --check-r800 --json -
+        ```
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU Model & VRAM
+      placeholder: "e.g., Radeon RX 580 8 GiB (stock VBIOS) or RX 480 8 GiB"
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Deployment Mode
+      options:
+        - "Docker (ghcr.io/minpeter/rocm-gfx803)"
+        - "Docker-free chroot (rocm/rocm-run)"
+        - "Host ROCm 6.4.4 only (--host-only)"
+        - "Proxmox VE / KVM VFIO guest"
+    validations:
+      required: true
+  - type: textarea
+    id: receipt
+    attributes:
+      label: verify-gfx803 --json Receipt
+      description: Paste the full JSON output from verify-gfx803.sh --json -
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes (Optional)
+      description: Motherboard PCIe Atomics quirks, VBIOS MCLK, workloads tested (ComfyUI, vLLM, Blender, etc.)

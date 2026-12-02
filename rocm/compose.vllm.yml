@@ -1,0 +1,42 @@
+# 1-Click OpenAI-Compatible vLLM 0.29.0+gfx803 on AMD Polaris (gfx803)
+# Usage:
+#   VLLM_MODEL=Qwen/Qwen2.5-3B-Instruct docker compose -f rocm/compose.vllm.yml up
+# OpenAI API endpoint: http://127.0.0.1:8000/v1
+
+services:
+  vllm:
+    image: ghcr.io/minpeter/rocm-gfx803:latest
+    container_name: gfx803-vllm
+    restart: unless-stopped
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    group_add:
+      - video
+      - render
+    ipc: host
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      PYTHONPATH: "/opt/rocm/share/amd_smi"
+      VLLM_USE_TRITON_FLASH_ATTN: "0"
+      HF_TOKEN: "${HF_TOKEN:-}"
+      VLLM_MODEL: "${VLLM_MODEL:-Qwen/Qwen2.5-3B-Instruct}"
+      VLLM_MAX_MODEL_LEN: "${VLLM_MAX_MODEL_LEN:-4096}"
+      VLLM_GPU_MEM: "${VLLM_GPU_MEM:-0.85}"
+    volumes:
+      - hf_cache:/root/.cache/huggingface
+    command:
+      - bash
+      - -euc
+      - |
+        exec /opt/venv/bin/vllm serve "$${VLLM_MODEL}" \
+          --dtype float16 \
+          --gpu-memory-utilization "$${VLLM_GPU_MEM}" \
+          --max-model-len "$${VLLM_MAX_MODEL_LEN}" \
+          --enforce-eager \
+          --host 0.0.0.0 \
+          --port 8000
+
+volumes:
+  hf_cache:

@@ -1,0 +1,45 @@
+# 1-Click ComfyUI on AMD Polaris (gfx803) via ghcr.io/minpeter/rocm-gfx803
+# Usage:
+#   docker compose -f rocm/compose.comfyui.yml up
+# Then open http://127.0.0.1:8188
+# Optional overrides:
+#   COMFYUI_MODELS=./models COMFYUI_EXTRA_ARGS="--fp32-vae" docker compose -f rocm/compose.comfyui.yml up
+
+services:
+  comfyui:
+    image: ghcr.io/minpeter/rocm-gfx803:latest
+    container_name: gfx803-comfyui
+    restart: unless-stopped
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    group_add:
+      - video
+      - render
+    ipc: host
+    ports:
+      - "127.0.0.1:8188:8188"
+    environment:
+      COMFYUI_EXTRA_ARGS: "${COMFYUI_EXTRA_ARGS:-}"
+    volumes:
+      - comfyui_workspace:/workspace
+      - "${COMFYUI_MODELS:-comfyui_models}:/workspace/ComfyUI/models"
+    command:
+      - bash
+      - -euc
+      - |
+        if [ ! -d /workspace/ComfyUI/.git ]; then
+          git clone --depth 1 https://github.com/comfyanonymous/ComfyUI.git /workspace/ComfyUI
+        fi
+        if [ ! -x /workspace/venv/bin/python ]; then
+          /opt/venv/bin/python -m venv /workspace/venv
+          echo /opt/venv/lib/python3.12/site-packages > /workspace/venv/lib/python3.12/site-packages/rootfs-torch.pth
+          grep -Ev '^(torch|torchvision|torchaudio)($|[<>=!~])' /workspace/ComfyUI/requirements.txt > /tmp/comfy-reqs.txt
+          /workspace/venv/bin/pip install --no-cache-dir -c /opt/pip-constraints.txt -r /tmp/comfy-reqs.txt
+        fi
+        exec /workspace/venv/bin/python /workspace/ComfyUI/main.py \
+          --listen 0.0.0.0 --port 8188 --lowvram $${COMFYUI_EXTRA_ARGS}
+
+volumes:
+  comfyui_workspace:
+  comfyui_models:

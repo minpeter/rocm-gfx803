@@ -7,7 +7,9 @@ Runtime patches, upstream commit pins, and setup notes for running both **host R
 ```text
 rocm/
 ├── README.md                  # Host ROCm 6.4.4, ROCm 10.1 turnkey image/rootfs, verification, workloads & diagnostics
-├── Dockerfile                 # Turnkey GHCR image (Schaka ROCm 10.1 + r800 addrlib + gfx803_ops autoload + env)
+├── Dockerfile                 # Turnkey GHCR image (digest-pinned ROCm 10.1 + r800 addrlib + gfx803_ops autoload)
+├── compose.comfyui.yml        # 1-click Docker Compose for ComfyUI on ghcr.io/minpeter/rocm-gfx803 (:8188)
+├── compose.vllm.yml           # 1-click Docker Compose for OpenAI-compatible vLLM 0.29.0+gfx803 (:8000)
 ├── UPSTREAM.txt               # Pinned upstream commits for ROCm/rocm-systems, ROCm/ROCR-Runtime (6.4.4), and Schaka/rocm-gfx803
 ├── rocr-r800-addrlib.patch    # Clean-room 3-file patch (+22/-0) on ROCm/rocm-systems@7da43026 restoring r800 addrlib support
 ├── setup-rocm.sh              # Installs & pins AMD ROCm 6.4.4 HIP runtime + compiler (idempotent on Ubuntu 24.04 & 26.04)
@@ -165,6 +167,10 @@ bash rocm/verify-gfx803.sh --host-only
 
 # Full suite + r800 addrlib HIP image/texture probe + machine-readable JSON receipt
 bash rocm/verify-gfx803.sh --check-r800 --json verify-receipt.json
+
+# Or run natively inside the turnkey Docker container (auto-detects in-container ROCm 10.1):
+docker run --rm --device=/dev/kfd --device=/dev/dri --group-add=video --group-add=render \
+  ghcr.io/minpeter/rocm-gfx803:latest verify-gfx803 --check-r800 --json -
 ```
 
 ### What It Verifies
@@ -199,7 +205,7 @@ bash rocm/verify-gfx803.sh --check-r800 --json verify-receipt.json
 
 ### Community Hardware Verification Matrix (`--json`)
 
-Run `bash rocm/verify-gfx803.sh --check-r800 --json receipt.json` on your Polaris GPU and open an issue/PR with the JSON receipt to expand verified card/kernel coverage:
+Run `verify-gfx803 --check-r800 --json -` (in Docker) or `bash rocm/verify-gfx803.sh --check-r800 --json -` (on host) and submit the JSON receipt via the **[Hardware Verification Report](../.github/ISSUE_TEMPLATE/hardware-report.yml)** issue form to expand verified card/kernel coverage:
 
 | GPU (`gfx803`) | Host OS & Kernel | Virtualization | Runtime | `verify-gfx803.sh --check-r800` |
 |---|---|---|---|---|

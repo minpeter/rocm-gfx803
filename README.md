@@ -21,12 +21,21 @@ Built on top of [`Schaka/rocm-gfx803`](https://github.com/Schaka/rocm-gfx803)'s 
 
 Tested on **Ubuntu 24.04 / 26.04 LTS** (bare-metal Linux or inside a **Proxmox VE VFIO guest** — see [Proxmox VE RX 570 (`gfx803`) Passthrough Quick Notes](#proxmox-ve-rx-570-gfx803-passthrough-quick-notes)). Ensure your user belongs to `render` and `video` (`sudo usermod -aG render,video $USER`).
 
-### Option A — 1-Command Docker *(Fastest, Zero Env Boilerplate)*
+### Option A — 1-Command Docker & 1-Click Apps *(Fastest, Zero Env Boilerplate)*
 
 ```bash
+# Quick PyTorch + crash-free torch.topk smoke test
 docker run --rm -it --device=/dev/kfd --device=/dev/dri --group-add=video --group-add=render \
   ghcr.io/minpeter/rocm-gfx803:latest \
   python -c "import torch; print(torch.cuda.get_device_name(0), torch.topk(torch.randn(2,4,device='cuda'), 2))"
+
+# Run the full in-container hardware & ROCm 10.1 + r800 verification suite
+docker run --rm --device=/dev/kfd --device=/dev/dri --group-add=video --group-add=render \
+  ghcr.io/minpeter/rocm-gfx803:latest verify-gfx803 --check-r800
+
+# 1-Click Web Apps (ComfyUI on :8188 or OpenAI-compatible vLLM on :8000)
+docker compose -f rocm/compose.comfyui.yml up
+# VLLM_MODEL=Qwen/Qwen2.5-3B-Instruct docker compose -f rocm/compose.vllm.yml up
 ```
 
 ### Option B — Docker-Free `unshare -m` Chroot + 1-Command `rocm/rocm-run`
@@ -139,7 +148,9 @@ flowchart TB
 rocm-gfx803/
 ├── proxmox/                      # Optional PVE host VFIO modprobe, host-invtsc CPU model, reference Proxmox VM configs
 ├── rocm/                         # Unified ROCm runtime tooling, verification & patches
-│   ├── Dockerfile                # Turnkey GHCR ROCm 10.1 image (+r800 addrlib, +gfx803_ops autoload, +SGEMM shim)
+│   ├── Dockerfile                # Turnkey GHCR ROCm 10.1 image (digest-pinned, +r800, +gfx803_ops autoload)
+│   ├── compose.comfyui.yml       # 1-click Docker Compose for ComfyUI on ghcr.io/minpeter/rocm-gfx803 (:8188)
+│   ├── compose.vllm.yml          # 1-click Docker Compose for OpenAI-compatible vLLM 0.29.0+gfx803 (:8000)
 │   ├── setup-rocm.sh             # Host ROCm 6.4.4 installer (Ubuntu 24.04 & 26.04 GCC 16 / libxml2 fixes)
 │   ├── rocm-run                  # 1-command chroot runner (auto-sets env, /opt/venv/bin, r800, SGEMM shim, gfx803_ops)
 │   ├── rocm10-chroot             # Private mount-namespace (unshare -m) wrapper + Linux 7.0 H2D mitigation
