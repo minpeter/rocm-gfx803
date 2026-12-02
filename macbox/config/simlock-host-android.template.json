@@ -1,0 +1,47 @@
+{
+  "capabilities": {
+    "stream": {
+      "enabled": true,
+      "bitrateKbps": 6000,
+      "fps": 60,
+      "maxDimension": 1200
+    },
+    "agent-device": {
+      "enabled": true,
+      "command": "/home/<USER>/.local/bin/agent-device"
+    },
+    "input": {
+      "enabled": true
+    },
+    "tunnel": {
+      "enabled": true
+    }
+  },
+  "android": {
+    "emulator": {
+      "headless": true,
+      "audio": false,
+      "bootAnimation": false
+    }
+  },
+  "warmPool": {
+    "enabled": true,
+    "learn": false,
+    "targets": [
+      {
+        "platform": "android",
+        "model": "Pixel 9",
+        "osVersion": "35",
+        "count": 1
+      }
+    ]
+  },
+  "http": {
+    "enabled": false
+  },
+  "gateway": {
+    "url": "ws://127.0.0.1:4701",
+    "token": "<SIMLOCK_WORKER_TOKEN>",
+    "label": "workstation-android"
+  }
+}

@@ -1,0 +1,7 @@
+# Drop-in template for ~/.config/systemd/user/com.callstack.simlock.worker.service.d/kvm.conf
+# Wraps ExecStart with `sg kvm` so the worker always inherits `/dev/kvm` access for
+# hardware-accelerated Android emulators, even if the user systemd manager started before
+# adding the user to the `kvm` group.
+[Service]
+ExecStart=
+ExecStart=/usr/bin/sg kvm -c '%h/.nvm/versions/node/v24.22.2/bin/node %h/.local/opt/simlock/dist/daemon/main.js'

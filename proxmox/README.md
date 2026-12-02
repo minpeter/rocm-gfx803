@@ -1,0 +1,96 @@
+# Proxmox VE Host & VM Config for AMD RX 570 (`gfx803`) VFIO Passthrough
+
+Host VFIO binding, VBIOS image, custom CPU model (`+invtsc`), and QEMU/KVM VM configs for passing through a **PowerColor AMD Radeon RX 570 8GB (Polaris 10 / `gfx803`)** on a **Threadripper PRO 3945WX** Proxmox VE 9.x host (`pve`).
+
+## Contents
+
+```text
+proxmox/
+├── README.md                    # VFIO passthrough rules, llm-lab -> workstation migration, +invtsc & AVIC notes
+├── pve-modprobe.conf            # Host /etc/modprobe.d/ VFIO & blacklist config (1002:67df, 1002:aaf0)
+├── rx570-4100.rom               # Dumped RX 570 VBIOS (/usr/share/kvm/rx570-4100.rom on PVE host)
+├── pve-cpu-models.conf          # Host /etc/pve/virtual-guest/cpu-models.conf (host-invtsc)
+├── pve-vm-1053-workstation.conf # Active VM 1053 (workstation, Ubuntu 26.04.1 LTS, sanitized sshkeys)
+└── pve-vm-130.conf              # [Retired] Former VM 130 (llm-lab, Ubuntu 24.04)
+```
+
+---
+
+## 1. Host VFIO Passthrough (`pve-modprobe.conf` & `rx570-4100.rom`)
+
+On the Proxmox VE host (`pve`):
+
+1. **Bind both GPU and HDMI audio PCI IDs to `vfio-pci`** (see [`pve-modprobe.conf`](pve-modprobe.conf)):
+   ```text
+   blacklist amdgpu
+   options vfio-pci ids=1002:67df,1002:aaf0 disable_vga=1
+   softdep amdgpu pre: vfio-pci
+   softdep snd_hda_intel pre: vfio-pci
+   ```
+   - `1002:67df` = AMD Radeon RX 570 (`0000:41:00.0`, GPU)
+   - `1002:aaf0` = Ellesmere HDMI Audio (`0000:41:00.1`, kept bound to `vfio-pci` on the host so `snd_hda_intel` does not touch the card)
+2. **Install the dumped VBIOS** (`rx570-4100.rom`) to `/usr/share/kvm/rx570-4100.rom` on the PVE host so OVMF/QEMU cleanly initializes Polaris 10 across VM reboots.
+
+---
+
+## 2. Critical Single-Function `.0` Rule (ROCm KFD AtomicOps)
+
+In the VM config (`machine: q35`), pass **only function `.0`** (single-function, **without** `.1` HDMI audio / `all-functions`) with `pcie=1`:
+
+```text
+machine: q35
+hostpci0: 0000:41:00.0,pcie=1,romfile=rx570-4100.rom
+```
+
+- **Why this is mandatory for ROCm**: Linux's `amdkfd` requires PCIe AtomicOps (`32bit` / `64bit` completer) on the upstream PCIe Root Port. The physical Threadripper PRO host root port supports `Routing+ 32bit+ 64bit+`, **but QEMU only enables PCIe Root Port AtomicOps Completer for single-function devices**.
+- Passing multifunction (`0000:41:00` / `all-functions=1`) disables Root Port AtomicOps inside QEMU and causes guest KFD to drop the GPU with `PCI rejects atomics`.
+
+---
+
+## 3. VM Migration: Retired `llm-lab` (VM 130) → Active `workstation` (VM 1053)
+
+The RX 570 was migrated from the dedicated retired `llm-lab` VM to the primary `workstation` VM so Blender Cycles HIP, ROCm 6.4.4 / 10.1, PyTorch 3D/ASR, Android `-gpu host`, and `macbox` (`reims-vgpu`) all share the single GPU simultaneously.
+
+| Field | Retired `llm-lab` (`pve-vm-130.conf`) | Active `workstation` (`pve-vm-1053-workstation.conf`) |
+|---|---|---|
+| **VMID** | `130` (retired) | **`1053`** (active) |
+| **Guest OS** | Ubuntu 24.04 LTS | **Ubuntu 26.04.1 LTS** (Linux `7.0.0-44-generic`) |
+| **PVE Host Stack** | Proxmox VE 9.x | **Proxmox VE 9.3.0** (`pve-qemu-kvm 11.1.3-4`, `proxmox-kernel-7.0.14-30-pve` / `7.0.14-31-pve`) |
+| **vCPU / Topology** | 16 vCPU (`cpu: host`, `numa: 1`) | **24 vCPU** on Threadripper PRO 3945WX (`cpu: custom-host-invtsc`, `numa: 1`) |
+| **Memory** | 48 GiB (`balloon: 0`) | **128 GiB** (`131072 MiB`, `balloon: 0`) |
+| **Machine / BIOS** | `q35` / `ovmf` | **`q35`** / **`ovmf`** |
+| **GPU Passthrough** | `0000:41:00.0,pcie=1,romfile=rx570-4100.rom` | **`0000:41:00.0,pcie=1,romfile=rx570-4100.rom`** |
+
+---
+
+## 4. Enabling `+invtsc` on Proxmox 9.x (`custom-host-invtsc`)
+
+By default, `cpu: host` in Proxmox VE masks `invtsc` (Invariant TSC) to keep live migration possible. For nested virtualization (`macbox` macOS Tahoe L2 KVM inside `workstation` L1 KVM), masking `invtsc` caused QEMU to emit 12 `invtsc` capability warnings per boot and prevented macOS XNU from seeing an invariant TSC (`TSCI`).
+
+Since VM `1053` has physical GPU passthrough and is pinned to this single node, enabling `+invtsc` via a custom Proxmox CPU model is completely safe:
+
+1. Create `/etc/pve/virtual-guest/cpu-models.conf` on the PVE host (archived in [`pve-cpu-models.conf`](pve-cpu-models.conf)):
+   ```text
+   cpu-model: host-invtsc
+       flags +invtsc
+       reported-model host
+   ```
+2. Assign the custom model to VM `1053` and cold-restart the VM:
+   ```bash
+   qm set 1053 --cpu custom-host-invtsc
+   ```
+3. **Verified end-to-end effect**:
+   - **L1 Linux (`workstation`)**: `/proc/cpuinfo` exposes `nonstop_tsc`.
+   - **L2 macOS XNU (`macbox`)**: `machdep.cpu.extfeatures` exposes `TSCI`.
+   - **Nested QEMU (`macbox` `qemu.log`)**: `invtsc` warnings dropped from **`12 → 0`**.
+
+---
+
+## 5. Why `kvm_amd.avic=N` Remains Intentionally Disabled
+
+On the Proxmox host (`pve`, AMD Zen 2 Threadripper PRO 3945WX), kernel module parameters are verified as:
+
+- `/sys/module/kvm_amd/parameters/nested` = **`1`** (required for L2 KVM: `macbox` macOS VM + Android KVM emulators inside `workstation`)
+- `/sys/module/kvm_amd/parameters/avic` = **`N`** (intentionally kept off)
+
+AMD Zen 2 AVIC (Advanced Virtual Interrupt Controller) interacts poorly with nested SVM/KVM interrupt injection and passthrough MSI/x2APIC delivery, risking L2 guest stalls and interrupt delivery regressions. Keeping `kvm_amd.avic=N` preserves rock-solid nested KVM stability for `workstation` (`macbox` + Android emulators).
