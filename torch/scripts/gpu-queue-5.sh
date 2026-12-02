@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # GPU queue 5: Hunyuan3D-2.1 shape with a 64 MB attention-score budget (the DiT leaves ~1.5 GB of VRAM).
-cd ~/torch-gfx803
+TORCH_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)" && cd "$TORCH_DIR" || exit 1
 O=work/out; N="microwave toilet fridge"
 step() { echo "=== $(date +%T) $*"; }
 while pgrep -f gpu-queue-4.sh >/dev/null; do sleep 10; done

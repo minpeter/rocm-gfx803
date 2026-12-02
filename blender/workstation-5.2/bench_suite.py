@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 import bpy, math, sys, time, numpy as np
 
 def scene_pbr_showcase():

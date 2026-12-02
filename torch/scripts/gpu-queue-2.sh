@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # GPU queue 2: TRELLIS.2 at --res 512 (the 1024 cascade's HR flow ran 572 s/step on the RX 570), then TripoSG.
-cd ~/torch-gfx803
+TORCH_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)" && cd "$TORCH_DIR" || exit 1
 O=work/out; N="microwave toilet fridge"
 step() { echo "=== $(date +%T) $*"; }
 step trellis-vulkan-512

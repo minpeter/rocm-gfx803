@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # GPU queue 4: TripoSG (offload before the octree decode), Hunyuan3D-2.1 shape (model CPU offload).
-cd ~/torch-gfx803
+TORCH_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)" && cd "$TORCH_DIR" || exit 1
 O=work/out; N="microwave toilet fridge"
 step() { echo "=== $(date +%T) $*"; }
 step hunyuan-shape

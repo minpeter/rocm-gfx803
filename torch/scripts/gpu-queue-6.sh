@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # GPU queue 6: TripoSG again (max-pool dilation patch), after queue 5.
-cd ~/torch-gfx803
+TORCH_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)" && cd "$TORCH_DIR" || exit 1
 O=work/out; N="microwave toilet fridge"
 step() { echo "=== $(date +%T) $*"; }
 while pgrep -f gpu-queue-5.sh >/dev/null; do sleep 10; done

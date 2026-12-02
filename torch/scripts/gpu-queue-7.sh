@@ -9,7 +9,7 @@
 #   (bakeoff/paint_check.py: paint's rasterizer, DINOv2-giant and RealESRGAN on the GPU against the CPU),
 #   TIMEOUT=<s> caps each job (default 4 h), JOB_ENV="X=1 Y=2" adds environment, OUT10=<dir> writes elsewhere
 #   (CPU-vs-GPU stage checks). Several invocations serialise on one lock in work/out10/logs.
-cd ~/torch-gfx803 || exit 1
+TORCH_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)" && cd "$TORCH_DIR" || exit 1
 O=${OUT10:-work/out10}; L=$O/logs; N=${N:-"microwave toilet fridge"}
 mkdir -p "$L"
 for n in $N; do mkdir -p "$O/$n"; [ -f "$O/$n/input.png" ] || cp "work/out/$n/input.png" "$O/$n/"; done
