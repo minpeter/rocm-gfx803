@@ -729,8 +729,669 @@ fn run_subcommand_examples(args: &[String]) -> ExitCode {
     }
 }
 
-fn print_help() {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BenchArgs {
+    pub rootfs: Option<String>,
+    pub as_json: bool,
+    pub help: bool,
+}
+
+pub fn parse_bench_args(args: &[String]) -> Result<BenchArgs, String> {
+    let mut parsed = BenchArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => {
+                parsed.as_json = true;
+                i += 1;
+            }
+            "--rootfs" => {
+                if i + 1 >= args.len() {
+                    return Err("--rootfs requires a path argument".to_string());
+                }
+                parsed.rootfs = Some(args[i + 1].clone());
+                i += 2;
+            }
+            arg if arg.starts_with("--rootfs=") => {
+                let val = &arg["--rootfs=".len()..];
+                if val.is_empty() {
+                    return Err("--rootfs= requires a non-empty path".to_string());
+                }
+                parsed.rootfs = Some(val.to_string());
+                i += 1;
+            }
+            "-h" | "--help" => {
+                parsed.help = true;
+                return Ok(parsed);
+            }
+            other => {
+                return Err(format!("unknown argument: {other}"));
+            }
+        }
+    }
+    Ok(parsed)
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InfoArgs {
+    pub rootfs: Option<String>,
+    pub help: bool,
+}
+
+pub fn parse_info_args(args: &[String]) -> Result<InfoArgs, String> {
+    let mut parsed = InfoArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--rootfs" => {
+                if i + 1 >= args.len() {
+                    return Err("--rootfs requires a path argument".to_string());
+                }
+                parsed.rootfs = Some(args[i + 1].clone());
+                i += 2;
+            }
+            arg if arg.starts_with("--rootfs=") => {
+                let val = &arg["--rootfs=".len()..];
+                if val.is_empty() {
+                    return Err("--rootfs= requires a non-empty path".to_string());
+                }
+                parsed.rootfs = Some(val.to_string());
+                i += 1;
+            }
+            "-h" | "--help" => {
+                parsed.help = true;
+                return Ok(parsed);
+            }
+            other => {
+                return Err(format!("unknown argument: {other}"));
+            }
+        }
+    }
+    Ok(parsed)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BenchResult {
+    pub device: String,
+    pub torch_version: String,
+    pub hip_version: String,
+    pub fp16_tflops: f64,
+    pub fp16_ms: f64,
+    pub fp32_tflops: f64,
+    pub fp32_ms: f64,
+    pub h2d_gbs: f64,
+    pub h2d_ms: f64,
+    pub d2h_gbs: f64,
+    pub d2h_ms: f64,
+    pub topk_us: f64,
+    pub topk_ok: bool,
+}
+
+pub fn parse_bench_output(stdout: &str) -> Result<BenchResult, String> {
+    let mut device: Option<String> = None;
+    let mut torch_version: Option<String> = None;
+    let mut hip_version: Option<String> = None;
+    let mut fp16_tflops: Option<f64> = None;
+    let mut fp16_ms: Option<f64> = None;
+    let mut fp32_tflops: Option<f64> = None;
+    let mut fp32_ms: Option<f64> = None;
+    let mut h2d_gbs: Option<f64> = None;
+    let mut h2d_ms: Option<f64> = None;
+    let mut d2h_gbs: Option<f64> = None;
+    let mut d2h_ms: Option<f64> = None;
+    let mut topk_us: Option<f64> = None;
+    let mut topk_ok: Option<bool> = None;
+
+    for line in stdout.lines() {
+        let Some(rest) = line.trim().strip_prefix("GFX803_BENCH:") else {
+            continue;
+        };
+        let Some((key, val)) = rest.split_once('=') else {
+            continue;
+        };
+        match key {
+            "device" => device = Some(val.to_string()),
+            "torch" => torch_version = Some(val.to_string()),
+            "hip" => hip_version = Some(val.to_string()),
+            "fp16_tflops" => fp16_tflops = val.parse::<f64>().ok(),
+            "fp16_ms" => fp16_ms = val.parse::<f64>().ok(),
+            "fp32_tflops" => fp32_tflops = val.parse::<f64>().ok(),
+            "fp32_ms" => fp32_ms = val.parse::<f64>().ok(),
+            "h2d_gbs" => h2d_gbs = val.parse::<f64>().ok(),
+            "h2d_ms" => h2d_ms = val.parse::<f64>().ok(),
+            "d2h_gbs" => d2h_gbs = val.parse::<f64>().ok(),
+            "d2h_ms" => d2h_ms = val.parse::<f64>().ok(),
+            "topk_us" => topk_us = val.parse::<f64>().ok(),
+            "topk_ok" => topk_ok = Some(val == "true" || val == "1"),
+            _ => {}
+        }
+    }
+
+    Ok(BenchResult {
+        device: device.ok_or("missing device in benchmark output")?,
+        torch_version: torch_version.unwrap_or_else(|| "unknown".to_string()),
+        hip_version: hip_version.unwrap_or_else(|| "unknown".to_string()),
+        fp16_tflops: fp16_tflops.ok_or("missing fp16_tflops in benchmark output")?,
+        fp16_ms: fp16_ms.ok_or("missing fp16_ms in benchmark output")?,
+        fp32_tflops: fp32_tflops.ok_or("missing fp32_tflops in benchmark output")?,
+        fp32_ms: fp32_ms.ok_or("missing fp32_ms in benchmark output")?,
+        h2d_gbs: h2d_gbs.ok_or("missing h2d_gbs in benchmark output")?,
+        h2d_ms: h2d_ms.ok_or("missing h2d_ms in benchmark output")?,
+        d2h_gbs: d2h_gbs.ok_or("missing d2h_gbs in benchmark output")?,
+        d2h_ms: d2h_ms.ok_or("missing d2h_ms in benchmark output")?,
+        topk_us: topk_us.ok_or("missing topk_us in benchmark output")?,
+        topk_ok: topk_ok.ok_or("missing topk_ok in benchmark output")?,
+    })
+}
+
+pub fn format_bench_json(res: &BenchResult, host_os: &str, kernel: &str) -> String {
+    format!(
+        "{{\n\
+         \x20\x20\"schema\": \"minpeter/rocm-gfx803/cli-bench-v1\",\n\
+         \x20\x20\"cli_version\": \"{}\",\n\
+         \x20\x20\"host\": {{\n\
+         \x20\x20\x20\x20\"os\": \"{}\",\n\
+         \x20\x20\x20\x20\"kernel\": \"{}\",\n\
+         \x20\x20\x20\x20\"arch\": \"{}\"\n\
+         \x20\x20}},\n\
+         \x20\x20\"runtime\": {{\n\
+         \x20\x20\x20\x20\"device\": \"{}\",\n\
+         \x20\x20\x20\x20\"torch\": \"{}\",\n\
+         \x20\x20\x20\x20\"hip\": \"{}\"\n\
+         \x20\x20}},\n\
+         \x20\x20\"benchmarks\": {{\n\
+         \x20\x20\x20\x20\"hgemm_2048_fp16\": {{ \"tflops\": {:.2}, \"latency_ms\": {:.2} }},\n\
+         \x20\x20\x20\x20\"sgemm_2048_fp32\": {{ \"tflops\": {:.2}, \"latency_ms\": {:.2} }},\n\
+         \x20\x20\x20\x20\"h2d_16mb\": {{ \"gb_per_s\": {:.2}, \"latency_ms\": {:.2} }},\n\
+         \x20\x20\x20\x20\"d2h_16mb\": {{ \"gb_per_s\": {:.2}, \"latency_ms\": {:.2} }},\n\
+         \x20\x20\x20\x20\"topk_2x4_k2\": {{ \"latency_us\": {:.1}, \"correct\": {} }}\n\
+         \x20\x20}}\n\
+         }}",
+        env!("CARGO_PKG_VERSION"),
+        json_escape(host_os),
+        json_escape(kernel),
+        env::consts::ARCH,
+        json_escape(&res.device),
+        json_escape(&res.torch_version),
+        json_escape(&res.hip_version),
+        res.fp16_tflops,
+        res.fp16_ms,
+        res.fp32_tflops,
+        res.fp32_ms,
+        res.h2d_gbs,
+        res.h2d_ms,
+        res.d2h_gbs,
+        res.d2h_ms,
+        res.topk_us,
+        res.topk_ok,
+    )
+}
+
+pub fn format_bench_table(res: &BenchResult, kernel: &str) -> String {
+    let topk_status = if res.topk_ok { "PASS" } else { "FAIL" };
+    format!(
+        "=== gfx803 bench v{} ({} | Linux {kernel}) ===\n\
+         Runtime: torch {} | HIP {}\n\n\
+         {:<25} {:<16} {:>10}\n\
+         {}\n\
+         {:<25} {:<16} {:>7.2} ms\n\
+         {:<25} {:<16} {:>7.2} ms\n\
+         {:<25} {:<16} {:>7.2} ms\n\
+         {:<25} {:<16} {:>7.2} ms\n\
+         {:<25} {:<16} {:>7.1} us",
+        env!("CARGO_PKG_VERSION"),
+        res.device,
+        res.torch_version,
+        res.hip_version,
+        "Benchmark",
+        "Result",
+        "Latency",
+        "-".repeat(54),
+        "FP16 HGEMM (2048^3)",
+        format!("{:.2} TFLOPS", res.fp16_tflops),
+        res.fp16_ms,
+        "FP32 SGEMM (2048^3)",
+        format!("{:.2} TFLOPS", res.fp32_tflops),
+        res.fp32_ms,
+        "H2D Copy (16 MB)",
+        format!("{:.2} GB/s", res.h2d_gbs),
+        res.h2d_ms,
+        "D2H Copy (16 MB)",
+        format!("{:.2} GB/s", res.d2h_gbs),
+        res.d2h_ms,
+        "torch.topk ([2, 4] k=2)",
+        topk_status,
+        res.topk_us,
+    )
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RuntimeInfo {
+    pub device_name: Option<String>,
+    pub torch: String,
+    pub hip: String,
+    pub triton: String,
+    pub onnxruntime: String,
+    pub vllm: String,
+    pub gfx803_ops: String,
+    pub r800_addrlib: String,
+}
+
+pub fn parse_info_output(stdout: &str) -> RuntimeInfo {
+    let mut info = RuntimeInfo {
+        device_name: None,
+        torch: "not installed".to_string(),
+        hip: "unknown".to_string(),
+        triton: "not installed".to_string(),
+        onnxruntime: "not installed".to_string(),
+        vllm: "not installed".to_string(),
+        gfx803_ops: "not installed".to_string(),
+        r800_addrlib: "unknown".to_string(),
+    };
+    for line in stdout.lines() {
+        let Some(rest) = line.trim().strip_prefix("GFX803_INFO:") else {
+            continue;
+        };
+        let Some((key, val)) = rest.split_once('=') else {
+            continue;
+        };
+        match key {
+            "device" if !val.is_empty() => info.device_name = Some(val.to_string()),
+            "torch" => info.torch = val.to_string(),
+            "hip" => info.hip = val.to_string(),
+            "triton" => info.triton = val.to_string(),
+            "onnxruntime" => info.onnxruntime = val.to_string(),
+            "vllm" => info.vllm = val.to_string(),
+            "gfx803_ops" => info.gfx803_ops = val.to_string(),
+            "r800_addrlib" => info.r800_addrlib = val.to_string(),
+            _ => {}
+        }
+    }
+    info
+}
+
+pub fn format_info_summary(
+    host_os: &str,
+    kernel: &str,
+    gpu_summary: &str,
+    vram_summary: &str,
+    runtime_location: &str,
+    runtime: Option<&RuntimeInfo>,
+) -> String {
+    let mut out = format!(
+        "=== gfx803 info v{} ===\n\
+         Host OS       : {host_os} ({})\n\
+         Kernel        : {kernel}\n\
+         Polaris GPU   : {gpu_summary}\n\
+         VRAM          : {vram_summary}\n\
+         Runtime       : {runtime_location}",
+        env!("CARGO_PKG_VERSION"),
+        env::consts::ARCH,
+    );
+    if let Some(rt) = runtime {
+        out.push_str(&format!(
+            "\n\
+             PyTorch       : {}\n\
+             HIP           : {}\n\
+             Triton        : {}\n\
+             ONNX Runtime  : {}\n\
+             vLLM          : {}\n\
+             gfx803_ops    : {}\n\
+             r800 addrlib  : {}",
+            rt.torch, rt.hip, rt.triton, rt.onnxruntime, rt.vllm, rt.gfx803_ops, rt.r800_addrlib,
+        ));
+    } else {
+        out.push_str("\nROCm 10.1     : unavailable (run `gfx803 pull` or pass `--rootfs PATH`)");
+    }
+    out
+}
+
+fn run_rocm_python(rootfs_override: Option<&str>, script: &str) -> Result<std::process::Output, String> {
+    let in_container = Path::new("/opt/rocm").exists() && Path::new("/opt/venv/bin/python").exists();
+    if in_container && rootfs_override.is_none() {
+        return Command::new("/opt/venv/bin/python")
+            .arg("-c")
+            .arg(script)
+            .output()
+            .map_err(|e| format!("failed to execute /opt/venv/bin/python: {e}"));
+    }
+
+    let repo = find_repo_root().ok_or_else(|| {
+        "could not locate rocm-gfx803 repo (set ROCM_GFX803_REPO=/path/to/rocm-gfx803)".to_string()
+    })?;
+    let launcher = repo.join("rocm/rocm-run");
+    let mut cmd = Command::new(&launcher);
+    if let Some(rf) = rootfs_override {
+        cmd.env("ROCM10_ROOT", rf);
+    }
+    cmd.args(["python", "-c", script]);
+    cmd.output()
+        .map_err(|e| format!("failed to launch {}: {e}", launcher.display()))
+}
+
+const BENCH_PYTHON_SCRIPT: &str = r#"
+import time
+import torch
+
+assert torch.cuda.is_available(), "CUDA/ROCm device not available"
+dev = torch.device("cuda:0")
+device_name = torch.cuda.get_device_name(0)
+
+def bench_gemm(dtype, n=2048, warmup=4, iters=12):
+    a = torch.randn((n, n), device=dev, dtype=dtype)
+    b = torch.randn((n, n), device=dev, dtype=dtype)
+    for _ in range(warmup):
+        _ = a @ b
+    torch.cuda.synchronize()
+    t0 = time.perf_counter()
+    for _ in range(iters):
+        _ = a @ b
+    torch.cuda.synchronize()
+    dt = (time.perf_counter() - t0) / iters
+    tflops = (2.0 * n * n * n) / (dt * 1e12)
+    return tflops, dt * 1e3
+
+fp16_tflops, fp16_ms = bench_gemm(torch.float16, warmup=5, iters=15)
+fp32_tflops, fp32_ms = bench_gemm(torch.float32, warmup=3, iters=10)
+
+nbytes = 16 * 1024 * 1024
+host_buf = torch.empty(nbytes // 4, dtype=torch.float32, pin_memory=True)
+host_buf.fill_(1.0)
+dev_buf = torch.empty(nbytes // 4, dtype=torch.float32, device=dev)
+
+for _ in range(5):
+    dev_buf.copy_(host_buf)
+torch.cuda.synchronize()
+iters_copy = 25
+t0 = time.perf_counter()
+for _ in range(iters_copy):
+    dev_buf.copy_(host_buf)
+torch.cuda.synchronize()
+h2d_dt = (time.perf_counter() - t0) / iters_copy
+h2d_gbs = (nbytes / h2d_dt) / 1e9
+h2d_ms = h2d_dt * 1e3
+
+for _ in range(5):
+    host_buf.copy_(dev_buf)
+torch.cuda.synchronize()
+t0 = time.perf_counter()
+for _ in range(iters_copy):
+    host_buf.copy_(dev_buf)
+torch.cuda.synchronize()
+d2h_dt = (time.perf_counter() - t0) / iters_copy
+d2h_gbs = (nbytes / d2h_dt) / 1e9
+d2h_ms = d2h_dt * 1e3
+
+x = torch.tensor([[3.0, 1.0, 4.0, 2.0], [9.0, 5.0, 6.0, 8.0]], device=dev)
+vals = None
+for _ in range(10):
+    vals, _ = torch.topk(x, 2)
+torch.cuda.synchronize()
+tk_iters = 100
+t0 = time.perf_counter()
+for _ in range(tk_iters):
+    vals, _ = torch.topk(x, 2)
+torch.cuda.synchronize()
+topk_us = ((time.perf_counter() - t0) / tk_iters) * 1e6
+topk_ok = vals.tolist() == [[4.0, 3.0], [9.0, 8.0]]
+
+print(f"GFX803_BENCH:device={device_name}")
+print(f"GFX803_BENCH:torch={torch.__version__}")
+print(f"GFX803_BENCH:hip={getattr(torch.version, 'hip', None) or 'unknown'}")
+print(f"GFX803_BENCH:fp16_tflops={fp16_tflops:.4f}")
+print(f"GFX803_BENCH:fp16_ms={fp16_ms:.4f}")
+print(f"GFX803_BENCH:fp32_tflops={fp32_tflops:.4f}")
+print(f"GFX803_BENCH:fp32_ms={fp32_ms:.4f}")
+print(f"GFX803_BENCH:h2d_gbs={h2d_gbs:.4f}")
+print(f"GFX803_BENCH:h2d_ms={h2d_ms:.4f}")
+print(f"GFX803_BENCH:d2h_gbs={d2h_gbs:.4f}")
+print(f"GFX803_BENCH:d2h_ms={d2h_ms:.4f}")
+print(f"GFX803_BENCH:topk_us={topk_us:.2f}")
+print(f"GFX803_BENCH:topk_ok={'true' if topk_ok else 'false'}")
+"#;
+
+const INFO_PYTHON_SCRIPT: &str = r#"
+import ctypes
+import importlib.metadata as md
+import os
+
+def pkg_ver(candidates, import_name=None):
+    for name in candidates:
+        try:
+            return md.version(name)
+        except md.PackageNotFoundError:
+            pass
+    if import_name:
+        try:
+            m = __import__(import_name)
+            return getattr(m, "__version__", "installed")
+        except Exception:
+            pass
+    return "not installed"
+
+torch_ver = pkg_ver(["torch"])
+hip_ver = "unknown"
+dev_name = ""
+try:
+    import torch
+    torch_ver = torch.__version__
+    hip_ver = getattr(torch.version, "hip", None) or "unknown"
+    if torch.cuda.is_available():
+        dev_name = torch.cuda.get_device_name(0)
+except Exception:
+    pass
+
+triton_ver = pkg_ver(["triton"], "triton")
+ort_ver = pkg_ver(["onnxruntime-migraphx", "onnxruntime-rocm", "onnxruntime"], "onnxruntime")
+vllm_ver = pkg_ver(["vllm"])
+
+ops_ver = pkg_ver(["gfx803-ops", "gfx803_ops"])
+try:
+    import gfx803_ops  # noqa: F401
+    if ops_ver == "not installed":
+        ops_ver = "loaded (source)"
+    else:
+        ops_ver = f"{ops_ver} (loaded)"
+except Exception:
+    pass
+
+r800_status = "unknown"
+try:
+    hip = ctypes.CDLL("libamdhip64.so")
+    val = ctypes.c_int(0)
+    # hipDeviceAttributeImageSupport = 10014 in ROCm HIP runtime API
+    rc = hip.hipDeviceGetAttribute(ctypes.byref(val), 10014, 0)
+    r800_lib = "/opt/rocr-r800/lib"
+    ld_path = os.environ.get("LD_LIBRARY_PATH", "")
+    has_r800_dir = r800_lib in ld_path or os.path.exists(f"{r800_lib}/libhsa-runtime64.so")
+    if rc == 0 and val.value == 1:
+        r800_status = f"enabled (imageSupport=1, {r800_lib})" if has_r800_dir else "enabled (imageSupport=1)"
+    elif rc == 0:
+        r800_status = f"disabled (imageSupport={val.value})"
+    else:
+        r800_status = f"probe failed (hipError={rc})"
+except Exception as e:
+    r800_status = f"unavailable ({e})"
+
+print(f"GFX803_INFO:device={dev_name}")
+print(f"GFX803_INFO:torch={torch_ver}")
+print(f"GFX803_INFO:hip={hip_ver}")
+print(f"GFX803_INFO:triton={triton_ver}")
+print(f"GFX803_INFO:onnxruntime={ort_ver}")
+print(f"GFX803_INFO:vllm={vllm_ver}")
+print(f"GFX803_INFO:gfx803_ops={ops_ver}")
+print(f"GFX803_INFO:r800_addrlib={r800_status}")
+"#;
+
+fn run_subcommand_bench(args: &[String]) -> ExitCode {
+    let parsed = match parse_bench_args(args) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("gfx803 bench: {e}\nUsage: gfx803 bench [--rootfs PATH] [--json]");
+            return ExitCode::from(2);
+        }
+    };
+    if parsed.help {
+        println!("Usage: gfx803 bench [--rootfs PATH] [--json]");
+        println!("Run a Polaris (gfx803) GPU benchmark inside ROCm 10.1:");
+        println!("  - 2048^3 FP16 HGEMM TFLOPS");
+        println!("  - 2048^3 FP32 SGEMM TFLOPS");
+        println!("  - 16 MB H2D / D2H PCIe bandwidth (GB/s)");
+        println!("  - [2, 4] k=2 torch.topk latency");
+        return ExitCode::SUCCESS;
+    }
+
+    let output = match run_rocm_python(parsed.rootfs.as_deref(), BENCH_PYTHON_SCRIPT) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("gfx803 bench: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        eprintln!("gfx803 bench: benchmark failed (exit {:?})", output.status.code());
+        if !stderr.trim().is_empty() {
+            eprintln!("{}", stderr.trim());
+        } else if !stdout.trim().is_empty() {
+            eprintln!("{}", stdout.trim());
+        }
+        return ExitCode::from(output.status.code().unwrap_or(1) as u8);
+    }
+
+    let res = match parse_bench_output(&stdout) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("gfx803 bench: failed to parse benchmark output: {e}");
+            return ExitCode::from(1);
+        }
+    };
+
+    let kernel = read_trimmed(Path::new("/proc/sys/kernel/osrelease"))
+        .unwrap_or_else(|| "unknown".to_string());
+    if parsed.as_json {
+        let os_name = parse_os_pretty_name();
+        println!("{}", format_bench_json(&res, &os_name, &kernel));
+    } else {
+        println!("{}", format_bench_table(&res, &kernel));
+    }
+
+    if res.topk_ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}
+
+fn summarize_host_gpu_and_vram(runtime_device_name: Option<&str>) -> (String, String) {
+    let nodes = discover_kfd_gpu_nodes();
+    let gpu_summary = if let Some(node) = nodes.first() {
+        let arch = if node.gfx_target_version == 80003 || node.gfx_target_version == 80300 {
+            "gfx803".to_string()
+        } else {
+            format!("gfx_target={}", node.gfx_target_version)
+        };
+        match runtime_device_name {
+            Some(name) if !name.is_empty() => format!(
+                "{name} ({}, {arch}, {} SIMDs)",
+                node.marketing_name, node.simd_count
+            ),
+            _ => format!("{} ({arch}, {} SIMDs)", node.marketing_name, node.simd_count),
+        }
+    } else if let Some(name) = runtime_device_name {
+        name.to_string()
+    } else {
+        "none detected".to_string()
+    };
+
+    let cards = find_amd_drm_cards();
+    let vram_summary = cards
+        .first()
+        .and_then(|(card, dev)| {
+            let used = read_trimmed(&dev.join("mem_info_vram_used"))
+                .and_then(|s| s.parse::<u64>().ok())?;
+            let total = read_trimmed(&dev.join("mem_info_vram_total"))
+                .and_then(|s| s.parse::<u64>().ok())?;
+            let u_mib = used / (1024 * 1024);
+            let t_mib = total / (1024 * 1024);
+            let free_mib = t_mib.saturating_sub(u_mib);
+            Some(format!(
+                "{t_mib} MiB total ({u_mib} MiB used, {free_mib} MiB free, {card})"
+            ))
+        })
+        .unwrap_or_else(|| "unknown".to_string());
+
+    (gpu_summary, vram_summary)
+}
+
+fn run_subcommand_info(args: &[String]) -> ExitCode {
+    let parsed = match parse_info_args(args) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("gfx803 info: {e}\nUsage: gfx803 info [--rootfs PATH]");
+            return ExitCode::from(2);
+        }
+    };
+    if parsed.help {
+        println!("Usage: gfx803 info [--rootfs PATH]");
+        println!("Print a compact summary of host OS/kernel, Polaris GPU + VRAM, and ROCm 10.1 runtime versions.");
+        return ExitCode::SUCCESS;
+    }
+
+    let kernel = read_trimmed(Path::new("/proc/sys/kernel/osrelease"))
+        .unwrap_or_else(|| "unknown".to_string());
+    let os_name = parse_os_pretty_name();
+    let in_container = Path::new("/opt/rocm").exists() && Path::new("/opt/venv/bin/python").exists();
+    let runtime_location = if let Some(ref rf) = parsed.rootfs {
+        rf.clone()
+    } else if in_container {
+        "in-container (/opt/rocm + /opt/venv)".to_string()
+    } else {
+        default_rootfs().display().to_string()
+    };
+
+    let runtime = match run_rocm_python(parsed.rootfs.as_deref(), INFO_PYTHON_SCRIPT) {
+        Ok(out) if out.status.success() => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            Some(parse_info_output(&stdout))
+        }
+        Ok(out) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if !stderr.trim().is_empty() {
+                eprintln!("gfx803 info: warning: runtime probe failed: {}", stderr.trim());
+            }
+            None
+        }
+        Err(e) => {
+            eprintln!("gfx803 info: warning: {e}");
+            None
+        }
+    };
+
+    let (gpu_summary, vram_summary) = summarize_host_gpu_and_vram(
+        runtime.as_ref().and_then(|rt| rt.device_name.as_deref()),
+    );
     println!(
+        "{}",
+        format_info_summary(
+            &os_name,
+            &kernel,
+            &gpu_summary,
+            &vram_summary,
+            &runtime_location,
+            runtime.as_ref(),
+        )
+    );
+    ExitCode::SUCCESS
+}
+
+pub fn format_version() -> String {
+    format!("gfx803 {}", env!("CARGO_PKG_VERSION"))
+}
+
+pub fn format_help() -> String {
+    format!(
         "gfx803 v{} — Zero-dependency Rust CLI for AMD Polaris (gfx803) ROCm 10.1
 
 USAGE:
@@ -738,6 +1399,8 @@ USAGE:
 
 COMMANDS:
   doctor [--json] [--strict]    Inspect Linux kernel, /dev/kfd, PCIe AtomicOps, VRAM, MCLK, ASPM, rootfs
+  info [--rootfs PATH]          Show host OS/kernel, Polaris GPU/VRAM, and ROCm 10.1 runtime versions
+  bench [--rootfs PATH] [--json] Run quick Polaris GPU benchmark (FP16/FP32 GEMM, H2D/D2H, topk)
   run [--rootfs PATH] <cmd...>  Launch any command inside ROCm 10.1 with gfx803 env + r800 + SGEMM shim
   verify [verify-gfx803 args]   Run the full 18-check hardware + ROCm 10.1 + r800 verification suite
   pull [--image R] [--tag T]    Pull turnkey OCI rootfs without a Docker daemon
@@ -745,7 +1408,11 @@ COMMANDS:
   version                       Print CLI version
   help                          Show this help message",
         env!("CARGO_PKG_VERSION")
-    );
+    )
+}
+
+fn print_help() {
+    println!("{}", format_help());
 }
 
 fn main() -> ExitCode {
@@ -760,12 +1427,14 @@ fn main() -> ExitCode {
             let strict = args[1..].iter().any(|a| a == "--strict");
             run_doctor(as_json, strict)
         }
+        "info" => run_subcommand_info(&args[1..]),
+        "bench" => run_subcommand_bench(&args[1..]),
         "run" => run_subcommand_rocm_run(&args[1..]),
         "verify" => run_subcommand_verify(&args[1..]),
         "pull" => run_subcommand_pull(&args[1..]),
         "examples" => run_subcommand_examples(&args[1..]),
         "version" | "--version" | "-V" => {
-            println!("gfx803 {}", env!("CARGO_PKG_VERSION"));
+            println!("{}", format_version());
             ExitCode::SUCCESS
         }
         "help" | "--help" | "-h" => {
@@ -782,6 +1451,10 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn svec(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
 
     #[test]
     fn test_parse_kfd_properties_polaris() {
@@ -846,5 +1519,138 @@ gfx_target_version 80003
     #[test]
     fn test_json_escape() {
         assert_eq!(json_escape("a\"b\\c\nd"), "a\\\"b\\\\c\\nd");
+    }
+
+    #[test]
+    fn test_parse_bench_args_valid() {
+        let parsed = parse_bench_args(&svec(&["--rootfs", "/tmp/rf", "--json"])).unwrap();
+        assert_eq!(
+            parsed,
+            BenchArgs {
+                rootfs: Some("/tmp/rf".to_string()),
+                as_json: true,
+                help: false,
+            }
+        );
+
+        let eq = parse_bench_args(&svec(&["--rootfs=/opt/rf"])).unwrap();
+        assert_eq!(eq.rootfs.as_deref(), Some("/opt/rf"));
+        assert!(!eq.as_json);
+
+        let help = parse_bench_args(&svec(&["--help"])).unwrap();
+        assert!(help.help);
+    }
+
+    #[test]
+    fn test_parse_bench_args_errors() {
+        assert!(parse_bench_args(&svec(&["--rootfs"])).is_err());
+        assert!(parse_bench_args(&svec(&["--rootfs="])).is_err());
+        assert!(parse_bench_args(&svec(&["--unknown"])).is_err());
+    }
+
+    #[test]
+    fn test_parse_info_args() {
+        let parsed = parse_info_args(&svec(&["--rootfs", "/home/u/rocm10/rootfs-pr13"])).unwrap();
+        assert_eq!(parsed.rootfs.as_deref(), Some("/home/u/rocm10/rootfs-pr13"));
+        assert!(!parsed.help);
+
+        let eq = parse_info_args(&svec(&["--rootfs=/tmp/r"])).unwrap();
+        assert_eq!(eq.rootfs.as_deref(), Some("/tmp/r"));
+
+        assert!(parse_info_args(&svec(&["--rootfs"])).is_err());
+        assert!(parse_info_args(&svec(&["--bogus"])).is_err());
+    }
+
+    #[test]
+    fn test_parse_bench_output_and_formatting() {
+        let raw = "\
+some stray warning line
+GFX803_BENCH:device=AMD Radeon RX 570 Series
+GFX803_BENCH:torch=2.14.0+gitd70fd61
+GFX803_BENCH:hip=7.16.26385
+GFX803_BENCH:fp16_tflops=2.8612
+GFX803_BENCH:fp16_ms=6.0123
+GFX803_BENCH:fp32_tflops=4.1234
+GFX803_BENCH:fp32_ms=4.1700
+GFX803_BENCH:h2d_gbs=3.0500
+GFX803_BENCH:h2d_ms=5.5011
+GFX803_BENCH:d2h_gbs=1.4200
+GFX803_BENCH:d2h_ms=11.8149
+GFX803_BENCH:topk_us=115.42
+GFX803_BENCH:topk_ok=true
+";
+        let res = parse_bench_output(raw).unwrap();
+        assert_eq!(res.device, "AMD Radeon RX 570 Series");
+        assert!(res.topk_ok);
+        assert!((res.fp16_tflops - 2.8612).abs() < 1e-6);
+
+        let json = format_bench_json(&res, "Ubuntu 26.04.1 LTS", "7.0.0-44-generic");
+        assert!(json.contains("\"schema\": \"minpeter/rocm-gfx803/cli-bench-v1\""));
+        assert!(json.contains("\"cli_version\": \"0.2.0\""));
+        assert!(json.contains("\"hgemm_2048_fp16\": { \"tflops\": 2.86, \"latency_ms\": 6.01 }"));
+        assert!(json.contains("\"topk_2x4_k2\": { \"latency_us\": 115.4, \"correct\": true }"));
+
+        let table = format_bench_table(&res, "7.0.0-44-generic");
+        assert!(table.contains("FP16 HGEMM (2048^3)"));
+        assert!(table.contains("2.86 TFLOPS"));
+        assert!(table.contains("torch.topk ([2, 4] k=2)"));
+        assert!(table.contains("PASS"));
+    }
+
+    #[test]
+    fn test_parse_bench_output_missing_field() {
+        let incomplete = "GFX803_BENCH:device=RX570\n";
+        assert!(parse_bench_output(incomplete).is_err());
+    }
+
+    #[test]
+    fn test_parse_and_format_info() {
+        let raw = "\
+GFX803_INFO:device=AMD Radeon RX 570 Series
+GFX803_INFO:torch=2.14.0+gitd70fd61
+GFX803_INFO:hip=7.16.26385
+GFX803_INFO:triton=3.8.0+git675c5987
+GFX803_INFO:onnxruntime=1.29.0+gfx803
+GFX803_INFO:vllm=0.29.0+gfx803
+GFX803_INFO:gfx803_ops=0.1.0 (loaded)
+GFX803_INFO:r800_addrlib=enabled (imageSupport=1, /opt/rocr-r800/lib)
+";
+        let rt = parse_info_output(raw);
+        assert_eq!(rt.device_name.as_deref(), Some("AMD Radeon RX 570 Series"));
+        assert_eq!(rt.torch, "2.14.0+gitd70fd61");
+        assert_eq!(rt.vllm, "0.29.0+gfx803");
+        assert!(rt.r800_addrlib.contains("imageSupport=1"));
+
+        let summary = format_info_summary(
+            "Ubuntu 26.04.1 LTS",
+            "7.0.0-44-generic",
+            "AMD Radeon RX 570 Series (polaris10, gfx803, 128 SIMDs)",
+            "8192 MiB total (500 MiB used, 7692 MiB free, card0)",
+            "/home/u/rocm10/rootfs-pr13",
+            Some(&rt),
+        );
+        assert!(summary.contains("gfx803 info v0.2.0"));
+        assert!(summary.contains("ONNX Runtime  : 1.29.0+gfx803"));
+        assert!(summary.contains("r800 addrlib  : enabled (imageSupport=1"));
+
+        let offline = format_info_summary(
+            "Ubuntu 26.04.1 LTS",
+            "7.0.0-44-generic",
+            "polaris10",
+            "8192 MiB",
+            "/tmp/none",
+            None,
+        );
+        assert!(offline.contains("ROCm 10.1     : unavailable"));
+    }
+
+    #[test]
+    fn test_format_version_and_help() {
+        assert_eq!(format_version(), "gfx803 0.2.0");
+        let help = format_help();
+        assert!(help.contains("gfx803 v0.2.0"));
+        assert!(help.contains("bench [--rootfs PATH] [--json]"));
+        assert!(help.contains("info [--rootfs PATH]"));
+        assert!(help.contains("doctor [--json] [--strict]"));
     }
 }
