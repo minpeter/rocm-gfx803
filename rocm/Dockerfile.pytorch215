@@ -1,0 +1,62 @@
+# syntax=docker/dockerfile:1.7
+# Turnkey ROCm 10.1 + PyTorch 2.15.0+gfx803 (+ torchvision 0.29.2 + torchaudio 2.11.1) image
+# for AMD Polaris (gfx803: RX 470/480/570/580/590).
+#
+# Layers on top of ghcr.io/minpeter/rocm-gfx803:latest (which already includes PR #13 native
+# Linux 7.0 h2d-staged-copy, restored r800 addrlib imageSupport=1, gfx803_ops, SGEMM shim,
+# and verify-gfx803) and upgrades /opt/venv to our SHA256-verified PyTorch 2.15.0+gfx803 trio
+# built from pytorch@v2.15.0 (Wave64 C10_WARP_SIZE=64, rocBLAS _int_mm, native C++ TensorTopK
+# sort fallback, OpenBLAS+LAPACK).
+#
+# Build from repository root:
+#   docker build -f rocm/Dockerfile.pytorch215 -t ghcr.io/minpeter/rocm-gfx803:pytorch2.15 .
+
+ARG BASE_IMAGE=ghcr.io/minpeter/rocm-gfx803:latest
+ARG RELEASE_TAG=v2026.12.2
+ARG TORCH_WHL=torch-2.15.0%2Bgfx803-cp312-cp312-linux_x86_64.whl
+ARG TORCH_SHA256=179bcc86bbccd71ea6107bac7609f42601951987194903eb94039c5c4ce2f0fd
+ARG VISION_WHL=torchvision-0.29.2%2Bgfx803-py3-none-linux_x86_64.whl
+ARG VISION_SHA256=40ea559361868484a60946a8fce19a3b5bcdd5cf9b0b264847042b0c026e3e9b
+ARG AUDIO_WHL=torchaudio-2.11.1%2Bgfx803-py3-none-linux_x86_64.whl
+ARG AUDIO_SHA256=ff0422d42abca03fe73e98483db30efcbbba0f79621323289f1ce7298e3ad865
+
+FROM ${BASE_IMAGE}
+
+ARG RELEASE_TAG
+ARG TORCH_WHL
+ARG TORCH_SHA256
+ARG VISION_WHL
+ARG VISION_SHA256
+ARG AUDIO_WHL
+ARG AUDIO_SHA256
+
+LABEL org.opencontainers.image.source="https://github.com/minpeter/rocm-gfx803" \
+      org.opencontainers.image.description="Turnkey ROCm 10.1 + PyTorch 2.15.0+gfx803 (torchvision 0.29.2, torchaudio 2.11.1, native C++ torch.topk) + r800 addrlib (imageSupport=1) + gfx803_ops for AMD Polaris (gfx803)" \
+      org.opencontainers.image.licenses="MIT"
+
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+
+RUN set -euo pipefail \
+    && base_url="https://github.com/minpeter/rocm-gfx803/releases/download/${RELEASE_TAG}" \
+    && mkdir -p /tmp/pt215 \
+    && curl -fsSL -o /tmp/pt215/torch-2.15.0+gfx803-cp312-cp312-linux_x86_64.whl "${base_url}/${TORCH_WHL}" \
+    && curl -fsSL -o /tmp/pt215/torchvision-0.29.2+gfx803-py3-none-linux_x86_64.whl "${base_url}/${VISION_WHL}" \
+    && curl -fsSL -o /tmp/pt215/torchaudio-2.11.1+gfx803-py3-none-linux_x86_64.whl "${base_url}/${AUDIO_WHL}" \
+    && printf '%s  %s\n%s  %s\n%s  %s\n' \
+         "${TORCH_SHA256}"  "/tmp/pt215/torch-2.15.0+gfx803-cp312-cp312-linux_x86_64.whl" \
+         "${VISION_SHA256}" "/tmp/pt215/torchvision-0.29.2+gfx803-py3-none-linux_x86_64.whl" \
+         "${AUDIO_SHA256}"  "/tmp/pt215/torchaudio-2.11.1+gfx803-py3-none-linux_x86_64.whl" \
+       | sha256sum -c - \
+    && /opt/venv/bin/pip install --no-cache-dir --no-deps --force-reinstall \
+         /tmp/pt215/torch-2.15.0+gfx803-cp312-cp312-linux_x86_64.whl \
+         /tmp/pt215/torchvision-0.29.2+gfx803-py3-none-linux_x86_64.whl \
+         /tmp/pt215/torchaudio-2.11.1+gfx803-py3-none-linux_x86_64.whl \
+    && rm -rf /tmp/pt215 \
+    && if [ -f /opt/pip-constraints.txt ]; then \
+         sed -i \
+           -e 's|^torch==.*|torch==2.15.0+gfx803|' \
+           -e 's|^torchvision==.*|torchvision==0.29.2+gfx803|' \
+           -e 's|^torchaudio==.*|torchaudio==2.11.1+gfx803|' \
+           /opt/pip-constraints.txt; \
+       fi \
+    && /opt/venv/bin/python -c "import torch, torchvision, torchaudio; assert torch.__version__ == '2.15.0+gfx803'; print('VERIFIED:', torch.__version__, torchvision.__version__, torchaudio.__version__)"

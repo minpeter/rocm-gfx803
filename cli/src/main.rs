@@ -1,8 +1,14 @@
 use std::env;
 use std::fs;
+use std::io::IsTerminal;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+
+pub const DEFAULT_DOCKER_IMAGE: &str = "ghcr.io/minpeter/rocm-gfx803:latest";
+pub const PYTORCH215_DOCKER_IMAGE: &str = "ghcr.io/minpeter/rocm-gfx803:pytorch2.15";
+pub const HARDWARE_REPORT_ISSUE_URL: &str =
+    "https://github.com/minpeter/rocm-gfx803/issues/new?template=hardware-report.yml";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckStatus {
@@ -255,11 +261,178 @@ fn default_rootfs() -> PathBuf {
     PathBuf::from(home).join("rocm10/rootfs")
 }
 
-fn run_doctor(as_json: bool, strict: bool) -> ExitCode {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExecutionBackend {
+    Native,
+    RocmRun {
+        repo_root: PathBuf,
+        rootfs: PathBuf,
+    },
+    Docker {
+        image: String,
+    },
+}
+
+impl ExecutionBackend {
+    pub fn display_location(&self) -> String {
+        match self {
+            ExecutionBackend::Native => "in-container (/opt/rocm + /opt/venv)".to_string(),
+            ExecutionBackend::RocmRun { rootfs, .. } => rootfs.display().to_string(),
+            ExecutionBackend::Docker { image } => format!("docker ({image})"),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct BackendProbe {
+    pub in_container: bool,
+    pub explicit_image: Option<String>,
+    pub env_image: Option<String>,
+    pub repo_root: Option<PathBuf>,
+    pub resolved_rootfs: PathBuf,
+    pub rootfs_has_python: bool,
+    pub docker_available: bool,
+}
+
+pub fn resolve_docker_image(explicit_image: Option<&str>, env_image: Option<&str>) -> String {
+    if let Some(img) = explicit_image.filter(|s| !s.is_empty()) {
+        return img.to_string();
+    }
+    if let Some(img) = env_image.filter(|s| !s.is_empty()) {
+        return img.to_string();
+    }
+    DEFAULT_DOCKER_IMAGE.to_string()
+}
+
+/// Pure execution backend resolution:
+/// 1. Inside container (`/opt/rocm` + `/opt/venv/bin/python`) -> `Native`
+/// 2. Explicit `--image` or `--pytorch215` -> `Docker`
+/// 3. Cloned repo + rootfs with `opt/venv/bin/python` -> `RocmRun`
+/// 4. `docker` available -> automatic zero-clone `Docker` fallback
+pub fn resolve_execution_backend(probe: &BackendProbe) -> Result<ExecutionBackend, String> {
+    if probe.in_container {
+        return Ok(ExecutionBackend::Native);
+    }
+    if let Some(ref img) = probe.explicit_image {
+        if !probe.docker_available {
+            return Err(format!(
+                "Docker image '{img}' requested, but `docker` is not available in PATH"
+            ));
+        }
+        return Ok(ExecutionBackend::Docker { image: img.clone() });
+    }
+    if let Some(ref repo_root) = probe.repo_root {
+        if probe.rootfs_has_python {
+            return Ok(ExecutionBackend::RocmRun {
+                repo_root: repo_root.clone(),
+                rootfs: probe.resolved_rootfs.clone(),
+            });
+        }
+    }
+    if probe.docker_available {
+        let image = resolve_docker_image(None, probe.env_image.as_deref());
+        return Ok(ExecutionBackend::Docker { image });
+    }
+    Err(format!(
+        "no ROCm 10.1 runtime available: rootfs '{}' not ready (repo_found={}) and `docker` is unavailable. \
+         Install Docker for zero-clone execution or clone rocm-gfx803 and run `gfx803 pull`.",
+        probe.resolved_rootfs.display(),
+        probe.repo_root.is_some()
+    ))
+}
+
+pub fn build_docker_run_args(
+    image: &str,
+    work_dir: &Path,
+    interactive_tty: bool,
+    cmd: &[String],
+) -> Vec<String> {
+    let mut args = vec!["run".to_string(), "--rm".to_string()];
+    if interactive_tty {
+        args.push("-it".to_string());
+    }
+    args.extend([
+        "--device=/dev/kfd".to_string(),
+        "--device=/dev/dri".to_string(),
+        "--group-add=video".to_string(),
+        "--group-add=render".to_string(),
+        "-v".to_string(),
+        format!("{}:/work", work_dir.display()),
+        "-w".to_string(),
+        "/work".to_string(),
+        image.to_string(),
+    ]);
+    args.extend(cmd.iter().cloned());
+    args
+}
+
+fn is_in_container() -> bool {
+    Path::new("/opt/rocm").exists() && Path::new("/opt/venv/bin/python").exists()
+}
+
+fn docker_is_available() -> bool {
+    Command::new("docker")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+fn resolve_rootfs_path(rootfs_override: Option<&str>) -> PathBuf {
+    match rootfs_override {
+        Some(rf) if !rf.is_empty() => PathBuf::from(rf),
+        _ => default_rootfs(),
+    }
+}
+
+fn probe_execution_backend(
+    rootfs_override: Option<&str>,
+    explicit_image: Option<&str>,
+) -> Result<ExecutionBackend, String> {
+    let resolved_rootfs = resolve_rootfs_path(rootfs_override);
+    let rootfs_has_python =
+        fs::symlink_metadata(resolved_rootfs.join("opt/venv/bin/python")).is_ok();
+    let in_container = is_in_container();
+    let repo_root = find_repo_root();
+    let env_image = env::var("GFX803_IMAGE").ok().filter(|s| !s.is_empty());
+
+    let need_docker_check = !in_container
+        && (explicit_image.is_some() || !(repo_root.is_some() && rootfs_has_python));
+    let docker_available = if need_docker_check {
+        docker_is_available()
+    } else {
+        false
+    };
+
+    let probe = BackendProbe {
+        in_container,
+        explicit_image: explicit_image.map(ToString::to_string),
+        env_image,
+        repo_root,
+        resolved_rootfs,
+        rootfs_has_python,
+        docker_available,
+    };
+    resolve_execution_backend(&probe)
+}
+
+#[derive(Debug, Clone)]
+struct HostDiagnostics {
+    os_name: String,
+    kernel: String,
+    checks: Vec<CheckResult>,
+    pcie_atomics: String,
+    mclk: String,
+    aspm: String,
+}
+
+fn collect_host_diagnostics() -> HostDiagnostics {
     let kernel = read_trimmed(Path::new("/proc/sys/kernel/osrelease"))
         .unwrap_or_else(|| "unknown".to_string());
     let os_name = parse_os_pretty_name();
     let mut checks: Vec<CheckResult> = Vec::new();
+    let mut pcie_atomics = "unavailable".to_string();
+    let mut mclk = "unavailable".to_string();
+    let mut aspm = "unavailable".to_string();
 
     // 1. Kernel compatibility
     match parse_kernel_major_minor(&kernel) {
@@ -330,13 +503,20 @@ fn run_doctor(as_json: bool, strict: bool) -> ExitCode {
                 .into(),
         });
     } else {
-        for node in &gpu_nodes {
+        for (idx, node) in gpu_nodes.iter().enumerate() {
             let is_gfx803 = node.gfx_target_version == 80003 || node.gfx_target_version == 80300;
             let (a32, a64, flags_desc) = match node.iolink_flags {
                 Some(f) => ((f & 0x4) == 0, (f & 0x8) == 0, format!("flags={f}")),
                 None => (false, false, "io_links/0 unavailable".to_string()),
             };
             let atomics = a32 && a64;
+            if idx == 0 {
+                pcie_atomics = if atomics {
+                    format!("32-bit & 64-bit enabled ({flags_desc})")
+                } else {
+                    format!("MISSING ({flags_desc})")
+                };
+            }
             checks.push(CheckResult {
                 status: if is_gfx803 && atomics {
                     CheckStatus::Pass
@@ -369,7 +549,7 @@ fn run_doctor(as_json: bool, strict: bool) -> ExitCode {
             detail: "no 0x1002 AMD card found under /sys/class/drm/card*".into(),
         });
     } else {
-        for (card, dev) in &cards {
+        for (idx, (card, dev)) in cards.iter().enumerate() {
             if let Some(mclk_raw) = read_trimmed(&dev.join("pp_dpm_mclk")) {
                 let (max_mhz, active_mhz) = parse_pp_dpm_mclk(&mclk_raw);
                 if let Some(max) = max_mhz {
@@ -381,17 +561,21 @@ fn run_doctor(as_json: bool, strict: bool) -> ExitCode {
                     let act = active_mhz
                         .map(|m| format!(", active {m} MHz"))
                         .unwrap_or_default();
+                    let mclk_detail = format!(
+                        "max {max} MHz{act}{}",
+                        if max > 1750 {
+                            " (>1750 MHz: possible mining VBIOS, watch for VRAM ECC/stability)"
+                        } else {
+                            " (<= 1750 MHz)"
+                        }
+                    );
+                    if idx == 0 {
+                        mclk = mclk_detail.clone();
+                    }
                     checks.push(CheckResult {
                         status,
                         name: format!("VRAM MCLK ({card})"),
-                        detail: format!(
-                            "max {max} MHz{act}{}",
-                            if max > 1750 {
-                                " (>1750 MHz: possible mining VBIOS, watch for VRAM ECC/stability)"
-                            } else {
-                                " (<= 1750 MHz)"
-                            }
-                        ),
+                        detail: mclk_detail,
                     });
                 }
             }
@@ -415,6 +599,7 @@ fn run_doctor(as_json: bool, strict: bool) -> ExitCode {
     // 5. PCIe ASPM policy
     if let Some(aspm_raw) = read_trimmed(Path::new("/sys/module/pcie_aspm/parameters/policy")) {
         let active = parse_aspm_policy(&aspm_raw);
+        aspm = active.clone();
         let warn = active == "[powersave]" || active == "[powersupersave]";
         checks.push(CheckResult {
             status: if warn {
@@ -433,8 +618,7 @@ fn run_doctor(as_json: bool, strict: bool) -> ExitCode {
 
     // 6. Runtime installation status (ROCm 10.1 rootfs, r800 ROCr, Docker)
     let rootfs = default_rootfs();
-    let in_container = Path::new("/opt/rocm").exists() && Path::new("/opt/venv/bin/python").exists();
-    if in_container {
+    if is_in_container() {
         let r800_present = Path::new("/opt/rocr-r800/lib/libhsa-runtime64.so").exists();
         checks.push(CheckResult {
             status: CheckStatus::Pass,
@@ -459,15 +643,12 @@ fn run_doctor(as_json: bool, strict: bool) -> ExitCode {
             ),
         });
     } else {
-        let docker_ok = Command::new("docker")
-            .arg("--version")
-            .output()
-            .is_ok_and(|o| o.status.success());
+        let docker_ok = docker_is_available();
         checks.push(CheckResult {
             status: CheckStatus::Warn,
             name: "ROCm 10.1 rootfs".into(),
             detail: format!(
-                "{} not found (docker_available={docker_ok}); run `gfx803 pull` or `docker pull ghcr.io/minpeter/rocm-gfx803:latest`",
+                "{} not found (docker_available={docker_ok}); run `gfx803 pull` or rely on automatic Docker fallback ({DEFAULT_DOCKER_IMAGE})",
                 rootfs.display()
             ),
         });
@@ -478,15 +659,30 @@ fn run_doctor(as_json: bool, strict: bool) -> ExitCode {
         let _gid = meta.gid();
     }
 
-    let passed = checks
+    HostDiagnostics {
+        os_name,
+        kernel,
+        checks,
+        pcie_atomics,
+        mclk,
+        aspm,
+    }
+}
+
+fn run_doctor(as_json: bool, strict: bool) -> ExitCode {
+    let diag = collect_host_diagnostics();
+    let passed = diag
+        .checks
         .iter()
         .filter(|c| c.status == CheckStatus::Pass)
         .count();
-    let warnings = checks
+    let warnings = diag
+        .checks
         .iter()
         .filter(|c| c.status == CheckStatus::Warn)
         .count();
-    let failed = checks
+    let failed = diag
+        .checks
         .iter()
         .filter(|c| c.status == CheckStatus::Fail)
         .count();
@@ -496,16 +692,16 @@ fn run_doctor(as_json: bool, strict: bool) -> ExitCode {
         println!("  \"schema\": \"minpeter/rocm-gfx803/cli-doctor-v1\",");
         println!("  \"cli_version\": \"{}\",", env!("CARGO_PKG_VERSION"));
         println!("  \"host\": {{");
-        println!("    \"os\": \"{}\",", json_escape(&os_name));
-        println!("    \"kernel\": \"{}\",", json_escape(&kernel));
+        println!("    \"os\": \"{}\",", json_escape(&diag.os_name));
+        println!("    \"kernel\": \"{}\",", json_escape(&diag.kernel));
         println!("    \"arch\": \"{}\"", env::consts::ARCH);
         println!("  }},");
         println!(
             "  \"summary\": {{ \"passed\": {passed}, \"warnings\": {warnings}, \"failed\": {failed} }},"
         );
         println!("  \"checks\": [");
-        for (i, c) in checks.iter().enumerate() {
-            let comma = if i + 1 < checks.len() { "," } else { "" };
+        for (i, c) in diag.checks.iter().enumerate() {
+            let comma = if i + 1 < diag.checks.len() { "," } else { "" };
             println!(
                 "    {{ \"status\": \"{}\", \"check\": \"{}\", \"detail\": \"{}\" }}{comma}",
                 c.status.as_str(),
@@ -516,8 +712,13 @@ fn run_doctor(as_json: bool, strict: bool) -> ExitCode {
         println!("  ]");
         println!("}}");
     } else {
-        println!("=== gfx803 doctor v{} ({os_name}, Linux {kernel}) ===", env!("CARGO_PKG_VERSION"));
-        for c in &checks {
+        println!(
+            "=== gfx803 doctor v{} ({}, Linux {}) ===",
+            env!("CARGO_PKG_VERSION"),
+            diag.os_name,
+            diag.kernel
+        );
+        for c in &diag.checks {
             println!("[{}] {}: {}", c.status.label(), c.name, c.detail);
         }
         println!("=== Summary: {passed} passed, {warnings} warnings, {failed} failed ===");
@@ -530,85 +731,265 @@ fn run_doctor(as_json: bool, strict: bool) -> ExitCode {
     }
 }
 
-fn run_subcommand_rocm_run(args: &[String]) -> ExitCode {
-    if Path::new("/opt/rocm").exists() && Path::new("/opt/venv/bin/python").exists() {
-        let Some((cmd, rest)) = args.split_first() else {
-            eprintln!("Usage: gfx803 run [--rootfs PATH] [--] <command...>");
-            return ExitCode::from(2);
-        };
-        let status = Command::new(cmd).args(rest).status();
-        return match status {
-            Ok(s) => ExitCode::from(s.code().unwrap_or(1) as u8),
-            Err(e) => {
-                eprintln!("gfx803 run: failed to execute {cmd}: {e}");
-                ExitCode::from(1)
-            }
-        };
-    }
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunArgs {
+    pub rootfs: Option<String>,
+    pub image: Option<String>,
+    pub help: bool,
+    pub cmd: Vec<String>,
+}
 
-    let Some(repo) = find_repo_root() else {
-        eprintln!("gfx803 run: could not locate rocm-gfx803 repo (set ROCM_GFX803_REPO=/path/to/rocm-gfx803)");
-        return ExitCode::from(1);
-    };
-    let launcher = repo.join("rocm/rocm-run");
-    let mut rootfs_override: Option<String> = None;
-    let mut pass_args: Vec<String> = Vec::new();
+pub fn parse_run_args(args: &[String]) -> Result<RunArgs, String> {
+    let mut parsed = RunArgs::default();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--rootfs" if i + 1 < args.len() => {
-                rootfs_override = Some(args[i + 1].clone());
+            "--rootfs" => {
+                if i + 1 >= args.len() {
+                    return Err("--rootfs requires a path argument".to_string());
+                }
+                parsed.rootfs = Some(args[i + 1].clone());
                 i += 2;
             }
+            arg if arg.starts_with("--rootfs=") => {
+                let val = &arg["--rootfs=".len()..];
+                if val.is_empty() {
+                    return Err("--rootfs= requires a non-empty path".to_string());
+                }
+                parsed.rootfs = Some(val.to_string());
+                i += 1;
+            }
+            "--image" => {
+                if i + 1 >= args.len() {
+                    return Err("--image requires an image argument".to_string());
+                }
+                parsed.image = Some(args[i + 1].clone());
+                i += 2;
+            }
+            arg if arg.starts_with("--image=") => {
+                let val = &arg["--image=".len()..];
+                if val.is_empty() {
+                    return Err("--image= requires a non-empty image".to_string());
+                }
+                parsed.image = Some(val.to_string());
+                i += 1;
+            }
+            "--pytorch215" => {
+                parsed.image = Some(PYTORCH215_DOCKER_IMAGE.to_string());
+                i += 1;
+            }
+            "-h" | "--help" => {
+                parsed.help = true;
+                return Ok(parsed);
+            }
             "--" => {
-                pass_args.extend_from_slice(&args[i + 1..]);
+                parsed.cmd.extend_from_slice(&args[i + 1..]);
                 break;
             }
             _ => {
-                pass_args.extend_from_slice(&args[i..]);
+                parsed.cmd.extend_from_slice(&args[i..]);
                 break;
             }
         }
     }
-    let mut cmd = Command::new(&launcher);
-    if let Some(rf) = rootfs_override {
-        cmd.env("ROCM10_ROOT", rf);
-    }
-    cmd.args(&pass_args);
-    match cmd.status() {
-        Ok(s) => ExitCode::from(s.code().unwrap_or(1) as u8),
+    Ok(parsed)
+}
+
+fn run_subcommand_rocm_run(args: &[String]) -> ExitCode {
+    let parsed = match parse_run_args(args) {
+        Ok(p) => p,
         Err(e) => {
-            eprintln!("gfx803 run: failed to launch {}: {e}", launcher.display());
-            ExitCode::from(1)
+            eprintln!("gfx803 run: {e}\nUsage: gfx803 run [--rootfs PATH] [--image IMG | --pytorch215] [--] [command...]");
+            return ExitCode::from(2);
+        }
+    };
+    if parsed.help {
+        println!("Usage: gfx803 run [--rootfs PATH] [--image IMG | --pytorch215] [--] [command...]");
+        println!("Launch a command (or interactive shell) inside ROCm 10.1 (native, rocm/rocm-run, or Docker fallback).");
+        return ExitCode::SUCCESS;
+    }
+
+    let backend = match probe_execution_backend(parsed.rootfs.as_deref(), parsed.image.as_deref()) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("gfx803 run: {e}");
+            return ExitCode::from(1);
+        }
+    };
+
+    match backend {
+        ExecutionBackend::Native => {
+            let Some((cmd, rest)) = parsed.cmd.split_first() else {
+                eprintln!("Usage: gfx803 run [--rootfs PATH] [--image IMG | --pytorch215] [--] <command...>");
+                return ExitCode::from(2);
+            };
+            match Command::new(cmd).args(rest).status() {
+                Ok(s) => ExitCode::from(s.code().unwrap_or(1) as u8),
+                Err(e) => {
+                    eprintln!("gfx803 run: failed to execute {cmd}: {e}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        ExecutionBackend::RocmRun { repo_root, rootfs } => {
+            let launcher = repo_root.join("rocm/rocm-run");
+            let mut cmd = Command::new(&launcher);
+            cmd.env("ROCM10_ROOT", &rootfs);
+            cmd.args(&parsed.cmd);
+            match cmd.status() {
+                Ok(s) => ExitCode::from(s.code().unwrap_or(1) as u8),
+                Err(e) => {
+                    eprintln!("gfx803 run: failed to launch {}: {e}", launcher.display());
+                    ExitCode::from(1)
+                }
+            }
+        }
+        ExecutionBackend::Docker { image } => {
+            let work_dir = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            let interactive_tty = std::io::stdin().is_terminal();
+            let docker_args = build_docker_run_args(&image, &work_dir, interactive_tty, &parsed.cmd);
+            match Command::new("docker").args(&docker_args).status() {
+                Ok(s) => ExitCode::from(s.code().unwrap_or(1) as u8),
+                Err(e) => {
+                    eprintln!("gfx803 run: failed to launch docker ({image}): {e}");
+                    ExitCode::from(1)
+                }
+            }
         }
     }
 }
 
-fn run_subcommand_verify(args: &[String]) -> ExitCode {
-    if Path::new("/usr/local/bin/verify-gfx803").exists()
-        && Path::new("/opt/venv/bin/python").exists()
-    {
-        let status = Command::new("/usr/local/bin/verify-gfx803")
-            .args(args)
-            .status();
-        return match status {
-            Ok(s) => ExitCode::from(s.code().unwrap_or(1) as u8),
-            Err(e) => {
-                eprintln!("gfx803 verify: {e}");
-                ExitCode::from(1)
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VerifyArgs {
+    pub rootfs: Option<String>,
+    pub image: Option<String>,
+    pub pass_args: Vec<String>,
+}
+
+pub fn parse_verify_args(args: &[String]) -> Result<VerifyArgs, String> {
+    let mut parsed = VerifyArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--rootfs" => {
+                if i + 1 >= args.len() {
+                    return Err("--rootfs requires a path argument".to_string());
+                }
+                parsed.rootfs = Some(args[i + 1].clone());
+                i += 2;
             }
-        };
+            arg if arg.starts_with("--rootfs=") => {
+                let val = &arg["--rootfs=".len()..];
+                if val.is_empty() {
+                    return Err("--rootfs= requires a non-empty path".to_string());
+                }
+                parsed.rootfs = Some(val.to_string());
+                i += 1;
+            }
+            "--image" => {
+                if i + 1 >= args.len() {
+                    return Err("--image requires an image argument".to_string());
+                }
+                parsed.image = Some(args[i + 1].clone());
+                i += 2;
+            }
+            arg if arg.starts_with("--image=") => {
+                let val = &arg["--image=".len()..];
+                if val.is_empty() {
+                    return Err("--image= requires a non-empty image".to_string());
+                }
+                parsed.image = Some(val.to_string());
+                i += 1;
+            }
+            "--pytorch215" => {
+                parsed.image = Some(PYTORCH215_DOCKER_IMAGE.to_string());
+                i += 1;
+            }
+            "--" => {
+                parsed.pass_args.extend_from_slice(&args[i + 1..]);
+                break;
+            }
+            _ => {
+                parsed.pass_args.push(args[i].clone());
+                i += 1;
+            }
+        }
     }
-    let Some(repo) = find_repo_root() else {
-        eprintln!("gfx803 verify: could not locate rocm-gfx803 repo (set ROCM_GFX803_REPO)");
-        return ExitCode::from(1);
-    };
-    let script = repo.join("rocm/verify-gfx803.sh");
-    match Command::new("bash").arg(&script).args(args).status() {
-        Ok(s) => ExitCode::from(s.code().unwrap_or(1) as u8),
+    Ok(parsed)
+}
+
+fn run_subcommand_verify(args: &[String]) -> ExitCode {
+    let parsed = match parse_verify_args(args) {
+        Ok(p) => p,
         Err(e) => {
-            eprintln!("gfx803 verify: failed to run {}: {e}", script.display());
-            ExitCode::from(1)
+            eprintln!("gfx803 verify: {e}\nUsage: gfx803 verify [--rootfs PATH] [--image IMG | --pytorch215] [verify-gfx803 args...]");
+            return ExitCode::from(2);
+        }
+    };
+
+    let backend = match probe_execution_backend(parsed.rootfs.as_deref(), parsed.image.as_deref()) {
+        Ok(b) => b,
+        Err(e) => {
+            if parsed.pass_args.iter().any(|a| a == "--host-only" || a == "-h" || a == "--help") {
+                if let Some(repo_root) = find_repo_root() {
+                    let script = repo_root.join("rocm/verify-gfx803.sh");
+                    return match Command::new("bash").arg(&script).args(&parsed.pass_args).status() {
+                        Ok(s) => ExitCode::from(s.code().unwrap_or(1) as u8),
+                        Err(err) => {
+                            eprintln!("gfx803 verify: failed to run {}: {err}", script.display());
+                            ExitCode::from(1)
+                        }
+                    };
+                }
+            }
+            eprintln!("gfx803 verify: {e}");
+            return ExitCode::from(1);
+        }
+    };
+
+    match backend {
+        ExecutionBackend::Native => {
+            let bin = if Path::new("/usr/local/bin/verify-gfx803").exists() {
+                "/usr/local/bin/verify-gfx803"
+            } else {
+                "verify-gfx803"
+            };
+            match Command::new(bin).args(&parsed.pass_args).status() {
+                Ok(s) => ExitCode::from(s.code().unwrap_or(1) as u8),
+                Err(e) => {
+                    eprintln!("gfx803 verify: {e}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        ExecutionBackend::RocmRun { repo_root, rootfs } => {
+            let script = repo_root.join("rocm/verify-gfx803.sh");
+            match Command::new("bash")
+                .arg(&script)
+                .env("ROCM10_ROOT", &rootfs)
+                .args(&parsed.pass_args)
+                .status()
+            {
+                Ok(s) => ExitCode::from(s.code().unwrap_or(1) as u8),
+                Err(e) => {
+                    eprintln!("gfx803 verify: failed to run {}: {e}", script.display());
+                    ExitCode::from(1)
+                }
+            }
+        }
+        ExecutionBackend::Docker { image } => {
+            let work_dir = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            let mut inner_cmd = Vec::with_capacity(1 + parsed.pass_args.len());
+            inner_cmd.push("verify-gfx803".to_string());
+            inner_cmd.extend(parsed.pass_args.iter().cloned());
+            let docker_args = build_docker_run_args(&image, &work_dir, false, &inner_cmd);
+            match Command::new("docker").args(&docker_args).status() {
+                Ok(s) => ExitCode::from(s.code().unwrap_or(1) as u8),
+                Err(e) => {
+                    eprintln!("gfx803 verify: failed to launch docker ({image}): {e}");
+                    ExitCode::from(1)
+                }
+            }
         }
     }
 }
@@ -732,6 +1113,7 @@ fn run_subcommand_examples(args: &[String]) -> ExitCode {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BenchArgs {
     pub rootfs: Option<String>,
+    pub image: Option<String>,
     pub as_json: bool,
     pub help: bool,
 }
@@ -760,6 +1142,25 @@ pub fn parse_bench_args(args: &[String]) -> Result<BenchArgs, String> {
                 parsed.rootfs = Some(val.to_string());
                 i += 1;
             }
+            "--image" => {
+                if i + 1 >= args.len() {
+                    return Err("--image requires an image argument".to_string());
+                }
+                parsed.image = Some(args[i + 1].clone());
+                i += 2;
+            }
+            arg if arg.starts_with("--image=") => {
+                let val = &arg["--image=".len()..];
+                if val.is_empty() {
+                    return Err("--image= requires a non-empty image".to_string());
+                }
+                parsed.image = Some(val.to_string());
+                i += 1;
+            }
+            "--pytorch215" => {
+                parsed.image = Some(PYTORCH215_DOCKER_IMAGE.to_string());
+                i += 1;
+            }
             "-h" | "--help" => {
                 parsed.help = true;
                 return Ok(parsed);
@@ -775,6 +1176,7 @@ pub fn parse_bench_args(args: &[String]) -> Result<BenchArgs, String> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InfoArgs {
     pub rootfs: Option<String>,
+    pub image: Option<String>,
     pub help: bool,
 }
 
@@ -796,6 +1198,83 @@ pub fn parse_info_args(args: &[String]) -> Result<InfoArgs, String> {
                     return Err("--rootfs= requires a non-empty path".to_string());
                 }
                 parsed.rootfs = Some(val.to_string());
+                i += 1;
+            }
+            "--image" => {
+                if i + 1 >= args.len() {
+                    return Err("--image requires an image argument".to_string());
+                }
+                parsed.image = Some(args[i + 1].clone());
+                i += 2;
+            }
+            arg if arg.starts_with("--image=") => {
+                let val = &arg["--image=".len()..];
+                if val.is_empty() {
+                    return Err("--image= requires a non-empty image".to_string());
+                }
+                parsed.image = Some(val.to_string());
+                i += 1;
+            }
+            "--pytorch215" => {
+                parsed.image = Some(PYTORCH215_DOCKER_IMAGE.to_string());
+                i += 1;
+            }
+            "-h" | "--help" => {
+                parsed.help = true;
+                return Ok(parsed);
+            }
+            other => {
+                return Err(format!("unknown argument: {other}"));
+            }
+        }
+    }
+    Ok(parsed)
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReportArgs {
+    pub rootfs: Option<String>,
+    pub image: Option<String>,
+    pub help: bool,
+}
+
+pub fn parse_report_args(args: &[String]) -> Result<ReportArgs, String> {
+    let mut parsed = ReportArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--rootfs" => {
+                if i + 1 >= args.len() {
+                    return Err("--rootfs requires a path argument".to_string());
+                }
+                parsed.rootfs = Some(args[i + 1].clone());
+                i += 2;
+            }
+            arg if arg.starts_with("--rootfs=") => {
+                let val = &arg["--rootfs=".len()..];
+                if val.is_empty() {
+                    return Err("--rootfs= requires a non-empty path".to_string());
+                }
+                parsed.rootfs = Some(val.to_string());
+                i += 1;
+            }
+            "--image" => {
+                if i + 1 >= args.len() {
+                    return Err("--image requires an image argument".to_string());
+                }
+                parsed.image = Some(args[i + 1].clone());
+                i += 2;
+            }
+            arg if arg.starts_with("--image=") => {
+                let val = &arg["--image=".len()..];
+                if val.is_empty() {
+                    return Err("--image= requires a non-empty image".to_string());
+                }
+                parsed.image = Some(val.to_string());
+                i += 1;
+            }
+            "--pytorch215" => {
+                parsed.image = Some(PYTORCH215_DOCKER_IMAGE.to_string());
                 i += 1;
             }
             "-h" | "--help" => {
@@ -1041,32 +1520,45 @@ pub fn format_info_summary(
             rt.torch, rt.hip, rt.triton, rt.onnxruntime, rt.vllm, rt.gfx803_ops, rt.r800_addrlib,
         ));
     } else {
-        out.push_str("\nROCm 10.1     : unavailable (run `gfx803 pull` or pass `--rootfs PATH`)");
+        out.push_str(
+            "\nROCm 10.1     : unavailable (run `gfx803 pull`, pass `--rootfs PATH`, or install Docker)",
+        );
     }
     out
 }
 
-fn run_rocm_python(rootfs_override: Option<&str>, script: &str) -> Result<std::process::Output, String> {
-    let in_container = Path::new("/opt/rocm").exists() && Path::new("/opt/venv/bin/python").exists();
-    if in_container && rootfs_override.is_none() {
-        return Command::new("/opt/venv/bin/python")
+fn run_rocm_python_with_backend(
+    backend: &ExecutionBackend,
+    script: &str,
+) -> Result<std::process::Output, String> {
+    match backend {
+        ExecutionBackend::Native => Command::new("/opt/venv/bin/python")
             .arg("-c")
             .arg(script)
             .output()
-            .map_err(|e| format!("failed to execute /opt/venv/bin/python: {e}"));
+            .map_err(|e| format!("failed to execute /opt/venv/bin/python: {e}")),
+        ExecutionBackend::RocmRun { repo_root, rootfs } => {
+            let launcher = repo_root.join("rocm/rocm-run");
+            Command::new(&launcher)
+                .env("ROCM10_ROOT", rootfs)
+                .args(["python", "-c", script])
+                .output()
+                .map_err(|e| format!("failed to launch {}: {e}", launcher.display()))
+        }
+        ExecutionBackend::Docker { image } => {
+            let work_dir = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            let inner_cmd = vec![
+                "python".to_string(),
+                "-c".to_string(),
+                script.to_string(),
+            ];
+            let docker_args = build_docker_run_args(image, &work_dir, false, &inner_cmd);
+            Command::new("docker")
+                .args(&docker_args)
+                .output()
+                .map_err(|e| format!("failed to launch docker ({image}): {e}"))
+        }
     }
-
-    let repo = find_repo_root().ok_or_else(|| {
-        "could not locate rocm-gfx803 repo (set ROCM_GFX803_REPO=/path/to/rocm-gfx803)".to_string()
-    })?;
-    let launcher = repo.join("rocm/rocm-run");
-    let mut cmd = Command::new(&launcher);
-    if let Some(rf) = rootfs_override {
-        cmd.env("ROCM10_ROOT", rf);
-    }
-    cmd.args(["python", "-c", script]);
-    cmd.output()
-        .map_err(|e| format!("failed to launch {}: {e}", launcher.display()))
 }
 
 const BENCH_PYTHON_SCRIPT: &str = r#"
@@ -1227,12 +1719,12 @@ fn run_subcommand_bench(args: &[String]) -> ExitCode {
     let parsed = match parse_bench_args(args) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("gfx803 bench: {e}\nUsage: gfx803 bench [--rootfs PATH] [--json]");
+            eprintln!("gfx803 bench: {e}\nUsage: gfx803 bench [--rootfs PATH] [--image IMG | --pytorch215] [--json]");
             return ExitCode::from(2);
         }
     };
     if parsed.help {
-        println!("Usage: gfx803 bench [--rootfs PATH] [--json]");
+        println!("Usage: gfx803 bench [--rootfs PATH] [--image IMG | --pytorch215] [--json]");
         println!("Run a Polaris (gfx803) GPU benchmark inside ROCm 10.1:");
         println!("  - 2048^3 FP16 HGEMM TFLOPS");
         println!("  - 2048^3 FP32 SGEMM TFLOPS");
@@ -1241,7 +1733,15 @@ fn run_subcommand_bench(args: &[String]) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let output = match run_rocm_python(parsed.rootfs.as_deref(), BENCH_PYTHON_SCRIPT) {
+    let backend = match probe_execution_backend(parsed.rootfs.as_deref(), parsed.image.as_deref()) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("gfx803 bench: {e}");
+            return ExitCode::from(1);
+        }
+    };
+
+    let output = match run_rocm_python_with_backend(&backend, BENCH_PYTHON_SCRIPT) {
         Ok(o) => o,
         Err(e) => {
             eprintln!("gfx803 bench: {e}");
@@ -1329,12 +1829,12 @@ fn run_subcommand_info(args: &[String]) -> ExitCode {
     let parsed = match parse_info_args(args) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("gfx803 info: {e}\nUsage: gfx803 info [--rootfs PATH]");
+            eprintln!("gfx803 info: {e}\nUsage: gfx803 info [--rootfs PATH] [--image IMG | --pytorch215]");
             return ExitCode::from(2);
         }
     };
     if parsed.help {
-        println!("Usage: gfx803 info [--rootfs PATH]");
+        println!("Usage: gfx803 info [--rootfs PATH] [--image IMG | --pytorch215]");
         println!("Print a compact summary of host OS/kernel, Polaris GPU + VRAM, and ROCm 10.1 runtime versions.");
         return ExitCode::SUCCESS;
     }
@@ -1342,27 +1842,32 @@ fn run_subcommand_info(args: &[String]) -> ExitCode {
     let kernel = read_trimmed(Path::new("/proc/sys/kernel/osrelease"))
         .unwrap_or_else(|| "unknown".to_string());
     let os_name = parse_os_pretty_name();
-    let in_container = Path::new("/opt/rocm").exists() && Path::new("/opt/venv/bin/python").exists();
-    let runtime_location = if let Some(ref rf) = parsed.rootfs {
-        rf.clone()
-    } else if in_container {
-        "in-container (/opt/rocm + /opt/venv)".to_string()
-    } else {
-        default_rootfs().display().to_string()
+    let backend_res = probe_execution_backend(parsed.rootfs.as_deref(), parsed.image.as_deref());
+    let runtime_location = match &backend_res {
+        Ok(b) => b.display_location(),
+        Err(_) => resolve_rootfs_path(parsed.rootfs.as_deref())
+            .display()
+            .to_string(),
     };
 
-    let runtime = match run_rocm_python(parsed.rootfs.as_deref(), INFO_PYTHON_SCRIPT) {
-        Ok(out) if out.status.success() => {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            Some(parse_info_output(&stdout))
-        }
-        Ok(out) => {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            if !stderr.trim().is_empty() {
-                eprintln!("gfx803 info: warning: runtime probe failed: {}", stderr.trim());
+    let runtime = match backend_res {
+        Ok(backend) => match run_rocm_python_with_backend(&backend, INFO_PYTHON_SCRIPT) {
+            Ok(out) if out.status.success() => {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                Some(parse_info_output(&stdout))
             }
-            None
-        }
+            Ok(out) => {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                if !stderr.trim().is_empty() {
+                    eprintln!("gfx803 info: warning: runtime probe failed: {}", stderr.trim());
+                }
+                None
+            }
+            Err(e) => {
+                eprintln!("gfx803 info: warning: {e}");
+                None
+            }
+        },
         Err(e) => {
             eprintln!("gfx803 info: warning: {e}");
             None
@@ -1386,6 +1891,216 @@ fn run_subcommand_info(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+#[derive(Debug, Clone)]
+pub struct HardwareReportData {
+    pub os: String,
+    pub kernel: String,
+    pub gpu: String,
+    pub vram: String,
+    pub pcie_atomics: String,
+    pub mclk: String,
+    pub aspm: String,
+    pub doctor_summary: String,
+    pub runtime: String,
+    pub runtime_info: Option<RuntimeInfo>,
+    pub bench: Option<BenchResult>,
+}
+
+pub fn md_escape(s: &str) -> String {
+    s.replace('|', "\\|").replace(['\r', '\n'], " ")
+}
+
+pub fn format_hardware_report(data: &HardwareReportData) -> String {
+    let pytorch = data
+        .runtime_info
+        .as_ref()
+        .map(|rt| rt.torch.as_str())
+        .unwrap_or("unavailable");
+    let hip = data
+        .runtime_info
+        .as_ref()
+        .map(|rt| rt.hip.as_str())
+        .unwrap_or("unavailable");
+    let r800 = data
+        .runtime_info
+        .as_ref()
+        .map(|rt| rt.r800_addrlib.as_str())
+        .unwrap_or("unavailable");
+
+    let mut out = format!(
+        "### AMD Polaris (gfx803) Hardware Verification Report\n\n\
+         Generated by `gfx803 report v{}` (host doctor: {})\n\n\
+         #### Environment & Hardware\n\n\
+         | Field | Value |\n\
+         |---|---|\n\
+         | OS | {} ({}) |\n\
+         | Kernel | `{}` |\n\
+         | GPU | {} |\n\
+         | VRAM | {} |\n\
+         | PCIe AtomicOps | {} |\n\
+         | MCLK | {} |\n\
+         | ASPM | `{}` |\n\
+         | Runtime | `{}` |\n\
+         | PyTorch | `{}` |\n\
+         | HIP | `{}` |\n\
+         | `r800 addrlib` | {} |\n\n\
+         #### Live Benchmark\n\n",
+        env!("CARGO_PKG_VERSION"),
+        md_escape(&data.doctor_summary),
+        md_escape(&data.os),
+        env::consts::ARCH,
+        md_escape(&data.kernel),
+        md_escape(&data.gpu),
+        md_escape(&data.vram),
+        md_escape(&data.pcie_atomics),
+        md_escape(&data.mclk),
+        md_escape(&data.aspm),
+        md_escape(&data.runtime),
+        md_escape(pytorch),
+        md_escape(hip),
+        md_escape(r800),
+    );
+
+    if let Some(ref b) = data.bench {
+        let topk_status = if b.topk_ok { "PASS" } else { "FAIL" };
+        out.push_str(&format!(
+            "| Benchmark | Result | Latency |\n\
+             |---|---|---|\n\
+             | FP16 HGEMM (`2048^3`) | {:.2} TFLOPS | {:.2} ms |\n\
+             | FP32 SGEMM (`2048^3`) | {:.2} TFLOPS | {:.2} ms |\n\
+             | H2D Copy (16 MB) | {:.2} GB/s | {:.2} ms |\n\
+             | D2H Copy (16 MB) | {:.2} GB/s | {:.2} ms |\n\
+             | `torch.topk` (`[2, 4] k=2`) | {} | {:.1} us |\n",
+            b.fp16_tflops,
+            b.fp16_ms,
+            b.fp32_tflops,
+            b.fp32_ms,
+            b.h2d_gbs,
+            b.h2d_ms,
+            b.d2h_gbs,
+            b.d2h_ms,
+            topk_status,
+            b.topk_us,
+        ));
+    } else {
+        out.push_str(
+            "_Live benchmark unavailable (ensure ROCm 10.1 rootfs or Docker image is accessible)._\n",
+        );
+    }
+
+    out.push_str(&format!("\nSubmit at: {HARDWARE_REPORT_ISSUE_URL}"));
+    out
+}
+
+fn run_subcommand_report(args: &[String]) -> ExitCode {
+    let parsed = match parse_report_args(args) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("gfx803 report: {e}\nUsage: gfx803 report [--rootfs PATH] [--image IMG | --pytorch215]");
+            return ExitCode::from(2);
+        }
+    };
+    if parsed.help {
+        println!("Usage: gfx803 report [--rootfs PATH] [--image IMG | --pytorch215]");
+        println!(
+            "Collect host doctor diagnostics, ROCm 10.1 runtime versions, and live GPU benchmarks,\n\
+             and print a copy-pasteable GitHub Markdown Hardware Verification Report."
+        );
+        return ExitCode::SUCCESS;
+    }
+
+    let diag = collect_host_diagnostics();
+    let passed = diag
+        .checks
+        .iter()
+        .filter(|c| c.status == CheckStatus::Pass)
+        .count();
+    let warnings = diag
+        .checks
+        .iter()
+        .filter(|c| c.status == CheckStatus::Warn)
+        .count();
+    let failed = diag
+        .checks
+        .iter()
+        .filter(|c| c.status == CheckStatus::Fail)
+        .count();
+    let doctor_summary = format!("{passed} passed, {warnings} warnings, {failed} failed");
+
+    let backend_res = probe_execution_backend(parsed.rootfs.as_deref(), parsed.image.as_deref());
+    let runtime_location = match &backend_res {
+        Ok(b) => b.display_location(),
+        Err(_) => resolve_rootfs_path(parsed.rootfs.as_deref())
+            .display()
+            .to_string(),
+    };
+
+    let combined_script = format!(
+        "{INFO_PYTHON_SCRIPT}\nimport sys\nsys.stdout.flush()\n{BENCH_PYTHON_SCRIPT}"
+    );
+
+    let mut runtime_info: Option<RuntimeInfo> = None;
+    let mut bench_res: Option<BenchResult> = None;
+
+    match backend_res {
+        Ok(backend) => match run_rocm_python_with_backend(&backend, &combined_script) {
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                if stdout.contains("GFX803_INFO:") {
+                    runtime_info = Some(parse_info_output(&stdout));
+                }
+                if out.status.success() {
+                    match parse_bench_output(&stdout) {
+                        Ok(b) => bench_res = Some(b),
+                        Err(e) => {
+                            eprintln!("gfx803 report: warning: failed to parse benchmark output: {e}");
+                        }
+                    }
+                } else {
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    if !stderr.trim().is_empty() {
+                        eprintln!("gfx803 report: warning: runtime probe failed: {}", stderr.trim());
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("gfx803 report: warning: {e}");
+            }
+        },
+        Err(e) => {
+            eprintln!("gfx803 report: warning: {e}");
+        }
+    }
+
+    let device_name = runtime_info
+        .as_ref()
+        .and_then(|rt| rt.device_name.as_deref())
+        .or_else(|| bench_res.as_ref().map(|b| b.device.as_str()));
+    let (gpu_summary, vram_summary) = summarize_host_gpu_and_vram(device_name);
+
+    let report_data = HardwareReportData {
+        os: diag.os_name,
+        kernel: diag.kernel,
+        gpu: gpu_summary,
+        vram: vram_summary,
+        pcie_atomics: diag.pcie_atomics,
+        mclk: diag.mclk,
+        aspm: diag.aspm,
+        doctor_summary,
+        runtime: runtime_location,
+        runtime_info,
+        bench: bench_res,
+    };
+
+    println!("{}", format_hardware_report(&report_data));
+
+    if report_data.bench.as_ref().is_some_and(|b| b.topk_ok) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}
+
 pub fn format_version() -> String {
     format!("gfx803 {}", env!("CARGO_PKG_VERSION"))
 }
@@ -1398,15 +2113,26 @@ USAGE:
   gfx803 <COMMAND> [OPTIONS]
 
 COMMANDS:
-  doctor [--json] [--strict]    Inspect Linux kernel, /dev/kfd, PCIe AtomicOps, VRAM, MCLK, ASPM, rootfs
-  info [--rootfs PATH]          Show host OS/kernel, Polaris GPU/VRAM, and ROCm 10.1 runtime versions
-  bench [--rootfs PATH] [--json] Run quick Polaris GPU benchmark (FP16/FP32 GEMM, H2D/D2H, topk)
-  run [--rootfs PATH] <cmd...>  Launch any command inside ROCm 10.1 with gfx803 env + r800 + SGEMM shim
-  verify [verify-gfx803 args]   Run the full 18-check hardware + ROCm 10.1 + r800 verification suite
-  pull [--image R] [--tag T]    Pull turnkey OCI rootfs without a Docker daemon
-  examples [--list|--all|NAME]  List or execute real-world live GPU example workloads
-  version                       Print CLI version
-  help                          Show this help message",
+  doctor [--json] [--strict]                  Inspect Linux kernel, /dev/kfd, PCIe AtomicOps, VRAM, MCLK, ASPM, rootfs
+  info [--rootfs PATH] [--image IMG|--pytorch215]
+                                              Show host OS/kernel, Polaris GPU/VRAM, and ROCm 10.1 runtime versions
+  bench [--rootfs PATH] [--image IMG|--pytorch215] [--json]
+                                              Run quick Polaris GPU benchmark (FP16/FP32 GEMM, H2D/D2H, topk)
+  report [--rootfs PATH] [--image IMG|--pytorch215]
+                                              Generate a GitHub Markdown hardware verification report (doctor + info + bench)
+  run [--rootfs PATH] [--image IMG|--pytorch215] <cmd...>
+                                              Launch any command inside ROCm 10.1 (native, rocm-run, or Docker fallback)
+  verify [--rootfs PATH] [--image IMG|--pytorch215] [args...]
+                                              Run the full 18-check hardware + ROCm 10.1 + r800 verification suite
+  pull [--image R] [--tag T] [--dest DIR]     Pull turnkey OCI rootfs without a Docker daemon
+  examples [--list|--all|NAME]                List or execute real-world live GPU example workloads
+  version                                     Print CLI version
+  help                                        Show this help message
+
+ENVIRONMENT:
+  ROCM10_ROOT       Local OCI rootfs path (default: ~/rocm10/rootfs)
+  GFX803_IMAGE      Default Docker fallback image (default: {DEFAULT_DOCKER_IMAGE})
+  ROCM_GFX803_REPO  Explicit path to cloned rocm-gfx803 repository",
         env!("CARGO_PKG_VERSION")
     )
 }
@@ -1429,6 +2155,7 @@ fn main() -> ExitCode {
         }
         "info" => run_subcommand_info(&args[1..]),
         "bench" => run_subcommand_bench(&args[1..]),
+        "report" => run_subcommand_report(&args[1..]),
         "run" => run_subcommand_rocm_run(&args[1..]),
         "verify" => run_subcommand_verify(&args[1..]),
         "pull" => run_subcommand_pull(&args[1..]),
@@ -1528,14 +2255,19 @@ gfx_target_version 80003
             parsed,
             BenchArgs {
                 rootfs: Some("/tmp/rf".to_string()),
+                image: None,
                 as_json: true,
                 help: false,
             }
         );
 
-        let eq = parse_bench_args(&svec(&["--rootfs=/opt/rf"])).unwrap();
+        let eq = parse_bench_args(&svec(&["--rootfs=/opt/rf", "--pytorch215"])).unwrap();
         assert_eq!(eq.rootfs.as_deref(), Some("/opt/rf"));
+        assert_eq!(eq.image.as_deref(), Some(PYTORCH215_DOCKER_IMAGE));
         assert!(!eq.as_json);
+
+        let img = parse_bench_args(&svec(&["--image=custom/img:dev"])).unwrap();
+        assert_eq!(img.image.as_deref(), Some("custom/img:dev"));
 
         let help = parse_bench_args(&svec(&["--help"])).unwrap();
         assert!(help.help);
@@ -1545,6 +2277,8 @@ gfx_target_version 80003
     fn test_parse_bench_args_errors() {
         assert!(parse_bench_args(&svec(&["--rootfs"])).is_err());
         assert!(parse_bench_args(&svec(&["--rootfs="])).is_err());
+        assert!(parse_bench_args(&svec(&["--image"])).is_err());
+        assert!(parse_bench_args(&svec(&["--image="])).is_err());
         assert!(parse_bench_args(&svec(&["--unknown"])).is_err());
     }
 
@@ -1552,12 +2286,18 @@ gfx_target_version 80003
     fn test_parse_info_args() {
         let parsed = parse_info_args(&svec(&["--rootfs", "/home/u/rocm10/rootfs-pr13"])).unwrap();
         assert_eq!(parsed.rootfs.as_deref(), Some("/home/u/rocm10/rootfs-pr13"));
+        assert_eq!(parsed.image, None);
         assert!(!parsed.help);
 
-        let eq = parse_info_args(&svec(&["--rootfs=/tmp/r"])).unwrap();
+        let eq = parse_info_args(&svec(&["--rootfs=/tmp/r", "--image", "my/rocm:v1"])).unwrap();
         assert_eq!(eq.rootfs.as_deref(), Some("/tmp/r"));
+        assert_eq!(eq.image.as_deref(), Some("my/rocm:v1"));
+
+        let pt = parse_info_args(&svec(&["--pytorch215"])).unwrap();
+        assert_eq!(pt.image.as_deref(), Some(PYTORCH215_DOCKER_IMAGE));
 
         assert!(parse_info_args(&svec(&["--rootfs"])).is_err());
+        assert!(parse_info_args(&svec(&["--image"])).is_err());
         assert!(parse_info_args(&svec(&["--bogus"])).is_err());
     }
 
@@ -1586,7 +2326,7 @@ GFX803_BENCH:topk_ok=true
 
         let json = format_bench_json(&res, "Ubuntu 26.04.1 LTS", "7.0.0-44-generic");
         assert!(json.contains("\"schema\": \"minpeter/rocm-gfx803/cli-bench-v1\""));
-        assert!(json.contains("\"cli_version\": \"0.2.0\""));
+        assert!(json.contains("\"cli_version\": \"0.3.0\""));
         assert!(json.contains("\"hgemm_2048_fp16\": { \"tflops\": 2.86, \"latency_ms\": 6.01 }"));
         assert!(json.contains("\"topk_2x4_k2\": { \"latency_us\": 115.4, \"correct\": true }"));
 
@@ -1629,7 +2369,7 @@ GFX803_INFO:r800_addrlib=enabled (imageSupport=1, /opt/rocr-r800/lib)
             "/home/u/rocm10/rootfs-pr13",
             Some(&rt),
         );
-        assert!(summary.contains("gfx803 info v0.2.0"));
+        assert!(summary.contains("gfx803 info v0.3.0"));
         assert!(summary.contains("ONNX Runtime  : 1.29.0+gfx803"));
         assert!(summary.contains("r800 addrlib  : enabled (imageSupport=1"));
 
@@ -1646,11 +2386,334 @@ GFX803_INFO:r800_addrlib=enabled (imageSupport=1, /opt/rocr-r800/lib)
 
     #[test]
     fn test_format_version_and_help() {
-        assert_eq!(format_version(), "gfx803 0.2.0");
+        assert_eq!(format_version(), "gfx803 0.3.0");
         let help = format_help();
-        assert!(help.contains("gfx803 v0.2.0"));
-        assert!(help.contains("bench [--rootfs PATH] [--json]"));
-        assert!(help.contains("info [--rootfs PATH]"));
+        assert!(help.contains("gfx803 v0.3.0"));
+        assert!(help.contains("report [--rootfs PATH] [--image IMG|--pytorch215]"));
+        assert!(help.contains("bench [--rootfs PATH] [--image IMG|--pytorch215] [--json]"));
+        assert!(help.contains("info [--rootfs PATH] [--image IMG|--pytorch215]"));
         assert!(help.contains("doctor [--json] [--strict]"));
+        assert!(help.contains("GFX803_IMAGE"));
+    }
+
+    #[test]
+    fn test_resolve_docker_image_precedence() {
+        assert_eq!(
+            resolve_docker_image(Some("custom/img:1"), Some("env/img:2")),
+            "custom/img:1"
+        );
+        assert_eq!(
+            resolve_docker_image(None, Some("env/img:2")),
+            "env/img:2"
+        );
+        assert_eq!(
+            resolve_docker_image(Some(""), Some("")),
+            DEFAULT_DOCKER_IMAGE
+        );
+        assert_eq!(resolve_docker_image(None, None), DEFAULT_DOCKER_IMAGE);
+    }
+
+    #[test]
+    fn test_resolve_execution_backend_native_priority() {
+        let probe = BackendProbe {
+            in_container: true,
+            explicit_image: Some(PYTORCH215_DOCKER_IMAGE.to_string()),
+            env_image: None,
+            repo_root: Some(PathBuf::from("/repo")),
+            resolved_rootfs: PathBuf::from("/home/u/rocm10/rootfs"),
+            rootfs_has_python: true,
+            docker_available: true,
+        };
+        assert_eq!(
+            resolve_execution_backend(&probe).unwrap(),
+            ExecutionBackend::Native
+        );
+    }
+
+    #[test]
+    fn test_resolve_execution_backend_explicit_image_and_pytorch215() {
+        let probe = BackendProbe {
+            in_container: false,
+            explicit_image: Some(PYTORCH215_DOCKER_IMAGE.to_string()),
+            env_image: Some("env/other:latest".to_string()),
+            repo_root: Some(PathBuf::from("/repo")),
+            resolved_rootfs: PathBuf::from("/home/u/rocm10/rootfs"),
+            rootfs_has_python: true,
+            docker_available: true,
+        };
+        assert_eq!(
+            resolve_execution_backend(&probe).unwrap(),
+            ExecutionBackend::Docker {
+                image: PYTORCH215_DOCKER_IMAGE.to_string()
+            }
+        );
+
+        let no_docker = BackendProbe {
+            docker_available: false,
+            ..probe
+        };
+        assert!(resolve_execution_backend(&no_docker).is_err());
+    }
+
+    #[test]
+    fn test_resolve_execution_backend_rocm_run_and_docker_fallback() {
+        // 1. Cloned repo + valid rootfs -> RocmRun (even if docker is also installed)
+        let local = BackendProbe {
+            in_container: false,
+            explicit_image: None,
+            env_image: None,
+            repo_root: Some(PathBuf::from("/work/rocm-gfx803")),
+            resolved_rootfs: PathBuf::from("/home/u/rocm10/rootfs"),
+            rootfs_has_python: true,
+            docker_available: true,
+        };
+        assert_eq!(
+            resolve_execution_backend(&local).unwrap(),
+            ExecutionBackend::RocmRun {
+                repo_root: PathBuf::from("/work/rocm-gfx803"),
+                rootfs: PathBuf::from("/home/u/rocm10/rootfs"),
+            }
+        );
+
+        // 2. Zero-clone (no repo) + docker available -> automatic Docker fallback
+        let zero_clone = BackendProbe {
+            repo_root: None,
+            rootfs_has_python: false,
+            ..local.clone()
+        };
+        assert_eq!(
+            resolve_execution_backend(&zero_clone).unwrap(),
+            ExecutionBackend::Docker {
+                image: DEFAULT_DOCKER_IMAGE.to_string(),
+            }
+        );
+
+        // 3. Repo exists, rootfs missing, GFX803_IMAGE set -> Docker fallback with env image
+        let missing_rootfs = BackendProbe {
+            env_image: Some("ghcr.io/custom/gfx803:test".to_string()),
+            rootfs_has_python: false,
+            ..local.clone()
+        };
+        assert_eq!(
+            resolve_execution_backend(&missing_rootfs).unwrap(),
+            ExecutionBackend::Docker {
+                image: "ghcr.io/custom/gfx803:test".to_string(),
+            }
+        );
+
+        // 4. Neither rootfs nor docker -> error
+        let unavailable = BackendProbe {
+            repo_root: None,
+            rootfs_has_python: false,
+            docker_available: false,
+            ..local
+        };
+        assert!(resolve_execution_backend(&unavailable).is_err());
+    }
+
+    #[test]
+    fn test_build_docker_run_args_interactive_and_non_interactive() {
+        let wd = Path::new("/home/user/project");
+
+        // Non-interactive capture (info/bench/report/verify): must NOT pass -it
+        let verify_cmd = svec(&["verify-gfx803", "--check-r800"]);
+        let non_tty = build_docker_run_args(PYTORCH215_DOCKER_IMAGE, wd, false, &verify_cmd);
+        assert!(!non_tty.contains(&"-it".to_string()));
+        assert_eq!(
+            non_tty,
+            svec(&[
+                "run",
+                "--rm",
+                "--device=/dev/kfd",
+                "--device=/dev/dri",
+                "--group-add=video",
+                "--group-add=render",
+                "-v",
+                "/home/user/project:/work",
+                "-w",
+                "/work",
+                PYTORCH215_DOCKER_IMAGE,
+                "verify-gfx803",
+                "--check-r800",
+            ])
+        );
+
+        // Interactive TTY `gfx803 run`: includes -it right after --rm
+        let run_cmd = svec(&["python", "train.py"]);
+        let tty = build_docker_run_args("custom/rocm:tag", wd, true, &run_cmd);
+        assert_eq!(tty[0], "run");
+        assert_eq!(tty[1], "--rm");
+        assert_eq!(tty[2], "-it");
+        assert!(tty.contains(&"custom/rocm:tag".to_string()));
+        assert_eq!(&tty[tty.len() - 2..], &["python", "train.py"]);
+    }
+
+    #[test]
+    fn test_parse_run_args() {
+        let r1 = parse_run_args(&svec(&[
+            "--pytorch215",
+            "python",
+            "-c",
+            "import torch",
+        ]))
+        .unwrap();
+        assert_eq!(r1.image.as_deref(), Some(PYTORCH215_DOCKER_IMAGE));
+        assert_eq!(r1.cmd, svec(&["python", "-c", "import torch"]));
+        assert!(!r1.help);
+
+        let r2 = parse_run_args(&svec(&[
+            "--image=ghcr.io/minpeter/rocm-gfx803:dev",
+            "--",
+            "python",
+            "--help",
+        ]))
+        .unwrap();
+        assert_eq!(
+            r2.image.as_deref(),
+            Some("ghcr.io/minpeter/rocm-gfx803:dev")
+        );
+        assert_eq!(r2.cmd, svec(&["python", "--help"]));
+
+        // `--help` after command must pass through to the command, not set RunArgs.help
+        let r3 = parse_run_args(&svec(&["python", "--help"])).unwrap();
+        assert!(!r3.help);
+        assert_eq!(r3.cmd, svec(&["python", "--help"]));
+
+        let r4 = parse_run_args(&svec(&["--help"])).unwrap();
+        assert!(r4.help);
+
+        assert!(parse_run_args(&svec(&["--image"])).is_err());
+        assert!(parse_run_args(&svec(&["--rootfs"])).is_err());
+    }
+
+    #[test]
+    fn test_parse_verify_args() {
+        let v1 = parse_verify_args(&svec(&[
+            "--pytorch215",
+            "--check-r800",
+            "--json",
+            "out.json",
+        ]))
+        .unwrap();
+        assert_eq!(v1.image.as_deref(), Some(PYTORCH215_DOCKER_IMAGE));
+        assert_eq!(v1.pass_args, svec(&["--check-r800", "--json", "out.json"]));
+
+        let v2 = parse_verify_args(&svec(&[
+            "--check-r800",
+            "--rootfs=/tmp/rf",
+            "--image",
+            "my/img:1",
+        ]))
+        .unwrap();
+        assert_eq!(v2.rootfs.as_deref(), Some("/tmp/rf"));
+        assert_eq!(v2.image.as_deref(), Some("my/img:1"));
+        assert_eq!(v2.pass_args, svec(&["--check-r800"]));
+
+        assert!(parse_verify_args(&svec(&["--image="])).is_err());
+        assert!(parse_verify_args(&svec(&["--rootfs"])).is_err());
+    }
+
+    #[test]
+    fn test_parse_report_args() {
+        let p1 = parse_report_args(&svec(&["--rootfs", "/tmp/rf"])).unwrap();
+        assert_eq!(p1.rootfs.as_deref(), Some("/tmp/rf"));
+        assert_eq!(p1.image, None);
+        assert!(!p1.help);
+
+        let p2 = parse_report_args(&svec(&["--pytorch215"])).unwrap();
+        assert_eq!(p2.image.as_deref(), Some(PYTORCH215_DOCKER_IMAGE));
+
+        let p3 = parse_report_args(&svec(&["--image", "ghcr.io/minpeter/rocm-gfx803:latest"]))
+            .unwrap();
+        assert_eq!(p3.image.as_deref(), Some(DEFAULT_DOCKER_IMAGE));
+
+        let p4 = parse_report_args(&svec(&["--help"])).unwrap();
+        assert!(p4.help);
+
+        assert!(parse_report_args(&svec(&["--image"])).is_err());
+        assert!(parse_report_args(&svec(&["--rootfs="])).is_err());
+        assert!(parse_report_args(&svec(&["--nope"])).is_err());
+    }
+
+    #[test]
+    fn test_format_hardware_report_markdown_complete_and_offline() {
+        let rt = RuntimeInfo {
+            device_name: Some("AMD Radeon RX 570 Series".to_string()),
+            torch: "2.14.0+gitd70fd61".to_string(),
+            hip: "7.16.26385".to_string(),
+            triton: "3.8.0".to_string(),
+            onnxruntime: "1.29.0+gfx803".to_string(),
+            vllm: "0.29.0+gfx803".to_string(),
+            gfx803_ops: "0.1.0 (loaded)".to_string(),
+            r800_addrlib: "enabled (imageSupport=1, /opt/rocr-r800/lib)".to_string(),
+        };
+        let bench = BenchResult {
+            device: "AMD Radeon RX 570 Series".to_string(),
+            torch_version: "2.14.0+gitd70fd61".to_string(),
+            hip_version: "7.16.26385".to_string(),
+            fp16_tflops: 2.90,
+            fp16_ms: 5.93,
+            fp32_tflops: 0.57,
+            fp32_ms: 30.17,
+            h2d_gbs: 8.30,
+            h2d_ms: 2.02,
+            d2h_gbs: 1.68,
+            d2h_ms: 9.99,
+            topk_us: 64.4,
+            topk_ok: true,
+        };
+        let data = HardwareReportData {
+            os: "Ubuntu 26.04.1 LTS".to_string(),
+            kernel: "7.0.0-44-generic".to_string(),
+            gpu: "AMD Radeon RX 570 Series (polaris10, gfx803, 128 SIMDs)".to_string(),
+            vram: "8192 MiB total (506 MiB used, 7686 MiB free, card0)".to_string(),
+            pcie_atomics: "32-bit & 64-bit enabled (flags=1)".to_string(),
+            mclk: "max 1750 MHz, active 300 MHz (<= 1750 MHz)".to_string(),
+            aspm: "[default]".to_string(),
+            doctor_summary: "7 passed, 0 warnings, 0 failed".to_string(),
+            runtime: "/home/minpeter/rocm10/rootfs".to_string(),
+            runtime_info: Some(rt),
+            bench: Some(bench.clone()),
+        };
+
+        let md = format_hardware_report(&data);
+        assert!(md.starts_with("### AMD Polaris (gfx803) Hardware Verification Report"));
+        assert!(md.contains("gfx803 report v0.3.0"));
+        assert!(md.contains("| OS | Ubuntu 26.04.1 LTS"));
+        assert!(md.contains("| Kernel | `7.0.0-44-generic` |"));
+        assert!(md.contains("| GPU | AMD Radeon RX 570 Series (polaris10, gfx803, 128 SIMDs) |"));
+        assert!(md.contains("| VRAM | 8192 MiB total (506 MiB used, 7686 MiB free, card0) |"));
+        assert!(md.contains("| PCIe AtomicOps | 32-bit & 64-bit enabled (flags=1) |"));
+        assert!(md.contains("| MCLK | max 1750 MHz, active 300 MHz (<= 1750 MHz) |"));
+        assert!(md.contains("| ASPM | `[default]` |"));
+        assert!(md.contains("| Runtime | `/home/minpeter/rocm10/rootfs` |"));
+        assert!(md.contains("| PyTorch | `2.14.0+gitd70fd61` |"));
+        assert!(md.contains("| HIP | `7.16.26385` |"));
+        assert!(md.contains("| `r800 addrlib` | enabled (imageSupport=1, /opt/rocr-r800/lib) |"));
+        assert!(md.contains("| FP16 HGEMM (`2048^3`) | 2.90 TFLOPS | 5.93 ms |"));
+        assert!(md.contains("| FP32 SGEMM (`2048^3`) | 0.57 TFLOPS | 30.17 ms |"));
+        assert!(md.contains("| H2D Copy (16 MB) | 8.30 GB/s | 2.02 ms |"));
+        assert!(md.contains("| D2H Copy (16 MB) | 1.68 GB/s | 9.99 ms |"));
+        assert!(md.contains("| `torch.topk` (`[2, 4] k=2`) | PASS | 64.4 us |"));
+        assert!(md.ends_with(&format!("Submit at: {HARDWARE_REPORT_ISSUE_URL}")));
+
+        // Verify FAIL rendering when topk_ok=false
+        let mut fail_data = data.clone();
+        fail_data.bench = Some(BenchResult {
+            topk_ok: false,
+            ..bench
+        });
+        let md_fail = format_hardware_report(&fail_data);
+        assert!(md_fail.contains("| `torch.topk` (`[2, 4] k=2`) | FAIL | 64.4 us |"));
+
+        // Verify offline/unavailable fallback rendering
+        let offline_data = HardwareReportData {
+            runtime_info: None,
+            bench: None,
+            ..data
+        };
+        let md_off = format_hardware_report(&offline_data);
+        assert!(md_off.contains("| PyTorch | `unavailable` |"));
+        assert!(md_off.contains("Live benchmark unavailable"));
     }
 }

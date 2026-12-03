@@ -16,8 +16,8 @@ Built on top of [`Schaka/rocm-gfx803`](https://github.com/Schaka/rocm-gfx803)'s 
 | **`torch.topk` on Small Inputs** | Page-0 GPU VM fault (`hipErrorIllegalAddress`) on `[2, 4], k=2` (PR #8 open) | **Fixed out of the box** via zero-overhead lazy `gfx803_ops` `aten::topk` override (full `AutogradCUDA` backward parity) |
 | **Missing Ops & OOM Math SDPA** | No GPU `torchvision::deform_conv2d`; math SDPA OOMs on long sequences | **`gfx803_ops` preinstalled** (`deform_conv2d`, query-block FP16 SDPA with FP32 overflow fallback, `.whl` in Releases) |
 | **Why Upgrade Base (PR #13)** | Default `latest-gfx803` still sits on `8fdcf7b1` (Linux 7.0 H2D hang without `GPU_PINNED_MIN_XFER_SIZE=4096`) | **Pinned to PR #13 (`rocm10.1-gfx803-pr13@sha256:e4f59cf9...`)**: **live-verified native Linux 7.0 `h2d-staged-copy`** (`GPU_PINNED_MIN_XFER_SIZE=0` passes `4MB H2D+D2H` with `0.0` error) + D2H non-zero offset fix |
-| **PyTorch Version** | **PyTorch `2.14.0`** (`torch.topk` crashes on `[2,4], k=2`; `2.15` still draft PR #10) | **Ships `PyTorch 2.14` in GHCR + complete live-verified `PyTorch 2.15.0 + torchvision 0.29.2 + torchaudio 2.11.1` (`+gfx803`) wheel trio in Releases** (native C++ `torch.topk` fix, Wave64 norms, `torch._int_mm`, OpenBLAS+LAPACK, 0 VM faults) |
-| **Zero-Boilerplate Launch & QA** | Manual env vars (`HSA_OVERRIDE_GFX_VERSION`, `LD_PRELOAD`, `TORCH_BLAS_PREFER_HIPBLASLT`) | **1-command `docker run` / `docker compose` (4 apps), zero-dependency Rust [`gfx803`](cli/README.md) CLI (`install.sh`), 6 live [`examples/`](examples/README.md), & 18-check `--json` verifier** |
+| **PyTorch Version** | **PyTorch `2.14.0`** (`torch.topk` crashes on `[2,4], k=2`; `2.15` still draft PR #10) | **`:latest` (`PyTorch 2.14` + `vLLM`/`ORT`) AND `:pytorch2.15` (`PyTorch 2.15.0 + torchvision 0.29.2 + torchaudio 2.11.1`, native C++ `torch.topk`, Wave64, `_int_mm`, 0 VM faults)** |
+| **Zero-Boilerplate Launch & QA** | Manual env vars (`HSA_OVERRIDE_GFX_VERSION`, `LD_PRELOAD`, `TORCH_BLAS_PREFER_HIPBLASLT`) | **1-line `curl \| sh` zero-clone Rust [`gfx803`](cli/README.md) CLI (`doctor`/`info`/`bench`/`report`/`run --pytorch215`), 4 Compose apps, 6 live [`examples/`](examples/README.md), & 18-check verifier** |
 
 ## 5-Minute Quick Start
 
@@ -26,10 +26,19 @@ Tested on **Ubuntu 24.04 / 26.04 LTS** (bare-metal Linux or inside a **Proxmox V
 ### Option A — 1-Command Docker & 1-Click Apps *(Fastest, Zero Env Boilerplate)*
 
 ```bash
-# Quick PyTorch + crash-free torch.topk smoke test
+# Quick PyTorch 2.14 (:latest) OR PyTorch 2.15.0+gfx803 (:pytorch2.15) smoke test
 docker run --rm -it --device=/dev/kfd --device=/dev/dri --group-add=video --group-add=render \
   ghcr.io/minpeter/rocm-gfx803:latest \
   python -c "import torch; print(torch.cuda.get_device_name(0), torch.topk(torch.randn(2,4,device='cuda'), 2))"
+
+# Or pull the dedicated PyTorch 2.15.0 + torchvision 0.29.2 + torchaudio 2.11.1 image directly
+docker run --rm --device=/dev/kfd --device=/dev/dri --group-add=video --group-add=render \
+  ghcr.io/minpeter/rocm-gfx803:pytorch2.15 \
+  python -c "import torch, torchvision, torchaudio; print(torch.__version__, torchvision.__version__, torchaudio.__version__)"
+
+# Or install the zero-clone Rust CLI (auto-uses local rootfs or falls back to Docker)
+curl -fsSL https://raw.githubusercontent.com/minpeter/rocm-gfx803/main/cli/install.sh | sh
+gfx803 doctor --strict && gfx803 report
 
 # Run the full in-container hardware & ROCm 10.1 + r800 verification suite
 docker run --rm --device=/dev/kfd --device=/dev/dri --group-add=video --group-add=render \
