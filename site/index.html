@@ -950,9 +950,9 @@
     <!-- TOP VERIFIED KPI CARDS -->
     <section class="kpi-grid" aria-label="Headline live RX 570 metrics">
       <div class="kpi" style="--kpi-accent: var(--cyan);">
-        <div class="kpi-label">FP16 HGEMM · H2D Copy</div>
-        <div class="kpi-val">2.90 TFLOPS</div>
-        <div class="kpi-sub">5.93 ms · H2D 10.53 GB/s (Linux 7.0)</div>
+        <div class="kpi-label">FP16 HGEMM · FP32 SGEMM</div>
+        <div class="kpi-val">4.12 / 3.99 TF</div>
+        <div class="kpi-sub">80.5% / 78% peak · 82.3× FP16 TN · 23.4× FP32 TN</div>
       </div>
 
       <div class="kpi" style="--kpi-accent: var(--warning);">
@@ -962,9 +962,9 @@
       </div>
 
       <div class="kpi" style="--kpi-accent: var(--primary);">
-        <div class="kpi-label">Transformer Top-k Decode</div>
-        <div class="kpi-val">96.9 tok/s</div>
-        <div class="kpi-sub">PyTorch 2.15 native C++ topk (vs 92.6 in 2.14)</div>
+        <div class="kpi-label">FP16 LLM Train · Decode</div>
+        <div class="kpi-val">8.46× · 105.8 t/s</div>
+        <div class="kpi-sub">SwiGLU fwd+bwd 816→96.5 ms · SDPA 8192: 326.5 ms</div>
       </div>
 
       <div class="kpi" style="--kpi-accent: var(--success);">
@@ -1037,19 +1037,24 @@
                 </thead>
                 <tbody>
                   <tr class="row-highlight">
-                    <td class="strong">FP16 HGEMM (PyTorch 2.15)</td>
-                    <td class="num c-cyan">2.90 TFLOPS</td>
-                    <td>5.93 ms · rocBLAS live on RX 570</td>
+                    <td class="strong">FP16 HGEMM (MIT <code>v_mac_f32</code> shim)</td>
+                    <td class="num c-cyan">4.12 TFLOPS</td>
+                    <td>4.17 ms @ 2048³ NN (80.5% peak) · <strong>82.3×</strong> @ 4096³ TN (vs stock 0.05 TF)</td>
+                  </tr>
+                  <tr class="row-highlight">
+                    <td class="strong">FP32 SGEMM (MIT <code>v_mac_f32</code> shim)</td>
+                    <td class="num c-success">3.99 TFLOPS</td>
+                    <td>4.38 ms @ 2048³ NN (78% peak) · <strong>23.4×</strong> @ 4096³ TN (vs stock 0.17 TF)</td>
+                  </tr>
+                  <tr>
+                    <td class="strong">Stock rocBLAS FP16 / FP32 baseline</td>
+                    <td class="num">2.26 / 0.57 TF</td>
+                    <td>Upstream baseline before clean-room 3-tier zero-spill shim</td>
                   </tr>
                   <tr>
                     <td class="strong">W8A8 INT8 (<code>torch._int_mm</code>)</td>
                     <td class="num c-amber">1.51 TOPS</td>
                     <td>0.18 ms · exact <code>int32</code> match vs CPU</td>
-                  </tr>
-                  <tr>
-                    <td class="strong">FP32 SGEMM (rocBLAS shim)</td>
-                    <td class="num">1.30 TFLOPS</td>
-                    <td>4096² matmul baseline</td>
                   </tr>
                   <tr>
                     <td class="strong">Triton Wave64 Flash-Decode</td>
@@ -1074,9 +1079,9 @@
 
         <div class="mini-grid cols-2">
           <div class="mini-stat">
-            <div class="k">FP16 HGEMM · H2D</div>
-            <div class="v c-cyan">2.90 TF · 10.53 GB/s</div>
-            <div class="s">5.93 ms GEMM · Linux 7.0 H2D hang fixed</div>
+            <div class="k">Unified Shim FP16 · FP32</div>
+            <div class="v c-cyan">4.12 TF · 3.99 TF</div>
+            <div class="s">0 VGPR spills (24 kernels) · 10.53 GB/s Linux 7.0 H2D</div>
           </div>
           <div class="mini-stat">
             <div class="k">W8A8 INT8 · MIGraphX</div>
@@ -1095,8 +1100,8 @@
       <article class="card">
         <div class="card-head">
           <div>
-            <h2 class="card-title">2. PyTorch 2.15.0+gfx803 vs 2.14 Live Delta</h2>
-            <p class="card-sub">Native C++ <code>torch.topk</code> decode throughput &amp; <code>seq_len=8192</code> FP16 SDPA latency</p>
+            <h2 class="card-title">2. Unified FP32+FP16 Shim &amp; PyTorch 2.15 Live Delta</h2>
+            <p class="card-sub">Real-world FP16 LLM training (8.46×), prefill (1.72×), SDPA <code>seq=8192</code> (1.66×) &amp; top-k decode</p>
           </div>
           <div class="card-controls">
             <div class="seg" role="tablist" aria-label="PyTorch comparison metric">
@@ -1120,36 +1125,36 @@
               <table class="data-table">
                 <thead>
                   <tr>
-                    <th>Workload</th>
-                    <th>PyTorch 2.14</th>
-                    <th>PyTorch 2.15.0+gfx803</th>
-                    <th>Delta / Notes</th>
+                    <th>Workload (Live RX 570)</th>
+                    <th>Stock Upstream Shim</th>
+                    <th>Unified <code>v_mac_f32</code> Shim</th>
+                    <th>Speedup / Notes</th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr class="row-highlight">
-                    <td class="strong">Transformer top-k decode</td>
-                    <td class="num">92.6 tok/s</td>
-                    <td class="num c-success">96.9 tok/s</td>
-                    <td>+4.6% · Native C++ <code>topk</code> (no Python override)</td>
+                    <td class="strong">FP16 LLM Train (<code>fwd+bwd</code>)</td>
+                    <td class="num">816.03 ms</td>
+                    <td class="num c-success">96.47 ms</td>
+                    <td><strong>8.46× faster</strong> · SwiGLU + QKV <code>seq=1024, d=2048</code></td>
+                  </tr>
+                  <tr class="row-highlight">
+                    <td class="strong">FP16 LLM Prefill (<code>fwd</code>)</td>
+                    <td class="num">59.08 ms</td>
+                    <td class="num c-cyan">34.36 ms</td>
+                    <td><strong>1.72× faster</strong> · 29,800 tok/s/layer</td>
                   </tr>
                   <tr>
                     <td class="strong"><code>seq_len=8192</code> FP16 SDPA</td>
-                    <td class="num">555.8 ms (610 MiB)</td>
-                    <td class="num c-cyan">525.0 ms (642 MiB)</td>
-                    <td>5.5% faster · zero OOM / 0 VM faults</td>
+                    <td class="num">541.3 ms (610 MiB)</td>
+                    <td class="num c-cyan">326.5 ms (610 MiB)</td>
+                    <td><strong>1.66× faster</strong> · zero OOM / 0 VM faults</td>
                   </tr>
                   <tr>
-                    <td class="strong">W8A8 INT8 (<code>_int_mm</code>)</td>
-                    <td class="num">1.51 TOPS</td>
-                    <td class="num">1.48 TOPS</td>
-                    <td>0.18 ms · bit-exact <code>int32</code> vs CPU</td>
-                  </tr>
-                  <tr>
-                    <td class="strong">ONNX MIGraphX EP</td>
-                    <td class="num c-amber">0.370 ms/batch</td>
-                    <td class="num">— (ORT in <code>/opt/venv</code>)</td>
-                    <td>51 GPU nodes · 0 CPU fallback</td>
+                    <td class="strong">Transformer top-k decode</td>
+                    <td class="num">97.0 tok/s (96.9 in 2.15)</td>
+                    <td class="num c-success">105.8 tok/s</td>
+                    <td><strong>+9.1%</strong> · native C++ <code>topk</code> in 2.15</td>
                   </tr>
                 </tbody>
               </table>
@@ -1164,7 +1169,7 @@
           <div class="receipt-items">
             <span>✓ 0 AMDGPU VM faults</span>
             <span>✓ <code>r800 imageSupport=1</code></span>
-            <span>✓ <code>seq=8192</code> SDPA 525 ms (642 MiB)</span>
+            <span>✓ <code>seq=8192</code> SDPA 326.5 ms (1.66×)</span>
           </div>
         </div>
 
@@ -1539,8 +1544,14 @@
                 <td><span class="tag tag-warn">6.4</span>Stock ROCm 6.4.0 only (no ROCm 10.x <code>r800</code> patch)</td>
               </tr>
               <tr>
+                <td class="strong"><code>FP32/FP16</code> GEMM</td>
+                <td class="col-hero"><span class="tag tag-ok">4.12 TF</span><strong>Clean-room MIT <code>v_mac_f32</code> shim</strong> (24 zero-spill kernels): <strong>4.12 TF FP16</strong> (82.3× TN), <strong>3.99 TF FP32</strong> (23.4× TN), <strong>8.46×</strong> LLM train</td>
+                <td><span class="tag tag-warn">2.26 TF</span>Stock rocBLAS FP16 (0.05 TF TN @ 4096³) + opaque FP32 shim (0.17–0.57 TF)</td>
+                <td><span class="tag tag-warn">STOCK</span>Stock ROCm 6.4.0 Tensile rocBLAS</td>
+              </tr>
+              <tr>
                 <td class="strong"><code>torch.topk</code> &amp; Ops</td>
-                <td class="col-hero"><span class="tag tag-ok">FIXED</span><strong>Native C++ <code>topk</code> in PyTorch 2.15</strong> (96.9 tok/s) + autoloaded <code>gfx803_ops</code> in 2.14 (92.6 tok/s), <code>deform_conv2d</code>, chunked FP16 SDPA</td>
+                <td class="col-hero"><span class="tag tag-ok">FIXED</span><strong>Native C++ <code>topk</code> in PyTorch 2.15</strong> + autoloaded <code>gfx803_ops</code> in 2.14 (<strong>105.8 tok/s</strong> w/ shim), <code>deform_conv2d</code>, chunked FP16 SDPA (<strong>326.5 ms</strong> @ 8192)</td>
                 <td><span class="tag tag-no">FAULT</span>Page-0 VM fault on <code>[2,4], k=2</code> (PR #8 open); no <code>deform_conv2d</code> / chunked SDPA</td>
                 <td><span class="tag tag-warn">STOCK</span>Stock PyTorch 2.6.0 + recompiled rocBLAS; no <code>gfx803_ops</code></td>
               </tr>
@@ -1733,16 +1744,16 @@
           var isBw = mode === 'bandwidth';
           var labels = isBw
             ? ['GDDR5 Theoretical Peak', 'Triton Flash-Decode (ASR)', 'Triton Fused RMSNorm', 'PCIe H2D Staged Copy']
-            : ['FP16 HGEMM (PyTorch 2.15)', 'W8A8 INT8 (_int_mm)', 'FP32 SGEMM (rocBLAS)', 'Triton tl.dot (no MFMA)'];
+            : ['RX 570 Peak (32 CU @ 1250 MHz)', 'FP16 HGEMM (MIT v_mac_f32 Shim)', 'FP32 SGEMM (MIT v_mac_f32 Shim)', 'FP16 HGEMM (Stock rocBLAS)', 'W8A8 INT8 (_int_mm)', 'FP32 SGEMM (Stock Shim)'];
           var values = isBw
             ? [224.0, 199.0, 177.8, 10.53]
-            : [2.90, 1.51, 1.30, 0.17];
+            : [5.12, 4.12, 3.99, 2.26, 1.51, 0.57];
           var bg = isBw
             ? ['rgba(148,163,184,0.35)', 'rgba(34,197,94,0.82)', 'rgba(245,158,11,0.82)', 'rgba(34,211,238,0.82)']
-            : ['rgba(34,211,238,0.85)', 'rgba(245,158,11,0.85)', 'rgba(56,189,248,0.75)', 'rgba(244,63,94,0.8)'];
+            : ['rgba(148,163,184,0.32)', 'rgba(34,211,238,0.88)', 'rgba(34,197,94,0.85)', 'rgba(56,189,248,0.55)', 'rgba(245,158,11,0.82)', 'rgba(244,63,94,0.72)'];
           var notes = isBw
             ? ['RX 570 256-bit @ 1750 MHz', '~88.8% of peak DRAM BW', '~79.4% peak BW (0.212 ms)', 'Linux 7.0 native H2D (0 hang)']
-            : ['5.93 ms · live PyTorch 2.15', '0.18 ms · exact int32 vs CPU', '4096² matmul via shim', 'Polaris has no MFMA'];
+            : ['Hardware FP32 ALU ceiling', '80.5% peak · 1.82×–82.3× vs rocBLAS', '78.0% peak · 7.0×–23.4× vs stock', 'Upstream Tensile baseline (2048³ NN)', '0.18 ms · exact int32 vs CPU', 'Upstream prebuilt shim (2048³ NN)'];
 
           computeChart = new Chart(computeCtx, {
             type: 'bar',
@@ -1765,7 +1776,7 @@
                 tooltip: Object.assign({}, tooltipTheme, {
                   callbacks: {
                     label: function (ctx) {
-                      var unit = isBw ? ' GB/s' : (ctx.dataIndex === 1 ? ' TOPS' : ' TFLOPS');
+                      var unit = isBw ? ' GB/s' : (ctx.dataIndex === 4 ? ' TOPS' : ' TFLOPS');
                       return ' ' + ctx.parsed.x + unit + ' — ' + notes[ctx.dataIndex];
                     }
                   }
@@ -1774,7 +1785,7 @@
               scales: {
                 x: {
                   beginAtZero: true,
-                  suggestedMax: isBw ? 240 : 3.2,
+                  suggestedMax: isBw ? 240 : 5.4,
                   grid: { color: COLORS.grid },
                   title: {
                     display: true,
@@ -1811,16 +1822,16 @@
             type: 'bar',
             data: {
               labels: isDecode
-                ? [['PyTorch 2.14', '(gfx803_ops topk)'], ['PyTorch 2.15.0+gfx803', '(Native C++ topk)']]
-                : [['PyTorch 2.14', '(610 MiB peak)'], ['PyTorch 2.15.0+gfx803', '(642 MiB peak)']],
+                ? [['PyTorch 2.14', '(Stock Shim)'], ['PyTorch 2.15', '(Native C++ topk)'], ['Unified v_mac_f32', '(FP32+FP16 Shim)']]
+                : [['Stock Shim 2.14', '(610 MiB peak)'], ['Stock Shim 2.15', '(642 MiB peak)'], ['Unified v_mac_f32', '(1.66× faster!)']],
               datasets: [{
                 label: isDecode ? 'Decode Speed (tok/s ↑)' : 'seq_len=8192 FP16 SDPA (ms ↓)',
-                data: isDecode ? [92.6, 96.9] : [555.8, 525.0],
+                data: isDecode ? [97.0, 96.9, 105.8] : [541.3, 525.0, 326.5],
                 backgroundColor: isDecode
-                  ? ['rgba(56,189,248,0.65)', 'rgba(34,197,94,0.85)']
-                  : ['rgba(148,163,184,0.55)', 'rgba(34,211,238,0.85)'],
+                  ? ['rgba(148,163,184,0.55)', 'rgba(56,189,248,0.75)', 'rgba(34,197,94,0.88)']
+                  : ['rgba(148,163,184,0.55)', 'rgba(56,189,248,0.72)', 'rgba(34,211,238,0.88)'],
                 borderRadius: 7,
-                barThickness: 48
+                barThickness: 42
               }]
             },
             options: {

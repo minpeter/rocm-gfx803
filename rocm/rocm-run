@@ -85,9 +85,19 @@ elif [ -n "${LD_LIBRARY_PATH:-}" ]; then
 fi
 
 if [ "$USE_SGEMM" -eq 1 ]; then
-  shim="${ROCM_SGEMM_SHIM:-/opt/rocm/lib/libgfx803_sgemm_shim.so}"
-  if [ -e "$ROCM10_ROOT$shim" ] \
-    || { [[ "$shim" == /opt/rocm/lib/* ]] && compgen -G "$ROCM10_ROOT/opt/rocm/core-*/lib/${shim#/opt/rocm/lib/}" >/dev/null; }; then
+  shim=""
+  if [ -n "${ROCM_SGEMM_SHIM:-}" ]; then
+    shim="$ROCM_SGEMM_SHIM"
+  elif [ -e "$ROCM10_ROOT/opt/rocr-r800/lib/libgfx803_sgemm_shim.so" ]; then
+    shim="/opt/rocr-r800/lib/libgfx803_sgemm_shim.so"
+  elif [ -e "$REPO_ROOT/rocm/sgemm-shim/libgfx803_sgemm_shim.so" ]; then
+    shim="$REPO_ROOT/rocm/sgemm-shim/libgfx803_sgemm_shim.so"
+  elif [ -e "$ROCM10_ROOT/opt/rocm/lib/libgfx803_sgemm_shim.so" ] \
+    || compgen -G "$ROCM10_ROOT/opt/rocm/core-*/lib/libgfx803_sgemm_shim.so" >/dev/null; then
+    shim="/opt/rocm/lib/libgfx803_sgemm_shim.so"
+  fi
+  if [ -n "$shim" ] && { [ -e "$shim" ] || [ -e "$ROCM10_ROOT$shim" ] \
+    || { [[ "$shim" == /opt/rocm/lib/* ]] && compgen -G "$ROCM10_ROOT/opt/rocm/core-*/lib/${shim#/opt/rocm/lib/}" >/dev/null; }; }; then
     env_args+=("LD_PRELOAD=$shim${LD_PRELOAD:+:$LD_PRELOAD}")
   fi
 fi
@@ -112,7 +122,8 @@ else
 fi
 
 # Forward common optional env vars when set in caller's shell.
-for v in HIP_VISIBLE_DEVICES ROCR_VISIBLE_DEVICES GFX803_SDPA_BUDGET_MB HF_TOKEN HUGGINGFACE_HUB_TOKEN \
+for v in HIP_VISIBLE_DEVICES ROCR_VISIBLE_DEVICES GFX803_SDPA_BUDGET_MB GFX803_SHIM_DISABLE_HGEMM \
+         HF_TOKEN HUGGINGFACE_HUB_TOKEN \
          HSA_NO_SCRATCH_RECLAIM HSA_DISABLE_FRAGMENT_ALLOCATOR MIOPEN_LOG_LEVEL VLLM_USE_TRITON_FLASH_ATTN; do
   if [ -n "${!v+x}" ]; then
     env_args+=("$v=${!v}")
