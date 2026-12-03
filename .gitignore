@@ -81,3 +81,6 @@ transcripts/
 torch/work/
 torch/logs/
 torch/third_party/
+
+# Rust CLI build output
+cli/target/

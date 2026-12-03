@@ -54,3 +54,5 @@ Every binary distributed in [GitHub Releases](https://github.com/minpeter/rocm-g
 | **Blender 5.2.2 Cycles HIP COV4** | `bash blender/workstation-5.2/rebuild_gfx803.sh` | Host ROCm 6.4.4 `hipcc` (`-mcode-object-version=4`) | `libamdhip64.so` + `kernel_gfx803.fatbin.zst` |
 | **Zero-PyTorch Native HIP 3DGS v3** | `make -C 3dgs-hip/native_trainer_v3` | Host ROCm 6.4.4 `hipcc` (`--offload-arch=gfx803`) | `hip_3dgs_v3` (verified by `--mode selftest`) |
 | **Mesa RADV Vulkan `llama.cpp`** | `bash llm/build-llama-vulkan.sh` | Host `cmake` + Mesa RADV Vulkan SDK | `llama-server` / `llama-cli` |
+| **Zero-Dependency Rust CLI (`gfx803`)** | `cargo build --manifest-path cli/Cargo.toml --release` ([`cli/`](../cli/README.md)) | Rust 2021 (`std` only, 0 crates, 7 unit tests) | `gfx803` (~409 KB binary: `doctor`, `run`, `verify`, `pull`, `examples`) |
+| **ROCm 10.2 Readiness Audit** | `bash rocm/check-rocm10.2-readiness.sh` ([`check-rocm10.2-readiness.sh`](../rocm/check-rocm10.2-readiness.sh)) | `ROCm/rocm-systems@release/therock-10.2` sparse checkout | Confirms zero patch drift for `rocr-r800-addrlib.patch` (`43fa692e568e`) |

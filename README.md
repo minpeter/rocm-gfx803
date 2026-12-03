@@ -17,7 +17,7 @@ Built on top of [`Schaka/rocm-gfx803`](https://github.com/Schaka/rocm-gfx803)'s 
 | **Missing Ops & OOM Math SDPA** | No GPU `torchvision::deform_conv2d`; math SDPA OOMs on long sequences | **`gfx803_ops` preinstalled** (`deform_conv2d`, query-block FP16 SDPA with FP32 overflow fallback, `.whl` in Releases) |
 | **Why Upgrade Base (PR #13)** | Default `latest-gfx803` still sits on `8fdcf7b1` (Linux 7.0 H2D hang without `GPU_PINNED_MIN_XFER_SIZE=4096`) | **Pinned to PR #13 (`rocm10.1-gfx803-pr13@sha256:e4f59cf9...`)**: **live-verified native Linux 7.0 `h2d-staged-copy`** (`GPU_PINNED_MIN_XFER_SIZE=0` passes `4MB H2D+D2H` with `0.0` error) + D2H non-zero offset fix |
 | **PyTorch Version** | **PyTorch `2.14.0`** (`torch.topk` crashes on `[2,4], k=2`; `2.15` still draft PR #10) | **Ships `PyTorch 2.14` in GHCR + live-verified prebuilt `PyTorch 2.15.0+gfx803` wheel in Releases** (native C++ `torch.topk` fix, Wave64 norms, `torch._int_mm`, OpenBLAS+LAPACK, 0 VM faults) |
-| **Zero-Boilerplate Launch & QA** | Manual env vars (`HSA_OVERRIDE_GFX_VERSION`, `LD_PRELOAD`, `TORCH_BLAS_PREFER_HIPBLASLT`) | **1-command `docker run` / `docker compose` (4 apps) or `rocm/rocm-run`** (env + SGEMM shim + `gfx803_ops` preconfigured) + **18-check `--json` verifier** |
+| **Zero-Boilerplate Launch & QA** | Manual env vars (`HSA_OVERRIDE_GFX_VERSION`, `LD_PRELOAD`, `TORCH_BLAS_PREFER_HIPBLASLT`) | **1-command `docker run` / `docker compose` (4 apps), zero-dependency Rust [`gfx803`](cli/README.md) CLI (409 KB), 5 live [`examples/`](examples/README.md), & 18-check `--json` verifier** |
 
 ## 5-Minute Quick Start
 
@@ -55,6 +55,11 @@ python3 rocm/oci_pull.py minpeter/rocm-gfx803 latest ~/rocm10/rootfs
 
 # Run all 18 live host + ROCm 10.1 + r800 checks (optional: --json verify.json)
 ./rocm/verify-gfx803.sh --check-r800
+
+# Or use the zero-dependency Rust CLI (doctor, run, verify, pull, 5 live GPU examples)
+cargo build --manifest-path cli/Cargo.toml --release
+./cli/target/release/gfx803 doctor --strict
+./cli/target/release/gfx803 examples --all
 ```
 
 ### Option C — Host ROCm 6.4.4 *(for Bare-Metal Blender 5.2 Cycles HIP & Native HIP 3DGS)*
@@ -64,7 +69,7 @@ python3 rocm/oci_pull.py minpeter/rocm-gfx803 latest ~/rocm10/rootfs
 ./rocm/verify-gfx803.sh --host-only
 ```
 
-*Prebuilt **`PyTorch 2.15.0+gfx803` wheels** (`cp312`, Linux x86_64, ROCm 10.1), `libhsa-runtime64` (`r800`) tarballs, `gfx803_ops` wheels, Blender 5.2.2 Cycles HIP COV4 kits, and zero-PyTorch `hip_3dgs_v3` binaries are published on [GitHub Releases](https://github.com/minpeter/rocm-gfx803/releases). For the complete patch-by-patch hardware RCA ledger and from-source build map (ROCr `r800`, PyTorch `2.15.0+gfx803`, Blender COV4, 3DGS, Vulkan LLM), see **[`docs/GFX803_ENGINEERING_REFERENCE.md`](docs/GFX803_ENGINEERING_REFERENCE.md)**.*
+*Prebuilt **`PyTorch 2.15.0+gfx803` wheels** (`cp312`, Linux x86_64, ROCm 10.1), **zero-dependency Rust `gfx803` CLI** (`gfx803-linux-x86_64`), `libhsa-runtime64` (`r800`) tarballs, `gfx803_ops` wheels, Blender 5.2.2 Cycles HIP COV4 kits, and zero-PyTorch `hip_3dgs_v3` binaries are published on [GitHub Releases](https://github.com/minpeter/rocm-gfx803/releases). For runnable GPU workloads see **[`examples/`](examples/README.md)**; for the complete patch-by-patch hardware RCA ledger and from-source build map (ROCr `r800`, PyTorch `2.15.0+gfx803`, ROCm 10.2 readiness, Blender COV4, 3DGS, Vulkan LLM), see **[`docs/GFX803_ENGINEERING_REFERENCE.md`](docs/GFX803_ENGINEERING_REFERENCE.md)**.*
 
 ## Proven Workloads — Verified Highlights on RX 570 8 GiB
 

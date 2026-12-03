@@ -8,6 +8,9 @@ on:
       - 'rocm/rocr-r800-addrlib.patch'
       - 'rocm/verify-gfx803.sh'
       - 'rocm/rocm-run'
+      - 'rocm/check-rocm10.2-readiness.sh'
+      - 'cli/**'
+      - 'examples/**'
       - 'torch/pyproject.toml'
       - 'torch/_gfx803_ops_autoload.py'
       - 'torch/gfx803_ops/**'
@@ -17,6 +20,8 @@ on:
   pull_request:
     paths:
       - 'rocm/**'
+      - 'cli/**'
+      - 'examples/**'
       - 'torch/pyproject.toml'
       - 'torch/_gfx803_ops_autoload.py'
       - 'torch/gfx803_ops/**'
@@ -40,14 +45,27 @@ jobs:
 
       - name: ShellCheck runtime & build scripts
         run: |
-          shellcheck rocm/setup-rocm.sh rocm/rocm10-chroot rocm/rocm-run rocm/build-rocr10.sh rocm/verify-gfx803.sh torch/scripts/build-pytorch-2.15.sh
+          shellcheck rocm/setup-rocm.sh rocm/rocm10-chroot rocm/rocm-run rocm/build-rocr10.sh rocm/verify-gfx803.sh rocm/check-rocm10.2-readiness.sh torch/scripts/build-pytorch-2.15.sh
 
       - name: Validate Docker Compose templates & Python syntax
         run: |
           for f in rocm/compose.*.yml; do
             docker compose -f "$f" config -q
           done
-          python3 -m py_compile rocm/oci_pull.py rocm/rocm10-site/sitecustomize.py torch/_gfx803_ops_autoload.py torch/gfx803_ops/__init__.py torch/tests/test_ops.py
+          python3 -m py_compile rocm/oci_pull.py rocm/rocm10-site/sitecustomize.py torch/_gfx803_ops_autoload.py torch/gfx803_ops/__init__.py torch/tests/test_ops.py examples/*.py
+
+      - name: Build, test, and lint zero-dependency Rust gfx803 CLI
+        run: |
+          cargo test --manifest-path cli/Cargo.toml
+          cargo clippy --manifest-path cli/Cargo.toml --all-targets -- -D warnings
+          cargo build --manifest-path cli/Cargo.toml --release
+          ls -lh cli/target/release/gfx803
+
+      - name: Upload gfx803 Rust CLI binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gfx803-cli-linux-x86_64
+          path: cli/target/release/gfx803
 
       - name: Build gfx803_ops pure-Python wheel
         run: |
