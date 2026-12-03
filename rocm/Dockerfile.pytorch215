@@ -47,7 +47,7 @@ RUN set -euo pipefail \
          "${VISION_SHA256}" "/tmp/pt215/torchvision-0.29.2+gfx803-py3-none-linux_x86_64.whl" \
          "${AUDIO_SHA256}"  "/tmp/pt215/torchaudio-2.11.1+gfx803-py3-none-linux_x86_64.whl" \
        | sha256sum -c - \
-    && /opt/venv/bin/pip install --no-cache-dir --no-deps --force-reinstall \
+    && PIP_CONSTRAINT="" /opt/venv/bin/pip install --no-cache-dir --no-deps --force-reinstall \
          /tmp/pt215/torch-2.15.0+gfx803-cp312-cp312-linux_x86_64.whl \
          /tmp/pt215/torchvision-0.29.2+gfx803-py3-none-linux_x86_64.whl \
          /tmp/pt215/torchaudio-2.11.1+gfx803-py3-none-linux_x86_64.whl \
