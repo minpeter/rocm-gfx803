@@ -56,14 +56,23 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && cmake --install /tmp/rocr-build/build \
     && rm -rf /tmp/rocr-build /tmp/rocr-r800-addrlib.patch
 
-# Also compile our standalone MIT 3-tier zero-spill v_mac_f32 unified FP32 SGEMM + FP16 HGEMM shim
-# (up to 4.12 TFLOPS FP16 / 3.99 TFLOPS FP32, 82.3x FP16 TN / 23.4x FP32 TN speedup on RX 570)
+# Also compile our standalone MIT 4-tier (Tier-0 GEMV + Split-K + Tier-1/2/3) zero-spill v_mac_f32
+# unified FP32 SGEMM + FP16 HGEMM shim (up to 4.33 TFLOPS FP16 / 4.00 TFLOPS FP32, 192.5 GB/s GEMV)
 COPY rocm/sgemm-shim/gfx803_sgemm_shim.hip /tmp/gfx803_sgemm_shim.hip
 RUN /opt/rocm/bin/hipcc -O3 -Wall -Wextra -fPIC -shared --offload-arch=gfx803 \
       -I/opt/rocm/include /tmp/gfx803_sgemm_shim.hip \
       -o /opt/rocr-r800/lib/libgfx803_sgemm_shim.so \
       -L/opt/rocm/lib -Wl,-rpath,/opt/rocm/lib -lrocblas -ldl \
     && rm -f /tmp/gfx803_sgemm_shim.hip
+
+# And compile our ABI-independent MIT native HIP Wave64 FlashAttention-2 forward kernel (16 zero-spill kernels,
+# 0 v_fma_f32, up to 7.99x faster & 308x less VRAM on L=8192 causal SDPA; loaded via ctypes by gfx803_ops)
+COPY torch/gfx803_ops/csrc/flash_attn_gfx803.hip /tmp/flash_attn_gfx803.hip
+RUN /opt/rocm/bin/hipcc -O3 -Wall -Wextra -ffp-contract=off -fPIC -shared --offload-arch=gfx803 \
+      -I/opt/rocm/include /tmp/flash_attn_gfx803.hip \
+      -o /opt/rocr-r800/lib/libgfx803_flash_attn.so \
+      -L/opt/rocm/lib -Wl,-rpath,/opt/rocm/lib \
+    && rm -f /tmp/flash_attn_gfx803.hip
 
 FROM ${BASE_IMAGE}
 
@@ -73,9 +82,20 @@ LABEL org.opencontainers.image.source="https://github.com/minpeter/rocm-gfx803" 
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
-# 1. Install r800-restored libhsa-runtime64.so and our clean-room 3-tier zero-spill v_mac_f32 FP32+FP16 GEMM shim alongside /opt/rocm
+# 1. Install r800-restored libhsa-runtime64.so, unified FP32+FP16 GEMM shim, and native HIP Wave64 FlashAttention-2
 COPY --from=rocr-builder /opt/rocr-r800/lib/libhsa-runtime64.so* /opt/rocr-r800/lib/
 COPY --from=rocr-builder /opt/rocr-r800/lib/libgfx803_sgemm_shim.so /opt/rocr-r800/lib/libgfx803_sgemm_shim.so
+COPY --from=rocr-builder /opt/rocr-r800/lib/libgfx803_flash_attn.so /opt/rocr-r800/lib/libgfx803_flash_attn.so
+
+# 1b. Pre-bake RX 570 (gfx803_32) MIOpen FindDB (1,449 tuned shapes; symlink gfx803_36 for 36-CU RX 480/580/590)
+COPY rocm/miopen-db/gfx803_32.HIP.fdb.txt /tmp/gfx803_32.HIP.fdb.txt
+RUN for dbdir in /opt/rocm/share/miopen/db /opt/rocm/core-*/share/miopen/db; do \
+      if [ -d "$dbdir" ]; then \
+        cp /tmp/gfx803_32.HIP.fdb.txt "$dbdir/gfx803_32.HIP.fdb.txt"; \
+        ln -sf gfx803_32.HIP.fdb.txt "$dbdir/gfx803_36.HIP.fdb.txt"; \
+      fi; \
+    done \
+    && rm -f /tmp/gfx803_32.HIP.fdb.txt
 
 # 2. Install gfx803_ops into /opt/venv with a zero-overhead lazy post-import hook
 COPY torch/pyproject.toml /tmp/gfx803_ops_src/pyproject.toml

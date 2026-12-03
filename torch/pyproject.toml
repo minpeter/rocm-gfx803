@@ -14,3 +14,6 @@ dependencies = []
 [tool.setuptools]
 packages = ["gfx803_ops"]
 py-modules = ["_gfx803_ops_autoload"]
+
+[tool.setuptools.package-data]
+gfx803_ops = ["*.so", "csrc/*"]

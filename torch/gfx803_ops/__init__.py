@@ -6,6 +6,8 @@ import os
 import torch
 import torch.nn.functional as F
 
+from . import _flash_attn
+
 _tv_lib = None
 _deform_registered = False
 
@@ -116,13 +118,20 @@ SCORE_BUDGET_BYTES = int(os.environ.get('GFX803_SDPA_BUDGET_MB', '256')) * 2**20
 
 def chunked_sdpa(query, key, value, attn_mask=None, dropout_p=0.0, is_causal=False, scale=None, enable_gqa=False,
                  half=False):
-    """Scaled dot-product attention computed over blocks of queries so the score matrix never exceeds
-    SCORE_BUDGET_BYTES. gfx803 has no flash / memory-efficient SDPA kernel, and the math path materialises the full
-    [B, H, L, S] scores (1.3 GB for DINOv3 ViT-H+ at 1024 px in fp32). Other cases go to the original function.
+    """Scaled dot-product attention for gfx803.
 
-    half=True runs both matmuls and the softmax output in fp16 (softmax itself accumulates in fp32): 2.5x faster
-    on gfx803 (fp16 2.2 vs fp32 1.3 TFLOPS, half the memory traffic), with the 10-bit mantissa of the TF32 matmuls
-    upstream uses on CUDA. A block whose fp16 scores overflow is recomputed in fp32."""
+    First tries the native Polaris Wave64 FlashAttention-2 HIP kernel (``_flash_attn``) whenever
+    eligible (CUDA fp16/fp32, ``D <= 128``, ``dropout_p == 0``, inference / no active autograd;
+    supports GQA, causal masking, and broadcastable additive/bool ``attn_mask`` with O(N) VRAM).
+    Otherwise falls back to the block-chunked PyTorch matmul path (capped to ``SCORE_BUDGET_BYTES``)
+    or upstream ``_original_sdpa``."""
+    native = _flash_attn.try_native_flash_attn(
+        query, key, value,
+        attn_mask=attn_mask, dropout_p=dropout_p, is_causal=is_causal,
+        scale=scale, enable_gqa=enable_gqa,
+    )
+    if native is not None:
+        return native
     if not query.is_cuda or dropout_p or is_causal or enable_gqa or query.dim() != 4:
         return _original_sdpa(query, key, value, attn_mask=attn_mask, dropout_p=dropout_p, is_causal=is_causal,
                               scale=scale, enable_gqa=enable_gqa)

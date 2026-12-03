@@ -951,20 +951,20 @@
     <section class="kpi-grid" aria-label="Headline live RX 570 metrics">
       <div class="kpi" style="--kpi-accent: var(--cyan);">
         <div class="kpi-label">FP16 HGEMM · FP32 SGEMM</div>
-        <div class="kpi-val">4.12 / 3.99 TF</div>
-        <div class="kpi-sub">80.5% / 78% peak · 82.3× FP16 TN · 23.4× FP32 TN</div>
+        <div class="kpi-val">4.33 / 4.00 TF</div>
+        <div class="kpi-sub">84.6% / 78.1% peak · 86.6× FP16 TN · 124 zero-spill kernels</div>
       </div>
 
       <div class="kpi" style="--kpi-accent: var(--warning);">
-        <div class="kpi-label">Triton Wave64 Bandwidth</div>
-        <div class="kpi-val">177.8 GB/s</div>
-        <div class="kpi-sub">Fused RMSNorm (~79% BW) · ~199 GB/s flash-decode</div>
+        <div class="kpi-label">Wave64 GEMV · Triton BW</div>
+        <div class="kpi-val">192.5 / 199 GB/s</div>
+        <div class="kpi-sub">85.9% GDDR5 LLM decode (6.7×) · 177.8 GB/s RMSNorm</div>
       </div>
 
       <div class="kpi" style="--kpi-accent: var(--primary);">
-        <div class="kpi-label">FP16 LLM Train · Decode</div>
-        <div class="kpi-val">8.46× · 105.8 t/s</div>
-        <div class="kpi-sub">SwiGLU fwd+bwd 816→96.5 ms · SDPA 8192: 326.5 ms</div>
+        <div class="kpi-label">Native HIP FlashAttn-2</div>
+        <div class="kpi-val">38.2 ms · 7.99×</div>
+        <div class="kpi-sub">L=8192 causal: 16 MiB vs 4,936 MiB (308× less VRAM)</div>
       </div>
 
       <div class="kpi" style="--kpi-accent: var(--success);">
@@ -1038,18 +1038,28 @@
                 <tbody>
                   <tr class="row-highlight">
                     <td class="strong">FP16 HGEMM (MIT <code>v_mac_f32</code> shim)</td>
-                    <td class="num c-cyan">4.12 TFLOPS</td>
-                    <td>4.17 ms @ 2048³ NN (80.5% peak) · <strong>82.3×</strong> @ 4096³ TN (vs stock 0.05 TF)</td>
+                    <td class="num c-cyan">4.33 TFLOPS</td>
+                    <td>84.6% peak @ 4096³ TN (<strong>86.6×</strong> vs rocBLAS 0.05 TF) · 4.26 TF @ 2048³</td>
                   </tr>
                   <tr class="row-highlight">
                     <td class="strong">FP32 SGEMM (MIT <code>v_mac_f32</code> shim)</td>
-                    <td class="num c-success">3.99 TFLOPS</td>
-                    <td>4.38 ms @ 2048³ NN (78% peak) · <strong>23.4×</strong> @ 4096³ TN (vs stock 0.17 TF)</td>
+                    <td class="num c-success">4.00 TFLOPS</td>
+                    <td>2048³ TN (4.12 TF @ 3840³ TN) · <strong>23.4×</strong> vs stock</td>
+                  </tr>
+                  <tr class="row-highlight">
+                    <td class="strong">Tier-0 Wave64 LLM Decode GEMV</td>
+                    <td class="num c-amber">192.5 GB/s</td>
+                    <td>85.9% GDDR5 peak (FP32) · 191.7 GB/s FP16 (<strong>5.0–6.8×</strong> vs rocBLAS)</td>
+                  </tr>
+                  <tr>
+                    <td class="strong">Split-K GEMM (<code>64×256×8192</code>)</td>
+                    <td class="num c-cyan">2.18 / 3.30 TF</td>
+                    <td><strong>27×</strong> @ 64×256×8192 NT · 3.30 TF @ 256×256×8192 (6.6×)</td>
                   </tr>
                   <tr>
                     <td class="strong">Stock rocBLAS FP16 / FP32 baseline</td>
                     <td class="num">2.26 / 0.57 TF</td>
-                    <td>Upstream baseline before clean-room 3-tier zero-spill shim</td>
+                    <td>Upstream baseline before clean-room 4-tier zero-spill shim</td>
                   </tr>
                   <tr>
                     <td class="strong">W8A8 INT8 (<code>torch._int_mm</code>)</td>
@@ -1079,14 +1089,14 @@
 
         <div class="mini-grid cols-2">
           <div class="mini-stat">
-            <div class="k">Unified Shim FP16 · FP32</div>
-            <div class="v c-cyan">4.12 TF · 3.99 TF</div>
-            <div class="s">0 VGPR spills (24 kernels) · 10.53 GB/s Linux 7.0 H2D</div>
+            <div class="k">4-Tier GEMM · Wave64 GEMV</div>
+            <div class="v c-cyan">4.33 TF · 192.5 GB/s</div>
+            <div class="s">124 zero-spill kernels · 0 v_fma_f32 · 10.53 GB/s H2D</div>
           </div>
           <div class="mini-stat">
-            <div class="k">W8A8 INT8 · MIGraphX</div>
-            <div class="v c-amber">1.51 TOPS · 0.370 ms</div>
-            <div class="s">ONNX MIGraphX EP: 51 GPU nodes, 0 CPU fallback</div>
+            <div class="k">Native HIP FlashAttn-2 · MIGraphX</div>
+            <div class="v c-amber">38.2 ms · 0.370 ms</div>
+            <div class="s">L=8192 causal 7.99× / 16 MiB · MIGraphX 51 GPU nodes</div>
           </div>
         </div>
 
@@ -1100,8 +1110,8 @@
       <article class="card">
         <div class="card-head">
           <div>
-            <h2 class="card-title">2. Unified FP32+FP16 Shim &amp; PyTorch 2.15 Live Delta</h2>
-            <p class="card-sub">Real-world FP16 LLM training (8.46×), prefill (1.72×), SDPA <code>seq=8192</code> (1.66×) &amp; top-k decode</p>
+            <h2 class="card-title">2. Native FlashAttention-2 &amp; Unified GEMM Live Delta</h2>
+            <p class="card-sub">L=8192 SDPA 7.99× (308× less VRAM), FP16 LLM train 8.46×, &amp; top-k decode 121.4 tok/s</p>
           </div>
           <div class="card-controls">
             <div class="seg" role="tablist" aria-label="PyTorch comparison metric">
@@ -1126,8 +1136,8 @@
                 <thead>
                   <tr>
                     <th>Workload (Live RX 570)</th>
-                    <th>Stock Upstream Shim</th>
-                    <th>Unified <code>v_mac_f32</code> Shim</th>
+                    <th>Stock Upstream Baseline</th>
+                    <th>Unified Shim + FlashAttn-2</th>
                     <th>Speedup / Notes</th>
                   </tr>
                 </thead>
@@ -1139,22 +1149,28 @@
                     <td><strong>8.46× faster</strong> · SwiGLU + QKV <code>seq=1024, d=2048</code></td>
                   </tr>
                   <tr class="row-highlight">
-                    <td class="strong">FP16 LLM Prefill (<code>fwd</code>)</td>
-                    <td class="num">59.08 ms</td>
-                    <td class="num c-cyan">34.36 ms</td>
-                    <td><strong>1.72× faster</strong> · 29,800 tok/s/layer</td>
+                    <td class="strong"><code>seq=8192</code> FP16 SDPA (causal)</td>
+                    <td class="num">305.1 ms (4,936 MiB)</td>
+                    <td class="num c-cyan">38.2 ms (16.0 MiB)</td>
+                    <td><strong>7.99× faster · 308× less VRAM</strong> (16 zero-spill kernels)</td>
                   </tr>
                   <tr>
-                    <td class="strong"><code>seq_len=8192</code> FP16 SDPA</td>
-                    <td class="num">541.3 ms (610 MiB)</td>
-                    <td class="num c-cyan">326.5 ms (610 MiB)</td>
-                    <td><strong>1.66× faster</strong> · zero OOM / 0 VM faults</td>
+                    <td class="strong"><code>seq=8192</code> FP16 SDPA (non-causal)</td>
+                    <td class="num">266.4 ms (4,712 MiB)</td>
+                    <td class="num c-cyan">70.4 ms (16.0 MiB)</td>
+                    <td><strong>3.78× vs Math · 2.09× vs Chunk</strong> (1.95 TF)</td>
+                  </tr>
+                  <tr>
+                    <td class="strong">GQA 32/8 <code>seq=4096 D=128</code> causal</td>
+                    <td class="num">240.7 ms (4,992 MiB)</td>
+                    <td class="num c-cyan">132.2 ms (64.0 MiB)</td>
+                    <td><strong>1.82× faster · 78× less VRAM</strong></td>
                   </tr>
                   <tr>
                     <td class="strong">Transformer top-k decode</td>
-                    <td class="num">97.0 tok/s (96.9 in 2.15)</td>
-                    <td class="num c-success">105.8 tok/s</td>
-                    <td><strong>+9.1%</strong> · native C++ <code>topk</code> in 2.15</td>
+                    <td class="num">97.0 tok/s (stock)</td>
+                    <td class="num c-success">121.4 tok/s</td>
+                    <td><strong>+25.2%</strong> · Tier-0 Wave64 GEMV (191.7 GB/s)</td>
                   </tr>
                 </tbody>
               </table>
@@ -1169,7 +1185,7 @@
           <div class="receipt-items">
             <span>✓ 0 AMDGPU VM faults</span>
             <span>✓ <code>r800 imageSupport=1</code></span>
-            <span>✓ <code>seq=8192</code> SDPA 326.5 ms (1.66×)</span>
+            <span>✓ <code>L=8192</code> FlashAttn-2: 38.2 ms (16 MiB)</span>
           </div>
         </div>
 
@@ -1545,15 +1561,15 @@
               </tr>
               <tr>
                 <td class="strong"><code>FP32/FP16</code> GEMM</td>
-                <td class="col-hero"><span class="tag tag-ok">4.12 TF</span><strong>Clean-room MIT <code>v_mac_f32</code> shim</strong> (24 zero-spill kernels): <strong>4.12 TF FP16</strong> (82.3× TN), <strong>3.99 TF FP32</strong> (23.4× TN), <strong>8.46×</strong> LLM train</td>
-                <td><span class="tag tag-warn">2.26 TF</span>Stock rocBLAS FP16 (0.05 TF TN @ 4096³) + opaque FP32 shim (0.17–0.57 TF)</td>
+                <td class="col-hero"><span class="tag tag-ok">4.33 TF</span><strong>Clean-room MIT 4-tier <code>v_mac_f32</code> shim</strong> (124 zero-spill kernels): <strong>4.33 TF FP16</strong> (86.6× TN), <strong>4.00 TF FP32</strong>, <strong>192.5 GB/s</strong> decode GEMV, <strong>27×</strong> Split-K, <strong>8.46×</strong> LLM train</td>
+                <td><span class="tag tag-warn">2.26 TF</span>Stock rocBLAS FP16 (0.05 TF TN @ 4096³, 27 GB/s GEMV) + opaque FP32 shim (0.17–0.57 TF)</td>
                 <td><span class="tag tag-warn">STOCK</span>Stock ROCm 6.4.0 Tensile rocBLAS</td>
               </tr>
               <tr>
-                <td class="strong"><code>torch.topk</code> &amp; Ops</td>
-                <td class="col-hero"><span class="tag tag-ok">FIXED</span><strong>Native C++ <code>topk</code> in PyTorch 2.15</strong> + autoloaded <code>gfx803_ops</code> in 2.14 (<strong>105.8 tok/s</strong> w/ shim), <code>deform_conv2d</code>, chunked FP16 SDPA (<strong>326.5 ms</strong> @ 8192)</td>
-                <td><span class="tag tag-no">FAULT</span>Page-0 VM fault on <code>[2,4], k=2</code> (PR #8 open); no <code>deform_conv2d</code> / chunked SDPA</td>
-                <td><span class="tag tag-warn">STOCK</span>Stock PyTorch 2.6.0 + recompiled rocBLAS; no <code>gfx803_ops</code></td>
+                <td class="strong"><code>FlashAttn-2</code> &amp; Ops</td>
+                <td class="col-hero"><span class="tag tag-ok">7.99×</span><strong>Native HIP Wave64 FlashAttention-2</strong> (<code>38.2 ms</code> / <code>16 MiB</code> @ L=8192 causal, 308× less VRAM, ABI-free <code>ctypes</code>) + native C++ <code>topk</code> in 2.15 + pre-baked 1,449-shape MIOpen FindDB</td>
+                <td><span class="tag tag-no">FAULT</span>Page-0 VM fault on <code>[2,4], k=2</code> (PR #8 open); O(N²) math SDPA (4.9 GiB VRAM); missing <code>gfx803</code> MIOpen FindDB</td>
+                <td><span class="tag tag-warn">STOCK</span>Stock PyTorch 2.6.0 + recompiled rocBLAS; no <code>gfx803_ops</code> / FlashAttn-2</td>
               </tr>
               <tr>
                 <td class="strong">CLI &amp; Packaging</td>
@@ -1743,17 +1759,17 @@
           if (computeChart) computeChart.destroy();
           var isBw = mode === 'bandwidth';
           var labels = isBw
-            ? ['GDDR5 Theoretical Peak', 'Triton Flash-Decode (ASR)', 'Triton Fused RMSNorm', 'PCIe H2D Staged Copy']
-            : ['RX 570 Peak (32 CU @ 1250 MHz)', 'FP16 HGEMM (MIT v_mac_f32 Shim)', 'FP32 SGEMM (MIT v_mac_f32 Shim)', 'FP16 HGEMM (Stock rocBLAS)', 'W8A8 INT8 (_int_mm)', 'FP32 SGEMM (Stock Shim)'];
+            ? ['GDDR5 Theoretical Peak', 'Triton Flash-Decode (ASR)', 'Tier-0 Wave64 GEMV (FP32/FP16)', 'Triton Fused RMSNorm', 'PCIe H2D Staged Copy']
+            : ['RX 570 Peak (32 CU @ 1250 MHz)', 'FP16 HGEMM (MIT v_mac_f32 Shim)', 'FP32 SGEMM (MIT v_mac_f32 Shim)', 'Split-K FP16 (256²×8192)', 'FP16 HGEMM (Stock rocBLAS)', 'W8A8 INT8 (_int_mm)', 'FP32 SGEMM (Stock Shim)'];
           var values = isBw
-            ? [224.0, 199.0, 177.8, 10.53]
-            : [5.12, 4.12, 3.99, 2.26, 1.51, 0.57];
+            ? [224.0, 199.0, 192.5, 177.8, 10.53]
+            : [5.12, 4.33, 4.00, 3.30, 2.26, 1.51, 0.57];
           var bg = isBw
-            ? ['rgba(148,163,184,0.35)', 'rgba(34,197,94,0.82)', 'rgba(245,158,11,0.82)', 'rgba(34,211,238,0.82)']
-            : ['rgba(148,163,184,0.32)', 'rgba(34,211,238,0.88)', 'rgba(34,197,94,0.85)', 'rgba(56,189,248,0.55)', 'rgba(245,158,11,0.82)', 'rgba(244,63,94,0.72)'];
+            ? ['rgba(148,163,184,0.35)', 'rgba(34,197,94,0.82)', 'rgba(56,189,248,0.88)', 'rgba(245,158,11,0.82)', 'rgba(34,211,238,0.82)']
+            : ['rgba(148,163,184,0.32)', 'rgba(34,211,238,0.88)', 'rgba(34,197,94,0.85)', 'rgba(167,139,250,0.85)', 'rgba(56,189,248,0.55)', 'rgba(245,158,11,0.82)', 'rgba(244,63,94,0.72)'];
           var notes = isBw
-            ? ['RX 570 256-bit @ 1750 MHz', '~88.8% of peak DRAM BW', '~79.4% peak BW (0.212 ms)', 'Linux 7.0 native H2D (0 hang)']
-            : ['Hardware FP32 ALU ceiling', '80.5% peak · 1.82×–82.3× vs rocBLAS', '78.0% peak · 7.0×–23.4× vs stock', 'Upstream Tensile baseline (2048³ NN)', '0.18 ms · exact int32 vs CPU', 'Upstream prebuilt shim (2048³ NN)'];
+            ? ['RX 570 256-bit @ 1750 MHz', '~88.8% of peak DRAM BW', '85.9% GDDR5 peak (6.7× vs rocBLAS)', '~79.4% peak BW (0.212 ms)', 'Linux 7.0 native H2D (0 hang)']
+            : ['Hardware FP32 ALU ceiling', '84.6% peak · 1.88×–86.6× vs rocBLAS', '78.1% peak · 7.0×–23.4× vs stock', '6.6× vs rocBLAS (27× @ 64×256×8192)', 'Upstream Tensile baseline (2048³ NN)', '0.18 ms · exact int32 vs CPU', 'Upstream prebuilt shim (2048³ NN)'];
 
           computeChart = new Chart(computeCtx, {
             type: 'bar',
@@ -1776,7 +1792,7 @@
                 tooltip: Object.assign({}, tooltipTheme, {
                   callbacks: {
                     label: function (ctx) {
-                      var unit = isBw ? ' GB/s' : (ctx.dataIndex === 4 ? ' TOPS' : ' TFLOPS');
+                      var unit = isBw ? ' GB/s' : (ctx.dataIndex === 5 ? ' TOPS' : ' TFLOPS');
                       return ' ' + ctx.parsed.x + unit + ' — ' + notes[ctx.dataIndex];
                     }
                   }
@@ -1822,16 +1838,16 @@
             type: 'bar',
             data: {
               labels: isDecode
-                ? [['PyTorch 2.14', '(Stock Shim)'], ['PyTorch 2.15', '(Native C++ topk)'], ['Unified v_mac_f32', '(FP32+FP16 Shim)']]
-                : [['Stock Shim 2.14', '(610 MiB peak)'], ['Stock Shim 2.15', '(642 MiB peak)'], ['Unified v_mac_f32', '(1.66× faster!)']],
+                ? [['Stock rocBLAS', '(97.0 tok/s)'], ['3-Tier Shim', '(105.8 tok/s)'], ['4-Tier + GEMV', '(121.4 tok/s, +25%)']]
+                : [['Math SDPA', '(4,936 MiB)'], ['Chunked Py', '(912 MiB)'], ['FlashHIP Non-C', '(16 MiB, 3.78×)'], ['FlashHIP Causal', '(16 MiB, 7.99×)']],
               datasets: [{
                 label: isDecode ? 'Decode Speed (tok/s ↑)' : 'seq_len=8192 FP16 SDPA (ms ↓)',
-                data: isDecode ? [97.0, 96.9, 105.8] : [541.3, 525.0, 326.5],
+                data: isDecode ? [97.0, 105.8, 121.4] : [305.1, 147.3, 70.4, 38.2],
                 backgroundColor: isDecode
                   ? ['rgba(148,163,184,0.55)', 'rgba(56,189,248,0.75)', 'rgba(34,197,94,0.88)']
-                  : ['rgba(148,163,184,0.55)', 'rgba(56,189,248,0.72)', 'rgba(34,211,238,0.88)'],
+                  : ['rgba(244,63,94,0.65)', 'rgba(148,163,184,0.55)', 'rgba(56,189,248,0.80)', 'rgba(34,211,238,0.92)'],
                 borderRadius: 7,
-                barThickness: 42
+                barThickness: 38
               }]
             },
             options: {
