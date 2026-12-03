@@ -1,0 +1,62 @@
+# 1-Click Qwen3-ASR Triton Wave64 OpenAI-Compatible STT API on AMD Polaris (gfx803)
+# Usage:
+#   docker compose -f rocm/compose.qwen3-asr.yml up
+# Health: http://127.0.0.1:8787/health
+# API:    http://127.0.0.1:8787/v1/audio/transcriptions  (Bearer token in /workspace/token)
+# Optional overrides:
+#   ASR_MODEL=Qwen/Qwen3-ASR-0.6B docker compose -f rocm/compose.qwen3-asr.yml up
+#   ASR_MODEL=TeamUNIVA/qwen3_asr_1.7b_ko docker compose -f rocm/compose.qwen3-asr.yml up
+
+services:
+  qwen3-asr:
+    image: ghcr.io/minpeter/rocm-gfx803:latest
+    container_name: gfx803-qwen3-asr
+    restart: unless-stopped
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    group_add:
+      - video
+      - render
+    ipc: host
+    ports:
+      - "127.0.0.1:8787:8787"
+    environment:
+      ASR_APP_DIR: "/workspace"
+      ASR_TOKEN_FILE: "/workspace/token"
+      ASR_HOST: "0.0.0.0"
+      ASR_PORT: "8787"
+      ASR_MODEL: "${ASR_MODEL:-TeamUNIVA/qwen3_asr_1.7b_ko}"
+      ASR_BATCH_SIZE: "${ASR_BATCH_SIZE:-8}"
+      HF_TOKEN: "${HF_TOKEN:-}"
+      HF_HOME: "/workspace/hf-cache"
+      TOKENIZERS_PARALLELISM: "false"
+    volumes:
+      - ../asr/server:/app/server:ro
+      - qwen3_asr_data:/workspace
+    command:
+      - bash
+      - -euc
+      - |
+        if ! command -v ffmpeg >/dev/null 2>&1; then
+          apt-get update && apt-get install -y --no-install-recommends ffmpeg libsndfile1 && rm -rf /var/lib/apt/lists/*
+        fi
+        if [ ! -f /workspace/venv/.asr-ready ]; then
+          [ -x /workspace/venv/bin/python ] || /opt/venv/bin/python -m venv /workspace/venv
+          site_pkg="$$(/workspace/venv/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+          printf '%s\n' '/opt/venv/lib/python3.12/site-packages' > "$${site_pkg}/rootfs-torch.pth"
+          printf '%s\n' 'import _gfx803_ops_autoload; _gfx803_ops_autoload.install_hook()' > "$${site_pkg}/zzz_gfx803_ops.pth"
+          /workspace/venv/bin/pip install --no-cache-dir -c /opt/pip-constraints.txt \
+            fastapi uvicorn python-multipart soundfile qwen-asr transformers huggingface_hub
+          touch /workspace/venv/.asr-ready
+        fi
+        if [ ! -s /workspace/token ]; then
+          umask 077
+          openssl rand -hex 32 > /workspace/token
+          chmod 600 /workspace/token
+          echo "Generated API bearer token at /workspace/token (read with: docker exec gfx803-qwen3-asr cat /workspace/token)"
+        fi
+        exec /workspace/venv/bin/python -u /app/server/server.py
+
+volumes:
+  qwen3_asr_data:

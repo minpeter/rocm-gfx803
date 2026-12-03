@@ -1,0 +1,24 @@
+--- a/torch/headeronly/macros/Macros.h
++++ b/torch/headeronly/macros/Macros.h
+@@ -386,16 +386,16 @@ static __device__ inline int C10_WARP_SIZE_INTERNAL() {
+ }
+ #else // __SPIRV__
+ static __device__ inline constexpr int C10_WARP_SIZE_INTERNAL() {
+-#if defined(__GFX9__)
++#if defined(__GFX8__) || defined(__GFX9__)
+   return 64;
+-#else // __GFX9__
++#else // __GFX8__ || __GFX9__
+   return 32;
+-#endif // __GFX9__
++#endif // __GFX8__ || __GFX9__
+ }
+ #endif // __SPIRV__
+ #if defined(__SPIRV__)
+ #define C10_WARP_SIZE_LOWER_BOUND 32
+ #define C10_WARP_SIZE_UPPER_BOUND 64
+-#elif defined(__GFX9__)
++#elif defined(__GFX8__) || defined(__GFX9__)
+ #define C10_WARP_SIZE_LOWER_BOUND 64
+ #define C10_WARP_SIZE_UPPER_BOUND 64
+ #else

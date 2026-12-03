@@ -1,0 +1,64 @@
+diff --git a/aten/src/ATen/native/cuda/TensorTopK.cpp b/aten/src/ATen/native/cuda/TensorTopK.cpp
+index 1afab34..9e072a4 100644
+--- a/aten/src/ATen/native/cuda/TensorTopK.cpp
++++ b/aten/src/ATen/native/cuda/TensorTopK.cpp
+@@ -1,6 +1,7 @@
+ #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
+ #include <ATen/native/cuda/TensorTopK.h>
+ 
++#include <ATen/detail/CUDAHooksInterface.h>
+ #include <ATen/core/Tensor.h>
+ #include <ATen/TensorMeta.h>
+ #include <ATen/TensorUtils.h>
+@@ -25,6 +26,19 @@ void topk_out_with_sort(
+   const Tensor& values,
+   const Tensor& indices
+ ) {
++  if (self.dim() == 0) {
++    values.copy_(self);
++    indices.zero_();
++    return;
++  }
++#if defined(USE_ROCM)
++  if (self.dtype() == kBool) {
++    auto [sorted_values, sorted_indices] = at::cuda::sort(self.to(at::kByte), /* stable= */false, dim, largest);
++    values.copy_(sorted_values.narrow(dim, 0, k).to(at::kBool));
++    indices.copy_(sorted_indices.narrow(dim, 0, k));
++    return;
++  }
++#endif
+   auto [sorted_values, sorted_indices] = at::cuda::sort(self, /* stable= */false, dim, largest);
+   values.copy_(sorted_values.narrow(dim, 0, k));
+   indices.copy_(sorted_indices.narrow(dim, 0, k));
+@@ -32,6 +46,13 @@ void topk_out_with_sort(
+ 
+ bool should_use_sort(const Tensor& self, int64_t dim) {
+ #if defined(USE_ROCM)
++  // GFX803_TOPK_SORT_FALLBACK_PATCH: WarpMergeSortTopK and sbtopk::gatherTopK
++  // trigger a page-0 GPU VM fault on gfx803 (e.g. float32 [2, 4], k=2).
++  // Route all non-empty tensors on gfx803 through GPU sort (0-d and bool handled above).
++  if (self.numel() > 0 && at::detail::getCUDAHooks().isGPUArch({"gfx803"})) {
++    return true;
++  }
++
+   if (self.dtype() == kBool) return false; // Bool sort not supported in ROCm: https://github.com/pytorch/pytorch/issues/139972
+ 
+   // Only use full sort for 1D contiguous large arrays
+@@ -84,13 +105,13 @@ TORCH_IMPL_FUNC(topk_out_cuda)
+ 
+   dim = at::maybe_wrap_dim(dim, self);
+ 
+-  if (should_use_sort(self, dim)) {
+-    topk_out_with_sort(self, k, dim, largest, values, indices);
++  // If k is 0 the result is an empty tensor, so we don't need to launch a kernel.
++  if (k == 0) {
+     return;
+   }
+ 
+-  // If k is 0 the result is an empty tensor, so we don't need to launch a kernel.
+-  if (k == 0) {
++  if (should_use_sort(self, dim)) {
++    topk_out_with_sort(self, k, dim, largest, values, indices);
+     return;
+   }
+ 

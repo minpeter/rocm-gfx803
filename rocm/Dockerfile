@@ -9,8 +9,8 @@
 #   docker build -f rocm/Dockerfile -t ghcr.io/minpeter/rocm-gfx803:latest .
 
 # Pinned to Schaka ROCm 10.1 PR #13 digest (8a28235d / ROCM_SYSTEMS_REF=7da43026: native Linux 7.0
-# h2d-staged-copy, D2H non-zero offset fix, ORT 1.31.1, PyTorch 2.14@03e0481f) so future latest-gfx803
-# moves to ROCm 10.2 cannot silently break the r800 ROCr build. Override via --build-arg BASE_IMAGE=...
+# h2d-staged-copy, D2H non-zero offset fix; live-verified torch 2.14.0+gitd70fd61, ORT 1.29.0, MIGraphX 2.18.0)
+# so future latest-gfx803 moves to ROCm 10.2 cannot silently break the r800 ROCr build. Override via --build-arg BASE_IMAGE=...
 ARG BASE_IMAGE=ghcr.io/schaka/rocm-migraphx-ort-torch-builder:rocm10.1-gfx803-pr13@sha256:e4f59cf9d0280700b14530a5ffe9fc541ce3ec049de49bb5ac4ee24e701d08f1
 ARG ROCM_SYSTEMS_REF=7da43026e4f2ef7600433c38c820732f7a205d22
 ARG FORK_REV=8a28235d7fa75af099e465285d166fa6fa36e137
@@ -59,7 +59,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 FROM ${BASE_IMAGE}
 
 LABEL org.opencontainers.image.source="https://github.com/minpeter/rocm-gfx803" \
-      org.opencontainers.image.description="Turnkey ROCm 10.1 (h2d-staged-copy, ORT 1.31.1) + PyTorch 2.14 + r800 addrlib (imageSupport=1) + gfx803_ops (crash-free torch.topk) for AMD Polaris (gfx803)" \
+      org.opencontainers.image.description="Turnkey ROCm 10.1 (native Linux 7.0 h2d-staged-copy) + PyTorch 2.14 + r800 addrlib (imageSupport=1) + gfx803_ops (crash-free torch.topk) for AMD Polaris (gfx803)" \
       org.opencontainers.image.licenses="MIT"
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]

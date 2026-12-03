@@ -38,9 +38,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: ShellCheck runtime scripts
+      - name: ShellCheck runtime & build scripts
         run: |
-          shellcheck rocm/setup-rocm.sh rocm/rocm10-chroot rocm/rocm-run rocm/build-rocr10.sh rocm/verify-gfx803.sh
+          shellcheck rocm/setup-rocm.sh rocm/rocm10-chroot rocm/rocm-run rocm/build-rocr10.sh rocm/verify-gfx803.sh torch/scripts/build-pytorch-2.15.sh
+
+      - name: Validate Docker Compose templates & Python syntax
+        run: |
+          for f in rocm/compose.*.yml; do
+            docker compose -f "$f" config -q
+          done
+          python3 -m py_compile rocm/oci_pull.py rocm/rocm10-site/sitecustomize.py torch/_gfx803_ops_autoload.py torch/gfx803_ops/__init__.py torch/tests/test_ops.py
 
       - name: Build gfx803_ops pure-Python wheel
         run: |

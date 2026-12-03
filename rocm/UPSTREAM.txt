@@ -20,9 +20,11 @@ c0cd2bae Merge pull request #12 from sca255/fix-gfx803-h2d-staging-patch
 
 === Upstream tracking (open watchlist) ===
 Adopted in rocm/Dockerfile & rocm/build-rocr10.sh (v2026.12.1+):
-  - Schaka/rocm-gfx803 PR #12 (c0cd2bae) / PR #13 (8a28235d): native Linux 7.0 h2d-staged-copy workaround,
-    D2H non-zero offset fix, ONNX Runtime 1.31.1, and PyTorch 2.14@03e0481f.
+  - Schaka/rocm-gfx803 PR #12 (c0cd2bae) / PR #13 (8a28235d): native Linux 7.0 h2d-staged-copy workaround
+    and D2H non-zero offset fix (live-verified on RX 570 with GPU_PINNED_MIN_XFER_SIZE=0: 18/18 PASS;
+    published pr13 digest ships torch 2.14.0+gitd70fd61, ort 1.29.0, MIGraphX 2.18.0, triton 3.8.0, vllm 0.29.0+gfx803).
 Watchlist (open):
   - Schaka/rocm-gfx803 PR #8 (open): Fix gfx803 TensorTopK selection fallback (small FP32 torch.topk page-0 VM fault;
     runtime sort-backed workaround shipped in torch/gfx803_ops/__init__.py).
-  - Schaka/rocm-gfx803 Draft PR #10 (open): ROCm 10.2 bring-up.
+  - Schaka/rocm-gfx803 Draft PR #10 (open, e79c3f6666): ROCm 10.2 bring-up (targets PyTorch release/2.15, ORT 1.31.1).
+    Audited ROCm/rocm-systems@release/therock-10.2 addrlib.cpp line 186: our 3-file rocr-r800-addrlib.patch matches with zero context drift.

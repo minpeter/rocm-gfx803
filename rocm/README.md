@@ -7,8 +7,10 @@ Runtime patches, upstream commit pins, and setup notes for running both **host R
 ```text
 rocm/
 ├── README.md                  # Host ROCm 6.4.4, ROCm 10.1 turnkey image/rootfs, verification, workloads & diagnostics
-├── Dockerfile                 # Turnkey GHCR image (digest-pinned ROCm 10.1 + r800 addrlib + gfx803_ops autoload)
+├── Dockerfile                 # Turnkey GHCR image (digest-pinned ROCm 10.1 PR #13 + r800 + gfx803_ops autoload)
 ├── compose.comfyui.yml        # 1-click Docker Compose for ComfyUI on ghcr.io/minpeter/rocm-gfx803 (:8188)
+├── compose.llama-vulkan.yml   # 1-click Mesa RADV Vulkan llama-server (:8080) + optional Open WebUI (:3000)
+├── compose.qwen3-asr.yml      # 1-click Qwen3-ASR Triton Wave64 OpenAI STT API (:8787)
 ├── compose.vllm.yml           # 1-click Docker Compose for OpenAI-compatible vLLM 0.29.0+gfx803 (:8000)
 ├── UPSTREAM.txt               # Pinned upstream commits for ROCm/rocm-systems, ROCm/ROCR-Runtime (6.4.4), and Schaka/rocm-gfx803
 ├── rocr-r800-addrlib.patch    # Clean-room 3-file patch (+22/-0) on ROCm/rocm-systems@7da43026 restoring r800 addrlib support
@@ -218,9 +220,9 @@ Run `verify-gfx803 --check-r800 --json -` (in Docker) or `bash rocm/verify-gfx80
 On Linux `7.0.0`, large pinned-memory H2D transfers in ROCm 10.1 CLR (`Schaka/rocm-gfx803@8fdcf7b1`) can trigger KFD MMU-notifier queue-eviction permanent hangs.
 
 - **Default turnkey GHCR image (`ghcr.io/minpeter/rocm-gfx803:latest` / `v2026.12.1+`)**: Pinned directly to upstream `Schaka/rocm-gfx803` PR #12 (`c0cd2bae`) / PR #13 (`8a28235d`, `rocm10.1-gfx803-pr13@sha256:e4f59cf9...`; see [`UPSTREAM.txt`](UPSTREAM.txt)), which adds:
-  - native `h2d-staged-copy` in CLR (eliminating the Linux 7.0 H2D hang natively),
-  - D2H non-zero offset fix (preventing silent offset-0 writes on non-zero-offset host copies),
-  - ONNX Runtime `1.31.1` (built from `ROCm/onnxruntime`) and updated PyTorch `2.14` (`03e0481f`).
+  - **live-verified native `h2d-staged-copy` in CLR** (tested on RX 570 + Linux `7.0.0-44-generic` with `GPU_PINNED_MIN_XFER_SIZE=0`: `18 passed, 0 warnings, 0 failed` and `4MB H2D+D2H max_err=0.0`),
+  - D2H non-zero offset fix (preventing silent offset-0 writes on non-zero-offset host copies).
+  *(Note: the published `rocm10.1-gfx803-pr13@sha256:e4f59cf9...` digest carries `torch 2.14.0+gitd70fd61`, `ort 1.29.0`, `MIGraphX 2.18.0`, `triton 3.8.0`, and `vllm 0.29.0+gfx803`; upstream PR #13's Dockerfile additionally bumped its source build recipe to ORT `1.31.1` / PyTorch `03e0481f`.)*
 - **Immediate mitigation on older `8fdcf7b1` local rootfs**: [`rocm10-chroot`](rocm10-chroot) still exports `GPU_PINNED_MIN_XFER_SIZE="${GPU_PINNED_MIN_XFER_SIZE:-4096}"` by default so existing `8fdcf7b1` rootfs installs remain hang-free on Linux 7.0 without rebuilding (caller-overridable).
 - **100% `r800` ROCr compatibility**: `8fdcf7b1 -> 8a28235d` introduces **zero changes under `projects/rocr-runtime/`** — our custom `r800` addrlib `libhsa-runtime64.so` in `~/rocm10/rocr-gfx803/lib` drops cleanly onto `rocm10.1-gfx803-pr13` (and future ROCm 10.1 rebuilds) without rebuilding ROCr.
 
@@ -268,7 +270,7 @@ For the ready-to-use `vLLM` launcher ([`../llm/run-vllm.sh`](../llm/run-vllm.sh)
 
 ### ONNX Runtime (`MIGraphXExecutionProvider`)
 
-ONNX Runtime (`1.29.0` + MIGraphX `2.18.0` on `8fdcf7b1`; `1.31.1` on `rocm10.1-gfx803-pr13`) is preinstalled in `/opt/venv` and verified live by [`verify-gfx803.sh`](verify-gfx803.sh) (`MIGraphXExecutionProvider` confirmed active via ORT profiling JSON, `max_err=1.43e-06`).
+ONNX Runtime (`1.29.0` + MIGraphX `2.18.0`, verified on both `8fdcf7b1` and `rocm10.1-gfx803-pr13@sha256:e4f59cf9...`) is preinstalled in `/opt/venv` and verified live by [`verify-gfx803.sh`](verify-gfx803.sh) (`MIGraphXExecutionProvider` confirmed active via ORT profiling JSON, `max_err=1.43e-06`).
 
 Minimal smoke test against an existing `.onnx` model (confirming `MIGraphXExecutionProvider` executes without silently falling back to CPU):
 

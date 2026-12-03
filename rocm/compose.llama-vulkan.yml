@@ -1,0 +1,61 @@
+# 1-Click Mesa RADV Vulkan llama.cpp Server (+ Optional Open WebUI) on AMD Polaris (gfx803)
+# Uses Vulkan rather than HIP because Polaris lacks v_dot4 (dp4a) quantized instructions.
+#
+# Usage (auto-downloads quantized GGUF from Hugging Face):
+#   docker compose -f rocm/compose.llama-vulkan.yml up
+# With Open WebUI at http://127.0.0.1:3000:
+#   docker compose -f rocm/compose.llama-vulkan.yml --profile webui up
+# Or with a local GGUF file:
+#   LLAMA_MODELS_DIR=./models LLAMA_MODEL=/models/my-model.gguf docker compose -f rocm/compose.llama-vulkan.yml up
+
+services:
+  llama-vulkan:
+    image: ghcr.io/ggml-org/llama.cpp:server-vulkan
+    container_name: gfx803-llama-vulkan
+    restart: unless-stopped
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - video
+      - render
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      GGML_VK_VISIBLE_DEVICES: "${GGML_VK_VISIBLE_DEVICES:-0}"
+      HF_TOKEN: "${HF_TOKEN:-}"
+      LLAMA_HF_REPO: "${LLAMA_HF_REPO:-Qwen/Qwen2.5-7B-Instruct-GGUF:Q4_K_M}"
+      LLAMA_MODEL: "${LLAMA_MODEL:-}"
+      LLAMA_CTX_SIZE: "${LLAMA_CTX_SIZE:-8192}"
+      LLAMA_NGL: "${LLAMA_NGL:-99}"
+    volumes:
+      - "${LLAMA_MODELS_DIR:-llama_models}:/models"
+      - llama_cache:/root/.cache/llama.cpp
+    entrypoint: ["/bin/sh", "-euc"]
+    command:
+      - |
+        if [ -n "$${LLAMA_MODEL}" ]; then
+          exec /app/llama-server -m "$${LLAMA_MODEL}" --host 0.0.0.0 --port 8080 -ngl "$${LLAMA_NGL}" -c "$${LLAMA_CTX_SIZE}" -fa on --jinja
+        else
+          exec /app/llama-server -hf "$${LLAMA_HF_REPO}" --host 0.0.0.0 --port 8080 -ngl "$${LLAMA_NGL}" -c "$${LLAMA_CTX_SIZE}" -fa on --jinja
+        fi
+
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:main
+    container_name: gfx803-open-webui
+    profiles: ["webui"]
+    restart: unless-stopped
+    depends_on:
+      - llama-vulkan
+    ports:
+      - "127.0.0.1:3000:8080"
+    environment:
+      OPENAI_API_BASE_URL: "http://llama-vulkan:8080/v1"
+      OPENAI_API_KEY: "local-llama"
+      WEBUI_AUTH: "${WEBUI_AUTH:-false}"
+    volumes:
+      - open_webui_data:/app/backend/data
+
+volumes:
+  llama_models:
+  llama_cache:
+  open_webui_data:
