@@ -161,6 +161,30 @@ Because the RX 570 (`gfx803`) is shared simultaneously with Linux Vulkan and ROC
 
 ---
 
+## Coexisting with ROCm Compute (`ring gfx timeout` / BACO Guard)
+
+When `macbox` (`qemu-system-x86` running `reims-vgpu` + VA-API H.264 VCE streaming) shares a single 8 GiB RX 570 (`gfx803`) with Linux ROCm KFD compute jobs, unguarded VRAM spikes trigger a hard Polaris BACO reset failure cascade:
+
+1. **Failure Cascade**:
+   - Active `qemu-system-x86` vGPU + VCE hardware encode context holds live Vulkan/VA-API buffers alongside a ROCm compute job allocating **`>4.5 GiB` VRAM** (for example, materialized `O(L²)` math SDPA).
+   - Memory/command-queue contention stalls the graphics ring: `amdgpu: ring gfx timeout`.
+   - `amdgpu` attempts a BACO GPU reset while VCE is active: `suspend of IP block <vce_v3_0> failed -22`.
+   - Post-reset ring bring-up fails: `IB test failed on gfx (-110)`, wedging the GPU until a host reboot / PCI reset.
+2. **Pre-Flight Contention Check (`gfx803 guard`)**:
+   - Before launching heavy ROCm compute or benchmarks on a shared workstation, run `gfx803 guard` to detect active GPU contenders (`qemu-system-x86` / `macbox`, active VCE/Vulkan clients, and current VRAM headroom) before submitting KFD queues:
+     ```bash
+     gfx803 guard
+     ```
+   - If a heavy multi-GiB compute run is needed while `macbox` is active, pause or stop `macbox.service` first (`systemctl --user stop macbox.service`) so VCE (`vce_v3_0`) is completely idle before saturating VRAM.
+3. **Eliminating Attention VRAM Spikes (`GFX803_SDPA_AUTOLOAD=1`)**:
+   - Standard PyTorch math SDPA materializes the full `O(L²)` attention matrix (`4,936 MiB` at `L=8192`), which single-handedly crosses the `>4.5 GiB` danger threshold on an 8 GiB shared Polaris card.
+   - Enabling our native HIP Wave64 FlashAttention-2 forward kernel via **`GFX803_SDPA_AUTOLOAD=1`** cuts `L=8192` SDPA VRAM from **`4,936 MiB → 16 MiB`** (308× reduction), keeping shared-GPU compute comfortably inside safe VRAM headroom alongside `macbox`:
+     ```bash
+     GFX803_SDPA_AUTOLOAD=1 ./rocm/rocm-run python3 your_workload.py
+     ```
+
+---
+
 ## Quick Reproduction Runbook (Active Pinned Upstream Stack)
 
 ```bash

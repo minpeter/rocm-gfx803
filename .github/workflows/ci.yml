@@ -1,0 +1,187 @@
+name: CI — Rust CLI, Scripts, Python, FindDB & Site QA
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  rust-cli:
+    name: Rust CLI (fmt, clippy, test, release)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ensure rustfmt and clippy components
+        run: rustup component add rustfmt clippy
+
+      - name: Check formatting
+        run: cargo fmt --manifest-path cli/Cargo.toml --check
+
+      - name: Lint with Clippy
+        run: cargo clippy --manifest-path cli/Cargo.toml --all-targets -- -D warnings
+
+      - name: Run unit tests
+        run: cargo test --manifest-path cli/Cargo.toml
+
+      - name: Build release binary
+        run: |
+          cargo build --manifest-path cli/Cargo.toml --release
+          ls -lh cli/target/release/gfx803
+          cli/target/release/gfx803 version
+
+  scripts-and-python:
+    name: Shell, Python, MIOpen FindDB, Site & YAML QA
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check shell script syntax (bash -n)
+        run: |
+          set -euo pipefail
+          count=0
+          for s in rocm/*.sh rocm/rocm-run rocm/rocm10-chroot llm/*.sh torch/scripts/*.sh cli/install.sh; do
+            bash -n "$s"
+            count=$((count + 1))
+          done
+          echo "Validated syntax of ${count} shell scripts."
+
+      - name: Compile-check Python modules and examples
+        run: |
+          python3 -m py_compile \
+            rocm/oci_pull.py \
+            rocm/miopen-db/ufdb_to_fdb.py \
+            torch/_gfx803_ops_autoload.py \
+            torch/gfx803_ops/*.py \
+            examples/*.py
+
+      - name: Smoke-test ufdb_to_fdb.py & validate gfx803_32.HIP.fdb.txt schema
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import re
+          import subprocess
+          import sys
+          import tempfile
+
+          # 1. Smoke-test ufdb_to_fdb.py on a synthetic multi-solver fixture
+          fixture = "\n".join([
+              "64-32-32-3x3-64-32-32-1-1x1-1x1-1x1-0-NCHW-FP32-F="
+              "GemmFwdRest:0.500,1024,miopenConvolutionFwdAlgoGEMM;"
+              "ConvHipImplicitGemmV4R1Fwd:0.250,0,miopenConvolutionFwdAlgoImplicitGEMM;"
+              "GemmFwd1x1_0_1:0.300,512,miopenConvolutionFwdAlgoGEMM",
+              "1-1-128-1x3-32-1-64-1-0x0-1x2-1x1-0-NCHW-FP16-F="
+              "GemmFwdRest:0.125,4096,miopenConvolutionFwdAlgoGEMM",
+              "",
+              "# ignored malformed line without equals",
+          ]) + "\n"
+
+          with tempfile.TemporaryDirectory() as td:
+              inp = pathlib.Path(td) / "sample.ufdb.txt"
+              out = pathlib.Path(td) / "sample.fdb.txt"
+              inp.write_text(fixture, encoding="utf-8")
+              subprocess.run(
+                  [sys.executable, "rocm/miopen-db/ufdb_to_fdb.py", str(inp), "-o", str(out)],
+                  check=True,
+              )
+              rendered = out.read_text(encoding="utf-8").splitlines()
+              assert len(rendered) == 2, f"Expected 2 converted entries, got {len(rendered)}"
+              assert rendered[0] == (
+                  "1-1-128-1x3-32-1-64-1-0x0-1x2-1x1-0-NCHW-FP16-F="
+                  "miopenConvolutionFwdAlgoGEMM:GemmFwdRest,0.125,4096,miopenConvolutionFwdAlgoGEMM,<unused>"
+              ), f"Unexpected entry 0: {rendered[0]}"
+              assert rendered[1] == (
+                  "64-32-32-3x3-64-32-32-1-1x1-1x1-1x1-0-NCHW-FP32-F="
+                  "miopenConvolutionFwdAlgoImplicitGEMM:ConvHipImplicitGemmV4R1Fwd,0.250,0,miopenConvolutionFwdAlgoImplicitGEMM,<unused>;"
+                  "miopenConvolutionFwdAlgoGEMM:GemmFwd1x1_0_1,0.300,512,miopenConvolutionFwdAlgoGEMM,<unused>"
+              ), f"Unexpected entry 1: {rendered[1]}"
+
+          # 2. Validate every line of rocm/miopen-db/gfx803_32.HIP.fdb.txt
+          fdb_path = pathlib.Path("rocm/miopen-db/gfx803_32.HIP.fdb.txt")
+          lines = [line for line in fdb_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+          assert lines, f"{fdb_path} is empty"
+          entry_re = re.compile(r"^([^:=]+):([^,]+),([0-9.eE+-]+),([0-9]+),([^,]+),<unused>$")
+          for lineno, line in enumerate(lines, 1):
+              assert "=" in line, f"{fdb_path}:{lineno}: missing '=' separator"
+              key, rhs = line.split("=", 1)
+              assert key.strip(), f"{fdb_path}:{lineno}: empty key"
+              items = [x for x in rhs.split(";") if x]
+              assert items, f"{fdb_path}:{lineno}: empty solver list"
+              for item in items:
+                  m = entry_re.match(item)
+                  assert m, f"{fdb_path}:{lineno}: invalid FindDB item: {item!r}"
+                  assert m.group(1) == m.group(5), (
+                      f"{fdb_path}:{lineno}: algorithm mismatch {m.group(1)!r} != {m.group(5)!r}"
+                  )
+                  float(m.group(3))
+
+          print(f"ufdb_to_fdb.py smoke test passed; validated {len(lines)} entries in {fdb_path}.")
+          PY
+
+      - name: Validate site/index.html structure and inline JavaScript
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import re
+          import subprocess
+          import tempfile
+
+          path = pathlib.Path("site/index.html")
+          html = path.read_text(encoding="utf-8")
+          assert html.strip(), "site/index.html is empty"
+
+          opens = re.findall(r"<script\b[^>]*>", html, re.IGNORECASE)
+          closes = re.findall(r"</script\s*>", html, re.IGNORECASE)
+          assert len(opens) == len(closes), (
+              f"Unbalanced <script> tags in {path}: {len(opens)} open vs {len(closes)} close"
+          )
+
+          blocks = re.findall(r"<script\b([^>]*)>(.*?)</script\s*>", html, re.IGNORECASE | re.DOTALL)
+          assert len(blocks) == len(opens), (
+              f"Nested or malformed <script> blocks in {path}: matched {len(blocks)} of {len(opens)}"
+          )
+
+          inline_checked = 0
+          for idx, (attrs, body) in enumerate(blocks):
+              if re.search(r"\bsrc\s*=", attrs, re.IGNORECASE):
+                  continue
+              if not body.strip():
+                  continue
+              with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=True) as fh:
+                  fh.write(body)
+                  fh.flush()
+                  res = subprocess.run(["node", "--check", fh.name], capture_output=True, text=True)
+                  assert res.returncode == 0, (
+                      f"Inline <script> block #{idx} failed node --check:\n{res.stderr}"
+                  )
+                  inline_checked += 1
+
+          assert inline_checked > 0, "Expected at least one inline <script> block in site/index.html"
+          print(
+              f"Validated {path} ({len(html)} bytes, {len(opens)} balanced <script> tags, "
+              f"{inline_checked} inline JS block(s) passed node --check)."
+          )
+          PY
+
+      - name: Validate YAML files (Compose templates & GitHub workflows)
+        run: |
+          python3 -c "import yaml" 2>/dev/null || python3 -m pip install --quiet pyyaml
+          python3 - <<'PY'
+          import glob
+          import yaml
+
+          paths = sorted(glob.glob("rocm/compose.*.yml") + glob.glob(".github/workflows/*.yml"))
+          assert paths, "No YAML files found to validate"
+          for path in paths:
+              with open(path, encoding="utf-8") as fh:
+                  doc = yaml.safe_load(fh)
+              assert isinstance(doc, dict) and doc, f"YAML file is empty or not a mapping: {path}"
+              print(f"YAML OK: {path}")
+          PY

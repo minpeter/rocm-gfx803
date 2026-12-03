@@ -20,7 +20,12 @@ ARCH             ?= gfx803
 OPENSPLAT_VENDOR ?= ../../../OpenSplat/vendor
 ROCM_LOCAL_INC   ?= $(if $(wildcard ./rocm_headers/opt/rocm-6.4.4/include),./rocm_headers/opt/rocm-6.4.4/include,$(ROCM_DIR)/include)
 
+# Polaris (gfx803) consumer SKUs execute v_fma_f32 at 1/4 rate vs full-rate v_mac_f32/v_mad_f32,
+# and IEEE-rounded FP32 divide/sqrt emits 5x v_fma_f32 + 2x HW_REG_MODE stalls per op.
+# -ffp-contract=off -fno-hip-fp32-correctly-rounded-divide-sqrt keeps full-rate v_mac/v_mad/v_rcp/v_sqrt
+# with 0 VGPR spills across all 20 kernels (see ISA_AUDIT.md).
 CXXFLAGS := -O3 --offload-arch=$(ARCH) -std=c++17 -DUSE_HIP -D__HIP_PLATFORM_AMD__ \
+            -ffp-contract=off -fno-hip-fp32-correctly-rounded-divide-sqrt \
             -Wno-deprecated-pragma \
             -I. -I$(ROCM_LOCAL_INC) \
             -I$(OPENSPLAT_VENDOR)/tinyglm \

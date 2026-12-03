@@ -21,6 +21,9 @@ services:
       - "127.0.0.1:8188:8188"
     environment:
       COMFYUI_EXTRA_ARGS: "${COMFYUI_EXTRA_ARGS:-}"
+      # Route F.scaled_dot_product_attention to native Polaris Wave64 FlashAttention-2
+      # (7.99x faster, 308x less VRAM on long sequences) with zero patches to ComfyUI.
+      GFX803_SDPA_AUTOLOAD: "${GFX803_SDPA_AUTOLOAD:-1}"
     volumes:
       - comfyui_workspace:/workspace
       - "${COMFYUI_MODELS:-comfyui_models}:/workspace/ComfyUI/models"

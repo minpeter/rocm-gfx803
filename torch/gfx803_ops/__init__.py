@@ -6,7 +6,8 @@ import os
 import torch
 import torch.nn.functional as F
 
-from . import _flash_attn
+from . import _flash_attn, _fused_ops
+from ._fused_ops import fused_rms_norm, fused_rope, fused_swiglu
 
 _tv_lib = None
 _deform_registered = False

@@ -1,7 +1,15 @@
+import functools
 import os
+import sys
+import unittest
 
 import torch
-from torchvision.ops import deform_conv2d
+import torch.nn.functional as F
+
+try:
+    from torchvision.ops import deform_conv2d
+except ImportError:
+    deform_conv2d = None
 
 import gfx803_ops  # noqa: F401
 
@@ -357,13 +365,277 @@ def test_matmul_and_conv_match_cpu():
     assert (actual - expected).abs().max() / expected.abs().max() < 1e-5
 
 
+def test_fused_rms_norm_cpu():
+    """Verify fused_rms_norm numerical accuracy, edge cases, and autograd backward on CPU."""
+    torch.manual_seed(0)
+    for shape in ((16, 64), (2, 13, 1536), (4, 3, 7, 1023), (8192,), (1, 9000)):
+        width = shape[-1]
+        for dtype, tol in ((torch.float32, 1e-6), (torch.float16, 2e-3), (torch.bfloat16, 2e-2)):
+            x = (torch.randn(shape) * 3.0).to(dtype)
+            w = torch.randn(width).to(dtype)
+            ref = (x.float() * torch.rsqrt(x.float().pow(2).mean(dim=-1, keepdim=True) + 1e-6) * w.float()).to(dtype)
+            actual = gfx803_ops.fused_rms_norm(x, w, eps=1e-6)
+            assert actual.shape == x.shape and actual.dtype == x.dtype
+            err = (actual.float() - ref.float()).abs().max().item()
+            assert err <= tol, (shape, dtype, err, tol)
+
+            # weight=None path
+            ref_nw = (x.float() * torch.rsqrt(x.float().pow(2).mean(dim=-1, keepdim=True) + 1e-5)).to(dtype)
+            actual_nw = gfx803_ops.fused_rms_norm(x, None, eps=1e-5)
+            assert (actual_nw.float() - ref_nw.float()).abs().max().item() <= tol
+
+    # Non-contiguous strided view & empty tensor
+    wide = torch.randn(5, 130)
+    xv = wide[:, 1:129:2]
+    assert not xv.is_contiguous()
+    wv = torch.randn(64)
+    ref_v = xv * torch.rsqrt(xv.pow(2).mean(dim=-1, keepdim=True) + 1e-6) * wv
+    assert torch.allclose(gfx803_ops.fused_rms_norm(xv, wv), ref_v, atol=1e-6)
+    empty = torch.empty(0, 64)
+    assert gfx803_ops.fused_rms_norm(empty, wv).shape == (0, 64)
+
+    # Autograd backward parity
+    x1 = torch.randn(3, 17, 128, requires_grad=True)
+    w1 = torch.randn(128, requires_grad=True)
+    x2 = x1.detach().clone().requires_grad_(True)
+    w2 = w1.detach().clone().requires_grad_(True)
+    go = torch.randn_like(x1)
+    (gfx803_ops.fused_rms_norm(x1, w1, eps=1e-6) * go).sum().backward()
+    ref_g = x2 * torch.rsqrt(x2.pow(2).mean(dim=-1, keepdim=True) + 1e-6) * w2
+    (ref_g * go).sum().backward()
+    assert torch.allclose(x1.grad, x2.grad, atol=1e-5)
+    assert torch.allclose(w1.grad, w2.grad, atol=1e-5)
+
+    # Validation errors
+    try:
+        gfx803_ops.fused_rms_norm(torch.randn(4, 32), torch.randn(16))
+        raise AssertionError('Expected ValueError on mismatched weight shape')
+    except ValueError:
+        pass
+    try:
+        gfx803_ops.fused_rms_norm(torch.tensor(1.0), None)
+        raise AssertionError('Expected ValueError on 0D input')
+    except ValueError:
+        pass
+
+
+def test_fused_swiglu_cpu():
+    """Verify fused_swiglu numerical accuracy, broadcasting, dtypes, and autograd backward on CPU."""
+    torch.manual_seed(0)
+    for shape in ((128,), (8, 512), (2, 13, 1024), (2, 4, 7, 64)):
+        for dtype, tol in ((torch.float32, 1e-6), (torch.float16, 2e-3), (torch.bfloat16, 2e-2)):
+            gate = torch.randn(shape).to(dtype)
+            up = torch.randn(shape).to(dtype)
+            ref = (F.silu(gate.float()) * up.float()).to(dtype)
+            actual = gfx803_ops.fused_swiglu(gate, up)
+            assert actual.shape == shape and actual.dtype == dtype
+            assert (actual.float() - ref.float()).abs().max().item() <= tol
+
+    # Broadcasting, non-contiguous, and empty tensor
+    g_b = torch.randn(2, 4, 32)
+    u_b = torch.randn(1, 4, 32)
+    assert torch.allclose(gfx803_ops.fused_swiglu(g_b, u_b), F.silu(g_b) * u_b, atol=1e-6)
+    g_nc = torch.randn(16, 32).t()
+    u_nc = torch.randn(16, 32).t()
+    assert torch.allclose(gfx803_ops.fused_swiglu(g_nc, u_nc), F.silu(g_nc) * u_nc, atol=1e-6)
+    assert gfx803_ops.fused_swiglu(torch.empty(0, 16), torch.empty(0, 16)).shape == (0, 16)
+
+    # Autograd backward parity
+    g1 = torch.randn(4, 64, requires_grad=True)
+    u1 = torch.randn(4, 64, requires_grad=True)
+    g2 = g1.detach().clone().requires_grad_(True)
+    u2 = u1.detach().clone().requires_grad_(True)
+    go = torch.randn_like(g1)
+    (gfx803_ops.fused_swiglu(g1, u1) * go).sum().backward()
+    (F.silu(g2) * u2 * go).sum().backward()
+    assert torch.allclose(g1.grad, g2.grad, atol=1e-5)
+    assert torch.allclose(u1.grad, u2.grad, atol=1e-5)
+
+
+def test_fused_rope_cpu():
+    """Verify fused_rope NeoX half-split convention across shapes, half/full cos/sin, dtypes, and autograd."""
+    torch.manual_seed(0)
+
+    def ref_rope(x, cos, sin):
+        d = x.shape[-1]
+        h = d // 2
+        xf = x.float()
+        cf, sf = cos.float(), sin.float()
+        x1, x2 = xf[..., :h], xf[..., h:]
+        if cf.shape[-1] == d:
+            c1, c2 = cf[..., :h], cf[..., h:]
+            s1, s2 = sf[..., :h], sf[..., h:]
+        else:
+            c1 = c2 = cf
+            s1 = s2 = sf
+        return torch.cat((x1 * c1 - x2 * s1, x2 * c2 + x1 * s2), dim=-1).to(x.dtype)
+
+    cases = [
+        ((32, 64), (32, 32)),            # 2D (S, D) with half cos/sin
+        ((32, 64), (32, 64)),            # 2D (S, D) with full NeoX cos/sin
+        ((2, 19, 128), (19, 64)),        # 3D (B, S, D) with broadcast (S, D//2)
+        ((2, 4, 37, 64), (37, 32)),      # 4D (B, H, S, D) with (S, D//2)
+        ((2, 4, 37, 64), (1, 1, 37, 32)),
+        ((2, 4, 37, 80), (2, 1, 37, 80)),
+        ((2, 37, 4, 64), (2, 37, 1, 32)),  # 4D (B, S, H, D) layout
+    ]
+    for x_shape, cs_shape in cases:
+        for dtype, tol in ((torch.float32, 1e-6), (torch.float16, 2e-3)):
+            x = torch.randn(x_shape).to(dtype)
+            angles = torch.randn(cs_shape)
+            cos, sin = torch.cos(angles).to(dtype), torch.sin(angles).to(dtype)
+            expected = ref_rope(x, cos, sin)
+            actual = gfx803_ops.fused_rope(x, cos, sin)
+            assert actual.shape == x_shape and actual.dtype == dtype
+            assert (actual.float() - expected.float()).abs().max().item() <= tol, (x_shape, cs_shape, dtype)
+
+    # Non-contiguous transposed view & empty tensor
+    xt = torch.randn(2, 29, 4, 64).transpose(1, 2)
+    assert not xt.is_contiguous()
+    ang = torch.randn(29, 32)
+    c, s = torch.cos(ang), torch.sin(ang)
+    assert torch.allclose(gfx803_ops.fused_rope(xt, c, s), ref_rope(xt, c, s), atol=1e-6)
+    assert gfx803_ops.fused_rope(torch.empty(2, 4, 0, 64), torch.empty(0, 32), torch.empty(0, 32)).shape == (2, 4, 0, 64)
+
+    # Autograd backward parity
+    x1 = torch.randn(2, 4, 15, 64, requires_grad=True)
+    c1 = torch.randn(1, 1, 15, 32, requires_grad=True)
+    s1 = torch.randn(1, 1, 15, 32, requires_grad=True)
+    x2 = x1.detach().clone().requires_grad_(True)
+    c2 = c1.detach().clone().requires_grad_(True)
+    s2 = s1.detach().clone().requires_grad_(True)
+    go = torch.randn_like(x1)
+    (gfx803_ops.fused_rope(x1, c1, s1) * go).sum().backward()
+    (ref_rope(x2, c2, s2) * go).sum().backward()
+    assert torch.allclose(x1.grad, x2.grad, atol=1e-5)
+    assert torch.allclose(c1.grad, c2.grad, atol=1e-5)
+    assert torch.allclose(s1.grad, s2.grad, atol=1e-5)
+
+    # Validation errors
+    for bad_args in (
+        (torch.randn(2, 15), torch.randn(2, 7), torch.randn(2, 7)),
+        (torch.randn(2, 16), torch.randn(2, 8), torch.randn(1, 8)),
+        (torch.randn(2, 16), torch.randn(2, 10), torch.randn(2, 10)),
+    ):
+        try:
+            gfx803_ops.fused_rope(*bad_args)
+            raise AssertionError(f'Expected ValueError for {tuple(t.shape for t in bad_args)}')
+        except ValueError:
+            pass
+
+
+def test_sdpa_autoload_hook_cpu():
+    """Verify GFX803_SDPA_AUTOLOAD=1 opt-in hook without touching CUDA."""
+    import _gfx803_ops_autoload
+
+    orig_sdpa = F.scaled_dot_product_attention
+    orig_meta_path = list(sys.meta_path)
+    prev_ops = os.environ.get('GFX803_OPS_AUTOLOAD')
+    prev_sdpa = os.environ.get('GFX803_SDPA_AUTOLOAD')
+    try:
+        # 1. Default (GFX803_SDPA_AUTOLOAD unset / 0): SDPA stays untouched.
+        F.scaled_dot_product_attention = gfx803_ops._original_sdpa
+        os.environ['GFX803_OPS_AUTOLOAD'] = '1'
+        os.environ.pop('GFX803_SDPA_AUTOLOAD', None)
+        _gfx803_ops_autoload.install_hook()
+        assert F.scaled_dot_product_attention is gfx803_ops._original_sdpa
+
+        # 2. Opt-in GFX803_SDPA_AUTOLOAD=1 via install_hook(): installs chunked_sdpa(half=True).
+        os.environ['GFX803_SDPA_AUTOLOAD'] = '1'
+        _gfx803_ops_autoload.install_hook()
+        assert isinstance(F.scaled_dot_product_attention, functools.partial)
+        assert F.scaled_dot_product_attention.func is gfx803_ops.chunked_sdpa
+        assert F.scaled_dot_product_attention.keywords == {'half': True}
+
+        # 3. Opt-in via _Gfx803PostImportFinder._on_loaded('torch').
+        F.scaled_dot_product_attention = gfx803_ops._original_sdpa
+        finder = _gfx803_ops_autoload._Gfx803PostImportFinder()
+        finder._on_loaded('torch')
+        assert isinstance(F.scaled_dot_product_attention, functools.partial)
+        assert F.scaled_dot_product_attention.func is gfx803_ops.chunked_sdpa
+
+        # 4. GFX803_OPS_AUTOLOAD=0 suppresses SDPA autoload even if GFX803_SDPA_AUTOLOAD=1.
+        F.scaled_dot_product_attention = gfx803_ops._original_sdpa
+        os.environ['GFX803_OPS_AUTOLOAD'] = '0'
+        _gfx803_ops_autoload.install_hook()
+        assert F.scaled_dot_product_attention is gfx803_ops._original_sdpa
+        finder2 = _gfx803_ops_autoload._Gfx803PostImportFinder()
+        finder2._on_loaded('torch')
+        assert F.scaled_dot_product_attention is gfx803_ops._original_sdpa
+    finally:
+        F.scaled_dot_product_attention = orig_sdpa
+        sys.meta_path[:] = orig_meta_path
+        if prev_ops is None:
+            os.environ.pop('GFX803_OPS_AUTOLOAD', None)
+        else:
+            os.environ['GFX803_OPS_AUTOLOAD'] = prev_ops
+        if prev_sdpa is None:
+            os.environ.pop('GFX803_SDPA_AUTOLOAD', None)
+        else:
+            os.environ['GFX803_SDPA_AUTOLOAD'] = prev_sdpa
+
+
+def test_flash_attn_cpu_fallback_guards():
+    """Verify _flash_attn and chunked_sdpa CPU fallback guards without touching CUDA."""
+    torch.manual_seed(0)
+    q, k, v = (torch.randn(1, 2, 16, 64) for _ in range(3))
+    assert gfx803_ops._flash_attn.try_native_flash_attn(q, k, v) is None
+    assert gfx803_ops._flash_attn.try_native_flash_attn(q, k, v, dropout_p=0.1) is None
+    assert gfx803_ops._flash_attn.try_native_flash_attn(q[0], k[0], v[0]) is None
+    q160, k160, v160 = (torch.randn(1, 2, 8, 160) for _ in range(3))
+    assert gfx803_ops._flash_attn.try_native_flash_attn(q160, k160, v160) is None
+    mask = torch.ones(1, 1, 16, 16, dtype=torch.bool)
+    assert gfx803_ops._flash_attn.try_native_flash_attn(q, k, v, attn_mask=mask, is_causal=True) is None
+
+    # chunked_sdpa delegates CPU tensors cleanly to _original_sdpa
+    ref = gfx803_ops._original_sdpa(q, k, v, is_causal=True)
+    out = gfx803_ops.chunked_sdpa(q, k, v, is_causal=True, half=True)
+    assert torch.allclose(out, ref, atol=1e-6)
+
+    # Env toggle disables native availability cleanly
+    prev = os.environ.get('GFX803_DISABLE_NATIVE_FLASH_ATTN')
+    os.environ['GFX803_DISABLE_NATIVE_FLASH_ATTN'] = '1'
+    try:
+        assert not gfx803_ops._flash_attn.is_available()
+    finally:
+        if prev is None:
+            os.environ.pop('GFX803_DISABLE_NATIVE_FLASH_ATTN', None)
+        else:
+            os.environ['GFX803_DISABLE_NATIVE_FLASH_ATTN'] = prev
+
+
+class TestGfx803OpsCpu(unittest.TestCase):
+    """CPU-only unittest suite (runnable via `python3 -m unittest` without a GPU)."""
+
+    def test_fused_rms_norm(self):
+        test_fused_rms_norm_cpu()
+
+    def test_fused_swiglu(self):
+        test_fused_swiglu_cpu()
+
+    def test_fused_rope(self):
+        test_fused_rope_cpu()
+
+    def test_sdpa_autoload_hook(self):
+        test_sdpa_autoload_hook_cpu()
+
+    def test_flash_attn_fallback_guards(self):
+        test_flash_attn_cpu_fallback_guards()
+
+
 if __name__ == '__main__':
-    test_matmul_and_conv_match_cpu()
-    test_norms_match_cpu()
-    test_topk_matches_cpu()
-    test_deform_conv2d_matches_cpu()
-    test_chunked_sdpa_matches_full_attention()
-    test_chunked_sdpa_routing_and_guards()
-    test_native_flash_attn_matches_reference()
-    test_native_flash_attn_fallbacks()
+    test_fused_rms_norm_cpu()
+    test_fused_swiglu_cpu()
+    test_fused_rope_cpu()
+    test_sdpa_autoload_hook_cpu()
+    test_flash_attn_cpu_fallback_guards()
+    if '--cpu-only' not in sys.argv:
+        test_matmul_and_conv_match_cpu()
+        test_norms_match_cpu()
+        test_topk_matches_cpu()
+        test_deform_conv2d_matches_cpu()
+        test_chunked_sdpa_matches_full_attention()
+        test_chunked_sdpa_routing_and_guards()
+        test_native_flash_attn_matches_reference()
+        test_native_flash_attn_fallbacks()
     print('ok')

@@ -175,7 +175,7 @@ struct CamParams {
 // ============================================================================
 // Kernel 1: Project 3D Gaussians -> 2D Ellipses + Conics + Tile Counts
 // ============================================================================
-__global__ void project_gaussians_fwd_kernel(
+__global__ __launch_bounds__(GS_N_THREADS) void project_gaussians_fwd_kernel(
     const int N,
     const float3* __restrict__ means3d,
     const float3* __restrict__ log_scales,
@@ -289,7 +289,7 @@ __device__ __constant__ float SH_C3[7] = {
     -0.5900435899266435f
 };
 
-__global__ void compute_sh_fwd_kernel(
+__global__ __launch_bounds__(GS_N_THREADS) void compute_sh_fwd_kernel(
     const int N,
     const int deg_active,
     const float3* __restrict__ means3d,
@@ -358,7 +358,7 @@ __global__ void compute_sh_fwd_kernel(
 }
 
 // Explicit SH backward (used by selftest for finite-diff verification)
-__global__ void compute_sh_bwd_kernel(
+__global__ __launch_bounds__(GS_N_THREADS) void compute_sh_bwd_kernel(
     const int N,
     const int deg_active,
     const float3*  __restrict__ means3d,
@@ -451,7 +451,7 @@ __device__ __forceinline__ void adam_scalar_step(
 }
 
 // Fused SH backward + Standard Dense Adam for sh_rest (saves ~95 MiB g_rest VRAM while matching exact Inria 3DGS Adam!)
-__global__ void compute_sh_bwd_fused_adam_kernel(
+__global__ __launch_bounds__(GS_N_THREADS) void compute_sh_bwd_fused_adam_kernel(
     const int N,
     const int deg_active,
     const float3*   __restrict__ means3d,
@@ -530,7 +530,7 @@ __global__ void compute_sh_bwd_fused_adam_kernel(
 // ============================================================================
 // Kernel 3 & 4: GPU Tile-Intersection Key Generation & Sorted Bin Edges
 // ============================================================================
-__global__ void map_gaussian_to_intersects_kernel(
+__global__ __launch_bounds__(GS_N_THREADS) void map_gaussian_to_intersects_kernel(
     const int N,
     const float2*  __restrict__ xys,
     const float*   __restrict__ depths,
@@ -558,7 +558,7 @@ __global__ void map_gaussian_to_intersects_kernel(
     }
 }
 
-__global__ void get_tile_bin_edges_kernel(
+__global__ __launch_bounds__(GS_N_THREADS) void get_tile_bin_edges_kernel(
     const int num_intersects,
     const uint64_t* __restrict__ isect_keys_sorted,
     int2* __restrict__ tile_bins
@@ -584,7 +584,7 @@ __global__ void get_tile_bin_edges_kernel(
 // ============================================================================
 // Kernel 5: 16x16 Tiled Forward Rasterizer (LDS Shared Memory Cooperative Load)
 // ============================================================================
-__global__ void rasterize_fwd_kernel(
+__global__ __launch_bounds__(GS_BLOCK_SIZE) void rasterize_fwd_kernel(
     const int W, const int H, const int tiles_x,
     const int32_t* __restrict__ gaussian_ids_sorted,
     const int2*    __restrict__ tile_bins,
@@ -674,7 +674,7 @@ __global__ void rasterize_fwd_kernel(
 }
 
 // Forward Transmittance-Weighted Contribution Kernel (for exact unoccluded visibility auditing)
-__global__ void rasterize_contrib_kernel(
+__global__ __launch_bounds__(GS_BLOCK_SIZE) void rasterize_contrib_kernel(
     const int W, const int H, const int tiles_x,
     const int32_t* __restrict__ gaussian_ids_sorted,
     const int2*    __restrict__ tile_bins,
@@ -748,7 +748,7 @@ __global__ void rasterize_contrib_kernel(
     }
 }
 
-__global__ void accum_view_contrib_kernel(
+__global__ __launch_bounds__(GS_N_THREADS) void accum_view_contrib_kernel(
     const int N,
     const float* __restrict__ view_contrib,
     float*       __restrict__ total_contrib,
@@ -768,7 +768,7 @@ __global__ void accum_view_contrib_kernel(
 // ============================================================================
 // Kernel 6: 16x16 Tiled Backward Rasterizer with Wavefront-64 Reduction + AbsGS
 // ============================================================================
-__global__ void rasterize_bwd_kernel(
+__global__ __launch_bounds__(GS_BLOCK_SIZE) void rasterize_bwd_kernel(
     const int W, const int H, const int tiles_x,
     const int32_t* __restrict__ gaussian_ids_sorted,
     const int2*    __restrict__ tile_bins,
@@ -930,7 +930,7 @@ __global__ void rasterize_bwd_kernel(
 // ============================================================================
 // Kernel 7: Project 3D Gaussians Backward (EXACT VJP)
 // ============================================================================
-__global__ void project_gaussians_bwd_kernel(
+__global__ __launch_bounds__(GS_N_THREADS) void project_gaussians_bwd_kernel(
     const int N,
     const float3* __restrict__ means3d,
     const float3* __restrict__ log_scales,
@@ -1076,7 +1076,7 @@ __device__ __forceinline__ float read_pix_u8(const uint8_t* img, int y, int x, i
     return (float)img[(y * W + x) * 3 + c] * (1.0f / 255.0f);
 }
 
-__global__ void fused_loss_fwd_kernel(
+__global__ __launch_bounds__(LOSS_BX * LOSS_BY) void fused_loss_fwd_kernel(
     const int H, const int W,
     const float*   __restrict__ rendered,
     const uint8_t* __restrict__ gt,
@@ -1167,7 +1167,7 @@ __global__ void fused_loss_fwd_kernel(
     if (px < W && py < H && ssimMap) ssimMap[py * W + px] = ssimSum * (1.0f / 3.0f);
 }
 
-__global__ void fused_loss_reduce_blocks_kernel(
+__global__ __launch_bounds__(GS_N_THREADS) void fused_loss_reduce_blocks_kernel(
     const int numPix,
     const float*   __restrict__ rendered,
     const uint8_t* __restrict__ gt,
@@ -1216,7 +1216,7 @@ __global__ void fused_loss_reduce_blocks_kernel(
     }
 }
 
-__global__ void fused_loss_bwd_kernel(
+__global__ __launch_bounds__(LOSS_BX * LOSS_BY) void fused_loss_bwd_kernel(
     const int H, const int W,
     const float ssimWeight,
     const float*   __restrict__ rendered,
@@ -1305,7 +1305,7 @@ __global__ void fused_loss_bwd_kernel(
 // ============================================================================
 // Kernel 8b & 8c: PPISP-lite Per-Camera Affine Exposure/WB Backward & GPU Adam
 // ============================================================================
-__global__ void affine_exposure_bwd_reduce_kernel(
+__global__ __launch_bounds__(GS_N_THREADS) void affine_exposure_bwd_reduce_kernel(
     const int numPix,
     const float*  __restrict__ rendered,
     const float3* __restrict__ d_cam_gain,
@@ -1349,7 +1349,7 @@ __global__ void affine_exposure_bwd_reduce_kernel(
     }
 }
 
-__global__ void affine_exposure_adam_kernel(
+__global__ __launch_bounds__(GS_N_THREADS) void affine_exposure_adam_kernel(
     const int num_blocks,
     const float* __restrict__ block_aff,
     const int cam_idx,
@@ -1416,7 +1416,7 @@ __global__ void affine_exposure_adam_kernel(
 // ============================================================================
 // Kernel 9 & 10: Standard Inria 3DGS Dense GPU Adam + AbsGS Stats Accumulator
 // ============================================================================
-__global__ void dense_adam_update_kernel(
+__global__ __launch_bounds__(GS_N_THREADS) void dense_adam_update_kernel(
     const int n_elems,
     float*       __restrict__ param,
     const float* __restrict__ grad,
@@ -1444,7 +1444,7 @@ __global__ void dense_adam_update_kernel(
 }
 
 // 2DGS-Style Flat-Surfel + Hard Max-Scale Barrier GPU Adam Kernel (1 thread/splat)
-__global__ void scales_adam_2dgs_kernel(
+__global__ __launch_bounds__(GS_N_THREADS) void scales_adam_2dgs_kernel(
     const int N,
     float*       __restrict__ log_scales, // [N * 3]
     const float* __restrict__ grad,       // [N * 3]
@@ -1495,7 +1495,7 @@ __global__ void scales_adam_2dgs_kernel(
 
 // Binary Opacity Entropy Regularizer GPU Adam Kernel (1 thread/splat)
 // R(op) = lambda_bin * op * (1 - op) => dR/dlogit = lambda_bin * (1 - 2*op) * op * (1 - op)
-__global__ void opacity_adam_binary_kernel(
+__global__ __launch_bounds__(GS_N_THREADS) void opacity_adam_binary_kernel(
     const int N,
     float*       __restrict__ op_logits,
     const float* __restrict__ grad,
@@ -1528,7 +1528,7 @@ __global__ void opacity_adam_binary_kernel(
     op_logits[i] = fminf(fmaxf(val, clamp_lo), clamp_hi);
 }
 
-__global__ void accum_grad_stats_kernel(
+__global__ __launch_bounds__(GS_N_THREADS) void accum_grad_stats_kernel(
     const int N,
     const int*    __restrict__ radii,
     const float2* __restrict__ v_xy,

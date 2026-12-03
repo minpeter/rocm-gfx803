@@ -12,7 +12,7 @@ Target machine: Linux host (Ubuntu 24.04 / 26.04 LTS) with RX 570 8GB GPU passth
 | Step | Status | Details |
 |---|---|---|
 | 1. PyTorch for `gfx803` | Done | Default turnkey runtime uses the ROCm 10.1 + PyTorch 2.14 (`PYTORCH_ROCM_ARCH=gfx803`) rootfs (`get_arch_list()`=`['gfx803']`, `fp16` `2.2 TFLOPS`, `fp32` `1.3 TFLOPS`). In addition, a **complete live-verified `PyTorch 2.15.0+gfx803` + `torchvision 0.29.2+gfx803` + `torchaudio 2.11.1+gfx803` wheel trio** is built cleanly via [`scripts/build-pytorch-2.15.sh`](scripts/build-pytorch-2.15.sh) + [`scripts/build-vision-audio-2.15.sh`](scripts/build-vision-audio-2.15.sh) + 3 patches in [`patches/pytorch-2.15/`](patches/pytorch-2.15/) (Wave64 `C10_WARP_SIZE=64`, rocBLAS `torch._int_mm`, native C++ `TensorTopK` sort fallback, OpenBLAS+LAPACK; published on GitHub Releases and verified on RX 570 with `GFX803_OPS_AUTOLOAD=0` and zero AMDGPU VM faults). |
-| 2. Missing / faulty GPU ops | Done | `gfx803_ops` implements `torchvision::deform_conv2d` via `grid_sample` + `im2col` matmul (max rel err `8e-7`), provides query-block `chunked_sdpa` (`install_sdpa()`), and registers a GPU `torch.sort`-backed `aten::topk` / `aten::topk.values` CUDA dispatch override on ROCm builds to avoid the unpatched ROCm 10.1 / PyTorch 2.14 page-0 VM fault (`hipErrorIllegalAddress`, `Schaka/rocm-gfx803` PR #8) on small inputs like `[2, 4], k=2` while preserving `bool`/non-contiguous/`out=` and `AutogradCUDA` backward parity (`tests/test_ops.py`). |
+| 2. Missing / faulty GPU ops | Done | `gfx803_ops` implements `torchvision::deform_conv2d` via `grid_sample` + `im2col` matmul (max rel err `8e-7`), routes `F.scaled_dot_product_attention` through our native Polaris Wave64 HIP FlashAttention-2 kernel (`libgfx803_flash_attn.so`, `install_sdpa()` / `GFX803_SDPA_AUTOLOAD=1`, with query-block `chunked_sdpa` fallback), exports Polaris Wave64 Triton fused ops (`fused_rms_norm`, `fused_swiglu`, `fused_rope`), and registers a GPU `torch.sort`-backed `aten::topk` / `aten::topk.values` CUDA dispatch override on ROCm builds to avoid the unpatched ROCm 10.1 / PyTorch 2.14 page-0 VM fault (`hipErrorIllegalAddress`, `Schaka/rocm-gfx803` PR #8) on small inputs like `[2, 4], k=2` while preserving `bool`/non-contiguous/`out=` and `AutogradCUDA` backward parity (`tests/test_ops.py`). |
 | 3. Idol port | Done | See "Idol" below. |
 | 4. TripoSR port | Done | See "TripoSR" below. |
 | 5. Bakeoff comparison | Done | See "Comparison Results" below. |
@@ -40,6 +40,23 @@ $R .venv/bin/python scripts/run_triposr.py work/out photo
 
 - The rootfs `/opt/venv` (PyTorch 2.14 `gfx803`) is itself a venv, so `--system-site-packages` does not expose it. The setup script creates `.venv` and drops a `.pth` file pointing to `/opt/venv/lib/python3.12/site-packages`.
 - The rootfs `pip-constraints.txt` pins `torch`/`torchvision`/`numpy` so pip never replaces them with official wheels (which lack `gfx803`). `tensordict` demands an exact release `torch` version that does not match the git build, so it is installed with `--no-deps`.
+
+## `gfx803_ops` — Native FlashAttention-2, `GFX803_SDPA_AUTOLOAD=1`, & Fused Wave64 Ops
+
+`gfx803_ops` ([`gfx803_ops/__init__.py`](gfx803_ops/__init__.py)) provides drop-in Polaris (`gfx803`) kernels and workarounds with zero `libtorch` C++ ABI coupling:
+
+- **Native HIP Wave64 FlashAttention-2 (`gfx803_ops._flash_attn`, `install_sdpa()`)**:
+  - Loads `libgfx803_flash_attn.so` via `ctypes` and dispatches directly on the active HIP stream for CUDA `fp16`/`fp32` inference tensors (`D <= 128`, `dropout_p == 0`, supporting causal masking, GQA, broadcastable `bool`/`fp16`/`fp32` `attn_mask`, and non-contiguous transposed views in `O(N)` VRAM — up to **`7.99×` faster** and **`308×` less VRAM** on long sequences than PyTorch math SDPA).
+  - Unsupported shapes/dtypes, `dropout_p > 0`, or active autograd fall back cleanly to query-block `chunked_sdpa` or upstream PyTorch SDPA. Set `GFX803_DISABLE_NATIVE_FLASH_ATTN=1` to force the fallback path.
+- **Zero-patch SDPA autoload (`GFX803_SDPA_AUTOLOAD=1`)**:
+  - [`_gfx803_ops_autoload.py`](_gfx803_ops_autoload.py) installs a zero-overhead `sys.meta_path` post-import hook (`GFX803_OPS_AUTOLOAD=1` by default).
+  - Setting **`GFX803_SDPA_AUTOLOAD=1`** (default `0` for backwards compatibility; enabled by default in [`../rocm/compose.comfyui.yml`](../rocm/compose.comfyui.yml)) automatically calls `gfx803_ops.install_sdpa(half=True)` as soon as `torch` finishes importing, giving ComfyUI and Hugging Face / `diffusers` workloads native Wave64 FlashAttention-2 with zero model patches.
+- **Public Wave64 Triton Fused Ops (`gfx803_ops._fused_ops`)**:
+  - `gfx803_ops.fused_rms_norm(x, weight, eps=1e-6)`: Polaris Wave64 Triton RMSNorm (`num_warps=4`, FP32 variance accumulation, `BLOCK_SIZE = next_pow2(N)`) on CUDA/HIP inference tensors with `N <= 8192`.
+  - `gfx803_ops.fused_swiglu(gate, up)`: Single-pass Wave64 Triton fused `silu(gate) * up` (1 GDDR5 round-trip instead of 3 separate kernels).
+  - `gfx803_ops.fused_rope(x, cos, sin)`: Single-pass Wave64 Triton fused NeoX half-split RoPE (`[x1*cos - x2*sin, x2*cos + x1*sin]`, accepting both `D//2` and full duplicated `D` `cos`/`sin` with zero-copy broadcast strides).
+  - All three helpers transparently fall back to exact FP32-accumulated PyTorch on CPU, active autograd (`requires_grad` under `torch.is_grad_enabled()`), unsupported shapes/dtypes, missing Triton, or `GFX803_DISABLE_TRITON_OPS=1`.
+- **CPU-only verification**: `PYTHONPATH=torch python3 -m unittest discover -s torch/tests -p test_ops.py` (or `PYTHONPATH=torch python3 torch/tests/test_ops.py --cpu-only`) validates `fused_rms_norm`, `fused_swiglu`, `fused_rope`, `GFX803_SDPA_AUTOLOAD=1`, and `_flash_attn` fallback guards without touching a GPU.
 
 ## Weights (`scripts/fetch-weights.py`)
 

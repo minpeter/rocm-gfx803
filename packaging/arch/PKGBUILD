@@ -1,0 +1,48 @@
+# Maintainer: minpeter <https://github.com/minpeter/rocm-gfx803>
+pkgname=gfx803-cli
+pkgver=0.5.0
+pkgrel=1
+pkgdesc="Zero-dependency Rust CLI for AMD Polaris (gfx803) ROCm 10.1 hardware diagnostics, live monitoring, safety preflight, MIOpen tuning, and benchmarking"
+arch=('x86_64')
+url="https://github.com/minpeter/rocm-gfx803"
+license=('MIT')
+depends=('glibc' 'gcc-libs')
+makedepends=('cargo' 'git')
+optdepends=(
+  'docker: container fallback when no local OCI rootfs is installed'
+  'python: rootless OCI rootfs puller (rocm/oci_pull.py)'
+)
+provides=('gfx803')
+conflicts=('gfx803')
+# Pin to a tagged release (e.g. #tag=v2026.12.2) when publishing to AUR,
+# or build directly from main for the latest Polaris tooling.
+source=("rocm-gfx803::git+${url}.git#branch=main")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "${srcdir}/rocm-gfx803/cli"
+  # Zero external crates — offline verification requires no network fetch.
+  export RUSTUP_TOOLCHAIN=stable
+  cargo metadata --format-version 1 --offline --locked >/dev/null
+}
+
+build() {
+  cd "${srcdir}/rocm-gfx803/cli"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --release --offline --locked
+}
+
+check() {
+  cd "${srcdir}/rocm-gfx803/cli"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo test --release --offline --locked
+}
+
+package() {
+  cd "${srcdir}/rocm-gfx803"
+  install -Dm755 "cli/target/release/gfx803" "${pkgdir}/usr/bin/gfx803"
+  install -Dm644 "LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 "cli/README.md" "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+}

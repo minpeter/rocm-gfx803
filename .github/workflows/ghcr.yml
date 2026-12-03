@@ -9,6 +9,7 @@ on:
       - 'rocm/rocr-r800-addrlib.patch'
       - 'rocm/sgemm-shim/**'
       - 'rocm/verify-gfx803.sh'
+      - 'rocm/check-kernel-isa.sh'
       - 'rocm/rocm-run'
       - 'rocm/tune-miopen-gfx803.sh'
       - 'rocm/check-rocm10.2-readiness.sh'
@@ -49,7 +50,7 @@ jobs:
 
       - name: ShellCheck runtime & build scripts
         run: |
-          shellcheck rocm/setup-rocm.sh rocm/rocm10-chroot rocm/rocm-run rocm/build-rocr10.sh rocm/verify-gfx803.sh rocm/tune-miopen-gfx803.sh rocm/check-rocm10.2-readiness.sh rocm/build-rocm10.2-independent.sh torch/scripts/build-pytorch-2.15.sh torch/scripts/build-vision-audio-2.15.sh cli/install.sh
+          shellcheck rocm/setup-rocm.sh rocm/rocm10-chroot rocm/rocm-run rocm/build-rocr10.sh rocm/verify-gfx803.sh rocm/check-kernel-isa.sh rocm/tune-miopen-gfx803.sh rocm/check-rocm10.2-readiness.sh rocm/build-rocm10.2-independent.sh torch/scripts/build-pytorch-2.15.sh torch/scripts/build-vision-audio-2.15.sh cli/install.sh
 
       - name: Validate Docker Compose templates & Python syntax
         run: |
@@ -83,8 +84,31 @@ jobs:
           name: gfx803-ops-wheel
           path: dist/gfx803_ops-*.whl
 
-  publish-ghcr:
+  kernel-isa-gate:
+    name: Polaris (gfx803) 0-Spill & 0-v_fma_f32 ISA Gate
     needs: lint-and-wheel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free runner disk space for ROCm 10.1 base image (~25 GB)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker system prune -af
+          df -h
+
+      - name: Run CPU-only Polaris gfx803 kernel ISA regression gate
+        env:
+          BASE_IMAGE: ${{ inputs.base_image || 'ghcr.io/schaka/rocm-migraphx-ort-torch-builder:rocm10.1-gfx803-pr13@sha256:e4f59cf9d0280700b14530a5ffe9fc541ce3ec049de49bb5ac4ee24e701d08f1' }}
+        run: |
+          docker run --rm --entrypoint bash \
+            -v "${{ github.workspace }}:/workspace:ro" \
+            -w /workspace \
+            "${BASE_IMAGE}" \
+            rocm/check-kernel-isa.sh
+
+  publish-ghcr:
+    needs: [lint-and-wheel, kernel-isa-gate]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:

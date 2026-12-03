@@ -1,9 +1,9 @@
 [package]
 name = "gfx803"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 license = "MIT"
-description = "Zero-dependency Rust CLI for AMD Polaris (gfx803) ROCm 10.1 hardware diagnostics, runtime launch, and verification"
+description = "Zero-dependency Rust CLI for AMD Polaris (gfx803) ROCm 10.1 hardware diagnostics, live monitoring, safety preflight, MIOpen tuning, and benchmarking"
 repository = "https://github.com/minpeter/rocm-gfx803"
 readme = "README.md"
 
