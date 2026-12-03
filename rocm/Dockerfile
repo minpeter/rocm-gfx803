@@ -56,6 +56,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && cmake --install /tmp/rocr-build/build \
     && rm -rf /tmp/rocr-build /tmp/rocr-r800-addrlib.patch
 
+# Also compile our standalone MIT 64x64 register-tiled FP32 SGEMM shim (4.62x faster on 4096^3)
+COPY rocm/sgemm-shim/gfx803_sgemm_shim.hip /tmp/gfx803_sgemm_shim.hip
+RUN /opt/rocm/bin/hipcc -O3 -fPIC -shared --offload-arch=gfx803 \
+      -I/opt/rocm/include /tmp/gfx803_sgemm_shim.hip \
+      -o /opt/rocr-r800/lib/libgfx803_sgemm_shim.so \
+      -L/opt/rocm/lib -Wl,-rpath,/opt/rocm/lib -lrocblas -ldl \
+    && rm -f /tmp/gfx803_sgemm_shim.hip
+
 FROM ${BASE_IMAGE}
 
 LABEL org.opencontainers.image.source="https://github.com/minpeter/rocm-gfx803" \
@@ -64,8 +72,9 @@ LABEL org.opencontainers.image.source="https://github.com/minpeter/rocm-gfx803" 
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
-# 1. Install r800-restored libhsa-runtime64.so alongside /opt/rocm (non-destructive; activated via LD_LIBRARY_PATH)
+# 1. Install r800-restored libhsa-runtime64.so and our clean-room 64x64 register-tiled SGEMM shim alongside /opt/rocm
 COPY --from=rocr-builder /opt/rocr-r800/lib/libhsa-runtime64.so* /opt/rocr-r800/lib/
+COPY --from=rocr-builder /opt/rocr-r800/lib/libgfx803_sgemm_shim.so /opt/rocr-r800/lib/libgfx803_sgemm_shim.so
 
 # 2. Install gfx803_ops into /opt/venv with a zero-overhead lazy post-import hook
 COPY torch/pyproject.toml /tmp/gfx803_ops_src/pyproject.toml
@@ -89,6 +98,6 @@ ENV PATH="/opt/venv/bin:/opt/rocm/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/
     GPU_PINNED_MIN_XFER_SIZE="4096" \
     GFX803_OPS_AUTOLOAD="1" \
     LD_LIBRARY_PATH="/opt/rocr-r800/lib:/opt/rocm/lib" \
-    LD_PRELOAD="/opt/rocm/lib/libgfx803_sgemm_shim.so"
+    LD_PRELOAD="/opt/rocr-r800/lib/libgfx803_sgemm_shim.so"
 
 CMD ["/bin/bash"]

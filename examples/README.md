@@ -24,3 +24,8 @@ docker run --rm --device=/dev/kfd --device=/dev/dri --group-add=video --group-ad
 | [`04_triton_wave64_rmsnorm.py`](04_triton_wave64_rmsnorm.py) | Custom Triton `3.8.0` Wave64 fused Residual-Add + RMSNorm (`4096×1536` FP16) | **`177.8 GB/s`** (~79% peak DRAM BW, `0.212 ms`, `max_err=3.91e-03`) | *(Triton lives in `/opt/venv` with ROCm 10.1)* |
 | [`05_onnx_migraphx_pipeline.py`](05_onnx_migraphx_pipeline.py) | Zero-extra-deps ONNX 2-layer MLP → `MIGraphXExecutionProvider` + ORT profile audit | **`0.370 ms/batch`**, `51` MIGraphX GPU nodes (0 CPU fallback), `max_err=1.22e-06` | *(ORT `1.29.0` + MIGraphX `2.18.0` in `/opt/venv`)* |
 | [`06_stress_stability_suite.py`](06_stress_stability_suite.py) | 200× H2D/D2H (`4 KiB..16 MiB`, `GPU_PINNED_MIN_XFER_SIZE=0`) + 60× mixed FP32/FP16/INT8 GEMM switch + `seq_len=8192` FP16 SDPA + 50× random `torch.topk` fuzzing | **ALL PASS**, `seq=8192` in `555.8 ms` (`610 MiB` peak), **0 VM faults** | **ALL PASS**, `seq=8192` in **`525.0 ms`** (`642 MiB` peak), **0 VM faults** |
+| [`07_diffusers_sd_e2e.py`](07_diffusers_sd_e2e.py) | Real-world `diffusers` `StableDiffusionPipeline` (`segmind/tiny-sd`, 512×512, 15 steps FP16 UNet + FP32 VAE) | Compatible (`--model segmind/tiny-sd`) | **`13s` UNet (`1.08 it/s`)**, `26.16s` cold E2E, **`2.41 GiB` peak VRAM**, **0 VM faults** *(with clean-room SGEMM shim)* |
+
+### Live Proof — `07_diffusers_sd_e2e.py` on Radeon RX 570 (`PyTorch 2.15.0+gfx803`)
+
+![512x512 Stable Diffusion output generated live on RX 570 using PyTorch 2.15.0+gfx803 and clean-room SGEMM shim](../assets/sd215-rx570-proof.png)

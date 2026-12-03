@@ -1,0 +1,2217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>rocm-gfx803 — AMD Polaris (RX 470–590) Benchmarks &amp; Turnkey Stack</title>
+  <meta name="description" content="Live-verified ROCm 10.1 + PyTorch 2.15.0+gfx803, Korean STT 17-model bakeoff, Blender 5.2.2 LTS Cycles HIP COV4, and native HIP 3DGS/2DGS benchmarks on AMD Polaris (gfx803) GPUs." />
+  <meta property="og:title" content="rocm-gfx803 — AMD Polaris (RX 470–590) Benchmarks &amp; Turnkey Stack" />
+  <meta property="og:description" content="Interactive live-verified benchmark dashboard for minpeter/rocm-gfx803 on AMD Radeon RX 570 8 GiB (gfx803)." />
+  <meta property="og:type" content="website" />
+  <style>
+    :root {
+      --bg: #080d1a;
+      --bg-elev: #0f172a;
+      --card: #111827;
+      --card-soft: rgba(255, 255, 255, 0.03);
+      --border: #243047;
+      --border-strong: #334566;
+      --foreground: #f1f5f9;
+      --muted: #94a3b8;
+      --muted-dim: #64748b;
+      --primary: #38bdf8;
+      --cyan: #22d3ee;
+      --success: #22c55e;
+      --violet: #a78bfa;
+      --warning: #f59e0b;
+      --rose: #f43f5e;
+      --radius: 12px;
+      --font-sans: 'Inter', 'Pretendard', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      background: var(--bg);
+      color: var(--foreground);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+      line-height: 1.5;
+    }
+
+    body {
+      min-height: 100vh;
+      background:
+        radial-gradient(900px 420px at 15% -5%, rgba(34, 211, 238, 0.13), transparent 60%),
+        radial-gradient(760px 380px at 88% 0%, rgba(167, 139, 250, 0.11), transparent 58%),
+        var(--bg);
+      color: var(--foreground);
+    }
+
+    a {
+      color: var(--primary);
+      text-decoration: none;
+    }
+
+    a:hover {
+      text-decoration: underline;
+    }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.88em;
+    }
+
+    .container {
+      width: 100%;
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+
+    /* Sticky Top Navigation */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      background: rgba(8, 13, 26, 0.82);
+      border-bottom: 1px solid rgba(36, 48, 71, 0.85);
+    }
+
+    .topbar-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      min-height: 54px;
+      padding: 8px 0;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      font-size: 14px;
+      letter-spacing: -0.01em;
+      color: var(--foreground);
+    }
+
+    .brand:hover {
+      text-decoration: none;
+    }
+
+    .brand-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--success);
+      box-shadow: 0 0 10px rgba(34, 197, 94, 0.75);
+      flex-shrink: 0;
+    }
+
+    .brand-tag {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--cyan);
+      background: rgba(34, 211, 238, 0.12);
+      border: 1px solid rgba(34, 211, 238, 0.3);
+      padding: 2px 7px;
+      border-radius: 999px;
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+
+    .nav-links a {
+      color: var(--muted);
+      transition: color 0.15s ease;
+    }
+
+    .nav-links a:hover {
+      color: var(--foreground);
+      text-decoration: none;
+    }
+
+    /* Hero */
+    .hero {
+      padding: 36px 0 22px;
+    }
+
+    .hero-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 12px;
+      margin-bottom: 14px;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: rgba(17, 24, 39, 0.85);
+      color: var(--muted);
+    }
+
+    .pill-live {
+      color: var(--success);
+      background: rgba(34, 197, 94, 0.12);
+      border-color: rgba(34, 197, 94, 0.35);
+    }
+
+    .pill-live .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--success);
+    }
+
+    .hero h1 {
+      font-size: clamp(24px, 3.6vw, 38px);
+      font-weight: 850;
+      letter-spacing: -0.025em;
+      line-height: 1.15;
+      color: var(--foreground);
+      max-width: 960px;
+    }
+
+    .hero-desc {
+      margin-top: 12px;
+      max-width: 860px;
+      font-size: 15px;
+      color: var(--muted);
+      line-height: 1.55;
+    }
+
+    .hero-desc strong {
+      color: var(--foreground);
+      font-weight: 650;
+    }
+
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 20px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 9px 15px;
+      border-radius: 9px;
+      font-size: 13px;
+      font-weight: 700;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elev);
+      color: var(--foreground);
+      transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease;
+    }
+
+    .btn:hover {
+      text-decoration: none;
+      border-color: var(--primary);
+      background: rgba(56, 189, 248, 0.1);
+      transform: translateY(-1px);
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, #0284c7, #0891b2);
+      border-color: rgba(56, 189, 248, 0.65);
+      color: #ffffff;
+    }
+
+    .btn-primary:hover {
+      background: linear-gradient(135deg, #0369a1, #0e7490);
+      border-color: var(--cyan);
+    }
+
+    .btn-accent {
+      border-color: rgba(34, 197, 94, 0.45);
+      background: rgba(34, 197, 94, 0.1);
+      color: #86efac;
+    }
+
+    .btn-accent:hover {
+      border-color: var(--success);
+      background: rgba(34, 197, 94, 0.18);
+    }
+
+    /* Quick-start Copyable Snippet Bar */
+    .quickstart {
+      margin-top: 20px;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .cmd-box {
+      background: rgba(15, 23, 42, 0.92);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .cmd-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .cmd-label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+    }
+
+    .copy-btn {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--primary);
+      background: rgba(56, 189, 248, 0.1);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      border-radius: 6px;
+      padding: 3px 9px;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .copy-btn:hover {
+      background: rgba(56, 189, 248, 0.2);
+      border-color: var(--cyan);
+    }
+
+    .copy-btn.copied {
+      color: var(--success);
+      background: rgba(34, 197, 94, 0.15);
+      border-color: rgba(34, 197, 94, 0.45);
+    }
+
+    .cmd-code {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: #e2e8f0;
+      background: rgba(2, 6, 23, 0.72);
+      border: 1px solid rgba(36, 48, 71, 0.7);
+      border-radius: 7px;
+      padding: 8px 10px;
+      overflow-x: auto;
+      white-space: nowrap;
+      scrollbar-width: thin;
+    }
+
+    .cmd-code .prompt {
+      color: var(--cyan);
+      user-select: none;
+      margin-right: 6px;
+    }
+
+    /* Main Content Stack */
+    main {
+      padding: 8px 0 48px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    /* Hardware Context Strip */
+    .hw-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 16px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      background: rgba(17, 24, 39, 0.78);
+      border: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+
+    .hw-strip strong {
+      color: var(--foreground);
+    }
+
+    /* KPI Grid */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .kpi {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-top: 2.5px solid var(--kpi-accent, var(--cyan));
+      border-radius: var(--radius);
+      padding: 13px 14px;
+      min-width: 0;
+    }
+
+    .kpi-label {
+      font-size: 10.5px;
+      font-weight: 750;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .kpi-val {
+      font-family: var(--font-mono);
+      font-size: 22px;
+      font-weight: 800;
+      color: var(--foreground);
+      font-variant-numeric: tabular-nums;
+      margin-top: 4px;
+      line-height: 1.15;
+    }
+
+    .kpi-sub {
+      font-size: 11.5px;
+      color: var(--muted);
+      margin-top: 5px;
+      line-height: 1.35;
+    }
+
+    /* Cards & Grids */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .card-title {
+      font-size: 16px;
+      font-weight: 780;
+      letter-spacing: -0.015em;
+      color: var(--foreground);
+      line-height: 1.25;
+    }
+
+    .card-sub {
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-top: 3px;
+    }
+
+    .card-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .badge {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 4px 9px;
+      border-radius: 6px;
+      white-space: nowrap;
+    }
+
+    .badge-success {
+      color: var(--success);
+      background: rgba(34, 197, 94, 0.13);
+      border: 1px solid rgba(34, 197, 94, 0.35);
+    }
+
+    .badge-cyan {
+      color: var(--cyan);
+      background: rgba(34, 211, 238, 0.13);
+      border: 1px solid rgba(34, 211, 238, 0.35);
+    }
+
+    .badge-violet {
+      color: var(--violet);
+      background: rgba(167, 139, 250, 0.14);
+      border: 1px solid rgba(167, 139, 250, 0.38);
+    }
+
+    .badge-amber {
+      color: var(--warning);
+      background: rgba(245, 158, 11, 0.14);
+      border: 1px solid rgba(245, 158, 11, 0.38);
+    }
+
+    /* Segmented Tabs & View Toggle */
+    .seg {
+      display: inline-flex;
+      align-items: center;
+      background: rgba(2, 6, 23, 0.65);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 2px;
+      gap: 2px;
+    }
+
+    .seg button {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 4px 9px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .seg button:hover {
+      color: var(--foreground);
+    }
+
+    .seg button.active {
+      background: rgba(56, 189, 248, 0.18);
+      color: var(--primary);
+    }
+
+    .view-toggle {
+      display: none;
+    }
+
+    body.charts-ready .view-toggle {
+      display: inline-flex;
+    }
+
+    /* Chart Container + Offline Graceful Fallback */
+    .chart-shell {
+      position: relative;
+      width: 100%;
+    }
+
+    .chart-canvas-wrap {
+      display: none;
+      position: relative;
+      width: 100%;
+      height: 290px;
+    }
+
+    .chart-canvas-wrap.tall {
+      height: 340px;
+    }
+
+    .chart-canvas-wrap.compact {
+      height: 265px;
+    }
+
+    body.charts-ready .chart-shell:not([data-view="table"]) .chart-canvas-wrap {
+      display: block;
+    }
+
+    body.charts-ready .chart-shell:not([data-view="table"]) .chart-fallback {
+      display: none;
+    }
+
+    .fallback-note {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--warning);
+      margin-bottom: 8px;
+      display: block;
+    }
+
+    body.charts-ready .fallback-note {
+      display: none;
+    }
+
+    /* Tables */
+    .table-scroll {
+      width: 100%;
+      overflow-x: auto;
+    }
+
+    table.data-table {
+      width: 100%;
+      border-collapse: separate;
+      border-spacing: 0;
+      font-size: 12.5px;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      overflow: hidden;
+    }
+
+    table.data-table th {
+      text-align: left;
+      padding: 8px 11px;
+      font-size: 11px;
+      font-weight: 750;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      background: rgba(255, 255, 255, 0.035);
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+
+    table.data-table td {
+      padding: 8px 11px;
+      border-bottom: 1px solid rgba(36, 48, 71, 0.7);
+      color: var(--muted);
+      vertical-align: middle;
+    }
+
+    table.data-table tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    table.data-table td.strong,
+    table.data-table td strong {
+      color: var(--foreground);
+      font-weight: 650;
+    }
+
+    table.data-table td.num {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      color: var(--foreground);
+      white-space: nowrap;
+    }
+
+    table.data-table tr.row-highlight td {
+      background: rgba(34, 197, 94, 0.08);
+    }
+
+    table.data-table th.col-hero {
+      color: var(--primary);
+      background: rgba(56, 189, 248, 0.12);
+      border-left: 1px solid rgba(56, 189, 248, 0.3);
+      border-right: 1px solid rgba(56, 189, 248, 0.3);
+    }
+
+    table.data-table td.col-hero {
+      color: var(--foreground);
+      background: rgba(56, 189, 248, 0.06);
+      border-left: 1px solid rgba(56, 189, 248, 0.25);
+      border-right: 1px solid rgba(56, 189, 248, 0.25);
+    }
+
+    .tag {
+      display: inline-block;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 750;
+      padding: 1px 6px;
+      border-radius: 4px;
+      margin-right: 4px;
+    }
+
+    .tag-ok {
+      color: var(--success);
+      background: rgba(34, 197, 94, 0.14);
+      border: 1px solid rgba(34, 197, 94, 0.35);
+    }
+
+    .tag-cyan {
+      color: var(--cyan);
+      background: rgba(34, 211, 238, 0.14);
+      border: 1px solid rgba(34, 211, 238, 0.35);
+    }
+
+    .tag-warn {
+      color: var(--warning);
+      background: rgba(245, 158, 11, 0.14);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+    }
+
+    .tag-no {
+      color: var(--rose);
+      background: rgba(244, 63, 94, 0.14);
+      border: 1px solid rgba(244, 63, 94, 0.35);
+    }
+
+    /* Sub-metrics Strip inside Cards */
+    .mini-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .mini-grid.cols-2 {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .mini-grid.cols-4 {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+
+    .mini-stat {
+      background: var(--card-soft);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 10px 12px;
+      min-width: 0;
+    }
+
+    .mini-stat .k {
+      font-size: 10px;
+      font-weight: 750;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+
+    .mini-stat .v {
+      font-family: var(--font-mono);
+      font-size: 15px;
+      font-weight: 800;
+      color: var(--foreground);
+      font-variant-numeric: tabular-nums;
+      margin-top: 3px;
+    }
+
+    .mini-stat .s {
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .c-success { color: var(--success) !important; }
+    .c-cyan { color: var(--cyan) !important; }
+    .c-violet { color: var(--violet) !important; }
+    .c-amber { color: var(--warning) !important; }
+    .c-rose { color: var(--rose) !important; }
+
+    /* Verification Receipt Banner */
+    .receipt {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px 18px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      background: rgba(34, 197, 94, 0.08);
+      border: 1px solid rgba(34, 197, 94, 0.35);
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    .receipt-score {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .receipt-pill {
+      padding: 6px 11px;
+      border-radius: 8px;
+      background: rgba(34, 197, 94, 0.16);
+      border: 1px solid rgba(34, 197, 94, 0.45);
+      color: var(--success);
+      font-weight: 800;
+      font-size: 13px;
+    }
+
+    .receipt-items {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 16px;
+      color: var(--foreground);
+      font-size: 11.5px;
+    }
+
+    .card-foot {
+      padding-top: 10px;
+      border-top: 1px dashed var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 6px 14px;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border);
+      background: rgba(15, 23, 42, 0.55);
+      padding: 28px 0 40px;
+      margin-top: 16px;
+    }
+
+    .footer-grid {
+      display: grid;
+      grid-template-columns: 1.4fr 1fr;
+      gap: 20px;
+      align-items: start;
+    }
+
+    .footer-title {
+      font-size: 13px;
+      font-weight: 750;
+      color: var(--foreground);
+      margin-bottom: 6px;
+    }
+
+    .footer-text {
+      font-size: 12.5px;
+      color: var(--muted);
+      line-height: 1.6;
+    }
+
+    .footer-cta {
+      background: rgba(56, 189, 248, 0.08);
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+
+    .footer-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      margin-top: 14px;
+      font-size: 12px;
+      font-family: var(--font-mono);
+    }
+
+    /* Responsive Breakpoints */
+    @media (max-width: 960px) {
+      .kpi-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .grid-2,
+      .quickstart,
+      .footer-grid {
+        grid-template-columns: 1fr;
+      }
+      .mini-grid.cols-4 {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 600px) {
+      .container {
+        padding: 0 14px;
+      }
+      .hero {
+        padding-top: 24px;
+      }
+      .kpi-val {
+        font-size: 19px;
+      }
+      .mini-grid,
+      .mini-grid.cols-2,
+      .mini-grid.cols-4 {
+        grid-template-columns: 1fr;
+      }
+      .card {
+        padding: 15px 14px;
+      }
+      .chart-canvas-wrap {
+        height: 250px;
+      }
+      .chart-canvas-wrap.tall {
+        height: 310px;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- TOP BAR -->
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="#top">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span>minpeter/rocm-gfx803</span>
+        <span class="brand-tag">v2026.12.2</span>
+      </a>
+      <nav class="nav-links" aria-label="Dashboard sections">
+        <a href="#compute">ROCm 10.1 &amp; PyTorch 2.15</a>
+        <a href="#stt">Korean STT Bakeoff</a>
+        <a href="#blender">Blender 5.2 Cycles</a>
+        <a href="#hip3dgs">Native HIP 3DGS</a>
+        <a href="#matrix">Capability Matrix</a>
+      </nav>
+    </div>
+  </header>
+
+  <!-- HERO -->
+  <section id="top" class="hero">
+    <div class="container">
+      <div class="hero-meta">
+        <span class="pill pill-live"><span class="dot" aria-hidden="true"></span>100% Live-Verified · Radeon RX 570 8 GiB</span>
+        <span class="pill">ROCm 10.1 + PyTorch 2.15.0+gfx803</span>
+        <span class="pill">18/18 Host · 16/16 Container PASS · 0 VM Faults</span>
+      </div>
+
+      <h1>rocm-gfx803 — AMD Polaris (RX 470–590) Benchmarks &amp; Turnkey Stack</h1>
+
+      <p class="hero-desc">
+        End-to-end live measurements from a single <strong>AMD Radeon RX 570 8 GiB (<code>gfx803</code>, 32 CU, Wave64, 224 GB/s GDDR5)</strong>
+        running <strong>ROCm 10.1 + PyTorch 2.15.0+gfx803</strong> (native C++ <code>torch.topk</code>, restored <code>r800</code> addrlib <code>imageSupport=1</code>,
+        Triton Wave64 kernels, ONNX MIGraphX EP), <strong>Blender 5.2.2 LTS Cycles HIP COV4</strong>, and <strong>zero-PyTorch native HIP 3DGS / 2DGS v3</strong>.
+      </p>
+
+      <div class="cta-row">
+        <a class="btn btn-primary" href="https://github.com/minpeter/rocm-gfx803" target="_blank" rel="noopener noreferrer">
+          GitHub Repository
+        </a>
+        <a class="btn" href="https://github.com/minpeter/rocm-gfx803/releases/tag/v2026.12.2" target="_blank" rel="noopener noreferrer">
+          Release v2026.12.2
+        </a>
+        <a class="btn" href="https://github.com/minpeter/rocm-gfx803/pkgs/container/rocm-gfx803" target="_blank" rel="noopener noreferrer">
+          GHCR Packages
+        </a>
+        <a class="btn btn-accent" href="https://github.com/minpeter/rocm-gfx803/issues/new?template=hardware-report.yml" target="_blank" rel="noopener noreferrer">
+          Submit Hardware Report
+        </a>
+      </div>
+
+      <!-- QUICK-START COPYABLE SNIPPET BAR -->
+      <div class="quickstart" aria-label="Quick-start commands">
+        <div class="cmd-box">
+          <div class="cmd-head">
+            <span class="cmd-label">Zero-Clone Rust CLI + Hardware Report</span>
+            <button type="button" class="copy-btn" data-copy="curl -fsSL https://raw.githubusercontent.com/minpeter/rocm-gfx803/main/cli/install.sh | sh && gfx803 report">Copy</button>
+          </div>
+          <div class="cmd-code"><span class="prompt">$</span>curl -fsSL https://raw.githubusercontent.com/minpeter/rocm-gfx803/main/cli/install.sh | sh &amp;&amp; gfx803 report</div>
+        </div>
+
+        <div class="cmd-box">
+          <div class="cmd-head">
+            <span class="cmd-label">Turnkey PyTorch 2.15.0+gfx803 Container (GHCR)</span>
+            <button type="button" class="copy-btn" data-copy="docker pull ghcr.io/minpeter/rocm-gfx803:pytorch2.15">Copy</button>
+          </div>
+          <div class="cmd-code"><span class="prompt">$</span>docker pull ghcr.io/minpeter/rocm-gfx803:pytorch2.15</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- MAIN CONTENT -->
+  <main class="container">
+
+    <!-- HARDWARE PROVENANCE BAR -->
+    <div class="hw-strip">
+      <span><strong>Testbed:</strong> AMD Radeon RX 570 8 GiB (<code>gfx803</code>, 32 CU, Wave64, 1750 MHz MCLK, 224 GB/s) · Ubuntu 26.04.1 LTS · Linux <code>7.0.0-44-generic</code> · Proxmox VE 9.3 VFIO</span>
+      <span class="c-success"><strong>0 AMDGPU VM Faults</strong> · <code>imageSupport=1</code></span>
+    </div>
+
+    <!-- TOP VERIFIED KPI CARDS -->
+    <section class="kpi-grid" aria-label="Headline live RX 570 metrics">
+      <div class="kpi" style="--kpi-accent: var(--cyan);">
+        <div class="kpi-label">FP16 HGEMM · H2D Copy</div>
+        <div class="kpi-val">2.90 TFLOPS</div>
+        <div class="kpi-sub">5.93 ms · H2D 10.53 GB/s (Linux 7.0)</div>
+      </div>
+
+      <div class="kpi" style="--kpi-accent: var(--warning);">
+        <div class="kpi-label">Triton Wave64 Bandwidth</div>
+        <div class="kpi-val">177.8 GB/s</div>
+        <div class="kpi-sub">Fused RMSNorm (~79% BW) · ~199 GB/s flash-decode</div>
+      </div>
+
+      <div class="kpi" style="--kpi-accent: var(--primary);">
+        <div class="kpi-label">Transformer Top-k Decode</div>
+        <div class="kpi-val">96.9 tok/s</div>
+        <div class="kpi-sub">PyTorch 2.15 native C++ topk (vs 92.6 in 2.14)</div>
+      </div>
+
+      <div class="kpi" style="--kpi-accent: var(--success);">
+        <div class="kpi-label">Korean STT #1 CER</div>
+        <div class="kpi-val">2.08%</div>
+        <div class="kpi-sub">Qwen3-ASR-1.7B · 14.3–15.4× RT @ B=8</div>
+      </div>
+
+      <div class="kpi" style="--kpi-accent: var(--cyan);">
+        <div class="kpi-label">Blender 5.2 Cycles HIP</div>
+        <div class="kpi-val">2.53× / 2.26×</div>
+        <div class="kpi-sub">13.03s 540p · 36.05s 1080p+OIDN · 52.5s caustics</div>
+      </div>
+
+      <div class="kpi" style="--kpi-accent: var(--violet);">
+        <div class="kpi-label">Native HIP 2DGS v3</div>
+        <div class="kpi-val">29.181 dB</div>
+        <div class="kpi-sub">&lt;760 MiB VRAM · 9.41 it/s · 6.028 MiB SPZ</div>
+      </div>
+
+      <div class="kpi" style="--kpi-accent: var(--warning);">
+        <div class="kpi-label">W8A8 INT8 &amp; ONNX MIGraphX</div>
+        <div class="kpi-val">1.51 TOPS</div>
+        <div class="kpi-sub">MIGraphX 0.370 ms/batch (0 CPU fallback)</div>
+      </div>
+
+      <div class="kpi" style="--kpi-accent: var(--success);">
+        <div class="kpi-label">Live Verification Suite</div>
+        <div class="kpi-val">18/18 · 16/16</div>
+        <div class="kpi-sub">Host &amp; in-container PASS · 0 AMDGPU VM faults</div>
+      </div>
+    </section>
+
+    <!-- SECTION 1: ROCM 10.1 + PYTORCH 2.15.0+GFX803 LIVE METRICS -->
+    <section id="compute" class="grid-2" aria-label="ROCm 10.1 and PyTorch 2.15 live metrics">
+
+      <!-- CHART 1A: COMPUTE & BANDWIDTH -->
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">1. ROCm 10.1 + PyTorch 2.15 Compute &amp; Bandwidth</h2>
+            <p class="card-sub">Live RX 570 8 GiB throughput (rocBLAS FP16/INT8/FP32, Triton Wave64, Linux 7.0 H2D)</p>
+          </div>
+          <div class="card-controls">
+            <div class="seg" role="tablist" aria-label="Compute chart view">
+              <button type="button" class="active" data-compute-mode="bandwidth">Bandwidth (GB/s)</button>
+              <button type="button" class="compute-tab" data-compute-mode="compute">Compute (TFLOPS / TOPS)</button>
+            </div>
+            <div class="seg view-toggle" data-toggle-target="shell-compute">
+              <button type="button" class="active" data-set-view="chart">Chart</button>
+              <button type="button" data-set-view="table">Table</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="chart-shell" id="shell-compute">
+          <div class="chart-canvas-wrap compact">
+            <canvas id="chart-compute" aria-label="ROCm 10.1 and PyTorch 2.15 compute and bandwidth chart"></canvas>
+          </div>
+          <div class="chart-fallback">
+            <span class="fallback-note">Showing tabular benchmark data (interactive Chart.js loads automatically when online).</span>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Benchmark</th>
+                    <th>Measured Value</th>
+                    <th>Detail / Notes</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr class="row-highlight">
+                    <td class="strong">FP16 HGEMM (PyTorch 2.15)</td>
+                    <td class="num c-cyan">2.90 TFLOPS</td>
+                    <td>5.93 ms · rocBLAS live on RX 570</td>
+                  </tr>
+                  <tr>
+                    <td class="strong">W8A8 INT8 (<code>torch._int_mm</code>)</td>
+                    <td class="num c-amber">1.51 TOPS</td>
+                    <td>0.18 ms · exact <code>int32</code> match vs CPU</td>
+                  </tr>
+                  <tr>
+                    <td class="strong">FP32 SGEMM (rocBLAS shim)</td>
+                    <td class="num">1.30 TFLOPS</td>
+                    <td>4096² matmul baseline</td>
+                  </tr>
+                  <tr>
+                    <td class="strong">Triton Wave64 Flash-Decode</td>
+                    <td class="num c-success">~199 GB/s</td>
+                    <td>88.8% of 224 GB/s GDDR5 peak</td>
+                  </tr>
+                  <tr>
+                    <td class="strong">Triton Wave64 Fused RMSNorm</td>
+                    <td class="num c-amber">177.8 GB/s</td>
+                    <td>~79% peak DRAM BW (<code>0.212 ms</code>, <code>4096×1536</code> FP16)</td>
+                  </tr>
+                  <tr>
+                    <td class="strong">Host-to-Device (H2D) Copy</td>
+                    <td class="num c-cyan">10.53 GB/s</td>
+                    <td>Linux 7.0 native staged copy (<code>GPU_PINNED_MIN_XFER_SIZE=0</code>)</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="mini-grid cols-2">
+          <div class="mini-stat">
+            <div class="k">FP16 HGEMM · H2D</div>
+            <div class="v c-cyan">2.90 TF · 10.53 GB/s</div>
+            <div class="s">5.93 ms GEMM · Linux 7.0 H2D hang fixed</div>
+          </div>
+          <div class="mini-stat">
+            <div class="k">W8A8 INT8 · MIGraphX</div>
+            <div class="v c-amber">1.51 TOPS · 0.370 ms</div>
+            <div class="s">ONNX MIGraphX EP: 51 GPU nodes, 0 CPU fallback</div>
+          </div>
+        </div>
+
+        <div class="card-foot">
+          <span>GDDR5 theoretical ceiling: 224 GB/s (1750 MHz MCLK, 256-bit bus)</span>
+          <code>examples/03..06 · rocm/verify-gfx803.sh</code>
+        </div>
+      </article>
+
+      <!-- CHART 1B: PYTORCH 2.15 VS 2.14 + LONG-CONTEXT SDPA -->
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">2. PyTorch 2.15.0+gfx803 vs 2.14 Live Delta</h2>
+            <p class="card-sub">Native C++ <code>torch.topk</code> decode throughput &amp; <code>seq_len=8192</code> FP16 SDPA latency</p>
+          </div>
+          <div class="card-controls">
+            <div class="seg" role="tablist" aria-label="PyTorch comparison metric">
+              <button type="button" class="active" data-pt-mode="decode">Top-k Decode (tok/s ↑)</button>
+              <button type="button" data-pt-mode="sdpa">SDPA seq=8192 (ms ↓)</button>
+            </div>
+            <div class="seg view-toggle" data-toggle-target="shell-pt">
+              <button type="button" class="active" data-set-view="chart">Chart</button>
+              <button type="button" data-set-view="table">Table</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="chart-shell" id="shell-pt">
+          <div class="chart-canvas-wrap compact">
+            <canvas id="chart-pt" aria-label="PyTorch 2.15 versus 2.14 decode and SDPA comparison"></canvas>
+          </div>
+          <div class="chart-fallback">
+            <span class="fallback-note">Showing tabular benchmark data (interactive Chart.js loads automatically when online).</span>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Workload</th>
+                    <th>PyTorch 2.14</th>
+                    <th>PyTorch 2.15.0+gfx803</th>
+                    <th>Delta / Notes</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr class="row-highlight">
+                    <td class="strong">Transformer top-k decode</td>
+                    <td class="num">92.6 tok/s</td>
+                    <td class="num c-success">96.9 tok/s</td>
+                    <td>+4.6% · Native C++ <code>topk</code> (no Python override)</td>
+                  </tr>
+                  <tr>
+                    <td class="strong"><code>seq_len=8192</code> FP16 SDPA</td>
+                    <td class="num">555.8 ms (610 MiB)</td>
+                    <td class="num c-cyan">525.0 ms (642 MiB)</td>
+                    <td>5.5% faster · zero OOM / 0 VM faults</td>
+                  </tr>
+                  <tr>
+                    <td class="strong">W8A8 INT8 (<code>_int_mm</code>)</td>
+                    <td class="num">1.51 TOPS</td>
+                    <td class="num">1.48 TOPS</td>
+                    <td>0.18 ms · bit-exact <code>int32</code> vs CPU</td>
+                  </tr>
+                  <tr>
+                    <td class="strong">ONNX MIGraphX EP</td>
+                    <td class="num c-amber">0.370 ms/batch</td>
+                    <td class="num">— (ORT in <code>/opt/venv</code>)</td>
+                    <td>51 GPU nodes · 0 CPU fallback</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="receipt" aria-label="Live verification receipt">
+          <div class="receipt-score">
+            <span class="receipt-pill">18/18 HOST · 16/16 CONTAINER</span>
+          </div>
+          <div class="receipt-items">
+            <span>✓ 0 AMDGPU VM faults</span>
+            <span>✓ <code>r800 imageSupport=1</code></span>
+            <span>✓ <code>seq=8192</code> SDPA 525 ms (642 MiB)</span>
+          </div>
+        </div>
+
+        <div class="card-foot">
+          <span>Bit-identical token IDs across 2.14 (<code>gfx803_ops</code>) &amp; 2.15 (native C++ <code>topk</code>)</span>
+          <code>examples/02_transformer_topk_decode.py · examples/06_stress_stability_suite.py</code>
+        </div>
+      </article>
+    </section>
+
+    <!-- SECTION 2: KOREAN STT 17-MODEL BAKEOFF -->
+    <section id="stt" aria-label="Korean STT 17-Model Bakeoff">
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">3. Korean STT 17-Model Bakeoff — CER (%) &amp; Realtime Speed on RX 570 8 GiB</h2>
+            <p class="card-sub">300s 16 kHz lecture (1,635 chars, 15×20s chunks) · Fair <code>bs=1</code> single-stream + production <code>B=8</code> Triton Wave64 flash-decode (~199 GB/s) · 0 OOMs across all 17 models</p>
+          </div>
+          <div class="card-controls">
+            <span class="badge badge-success">#1 Qwen3-ASR-1.7B: 2.08% CER · 14.3–15.4× RT @ B=8</span>
+            <div class="seg" role="tablist" aria-label="STT chart mode">
+              <button type="button" class="active" data-stt-mode="cer">CER % ↓</button>
+              <button type="button" data-stt-mode="speed">Speed ×RT ↑</button>
+              <button type="button" data-stt-mode="scatter">Accuracy vs Speed</button>
+            </div>
+            <div class="seg view-toggle" data-toggle-target="shell-stt">
+              <button type="button" class="active" data-set-view="chart">Chart</button>
+              <button type="button" data-set-view="table">Table</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="chart-shell" id="shell-stt">
+          <div class="chart-canvas-wrap tall">
+            <canvas id="chart-stt" aria-label="Korean STT 17-model bakeoff chart"></canvas>
+          </div>
+          <div class="chart-fallback">
+            <span class="fallback-note">Showing tabular benchmark data (interactive Chart.js loads automatically when online).</span>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Rank</th>
+                    <th>Model</th>
+                    <th>CER % ↓</th>
+                    <th>bs=1 Speed ×RT ↑</th>
+                    <th>Production / Notes</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr class="row-highlight">
+                    <td class="num c-success">#1 ★</td>
+                    <td class="strong"><code>qwen3_asr_1.7b_ko</code> (Qwen3-ASR-1.7B)</td>
+                    <td class="num c-success">2.08%</td>
+                    <td class="num c-cyan">4.38×</td>
+                    <td><strong>14.3–15.4× RT @ B=8</strong> · ~199 GB/s Triton flash-decode · 6.08–6.47 GiB DRM</td>
+                  </tr>
+                  <tr>
+                    <td class="num">#2</td>
+                    <td class="strong"><code>Qwen3-ASR-1.7B</code> (base)</td>
+                    <td class="num">4.34%</td>
+                    <td class="num">4.32×</td>
+                    <td>Triton Wave64 FP16 engine</td>
+                  </tr>
+                  <tr>
+                    <td class="num">#3</td>
+                    <td><code>whisper-medium-komixv2</code></td>
+                    <td class="num">4.53%</td>
+                    <td class="num">1.16×</td>
+                    <td>Barely realtime single-stream</td>
+                  </tr>
+                  <tr>
+                    <td class="num">#4</td>
+                    <td><code>whisper-small-komixv2</code></td>
+                    <td class="num">4.95%</td>
+                    <td class="num">2.92×</td>
+                    <td>Compact Korean Whisper fine-tune</td>
+                  </tr>
+                  <tr>
+                    <td class="num">#5</td>
+                    <td><code>BuzzASR-korean</code></td>
+                    <td class="num">5.02%</td>
+                    <td class="num c-rose">0.71× (&lt;RT)</td>
+                    <td>Sub-realtime on RX 570</td>
+                  </tr>
+                  <tr>
+                    <td class="num">#8</td>
+                    <td><code>nemotron-3.5-asr-0.6b</code></td>
+                    <td class="num">6.79%</td>
+                    <td class="num c-violet">13.63×</td>
+                    <td>Fastest accurate CTC/RNNT single-stream</td>
+                  </tr>
+                  <tr>
+                    <td class="num">#9</td>
+                    <td><code>Qwen3-ASR-0.6B</code></td>
+                    <td class="num">6.91%</td>
+                    <td class="num">7.06×</td>
+                    <td>Lightweight Qwen3-ASR variant</td>
+                  </tr>
+                  <tr>
+                    <td class="num">#10</td>
+                    <td><code>whisper-large-v3</code></td>
+                    <td class="num">6.91%</td>
+                    <td class="num c-rose">0.70× (&lt;RT)</td>
+                    <td>Sub-realtime on RX 570</td>
+                  </tr>
+                  <tr>
+                    <td class="num">#11</td>
+                    <td><code>whisper-large-v3-turbo</code></td>
+                    <td class="num">8.07%</td>
+                    <td class="num">3.73×</td>
+                    <td>4-decoder-layer turbo variant</td>
+                  </tr>
+                  <tr>
+                    <td class="num">#13</td>
+                    <td><code>SenseVoiceSmall</code></td>
+                    <td class="num c-amber">10.28%</td>
+                    <td class="num c-amber">60.92×</td>
+                    <td>4.92s total for 300s audio (highest raw speed)</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="mini-grid cols-4">
+          <div class="mini-stat">
+            <div class="k">#1 Accuracy Leader</div>
+            <div class="v c-success">2.08% CER</div>
+            <div class="s">Halves error vs #2 base (4.34%)</div>
+          </div>
+          <div class="mini-stat">
+            <div class="k">Production Throughput</div>
+            <div class="v c-cyan">14.3–15.4× RT</div>
+            <div class="s">Batched <code>B=8</code> · 0 OOMs on 8 GiB</div>
+          </div>
+          <div class="mini-stat">
+            <div class="k">Triton Flash-Decode</div>
+            <div class="v c-amber">~199 GB/s</div>
+            <div class="s">88.8% GDDR5 peak · ~32× vs math SDPA</div>
+          </div>
+          <div class="mini-stat">
+            <div class="k">Bakeoff Coverage</div>
+            <div class="v">17 / 17 Fit</div>
+            <div class="s">All 17 runnable models pass without OOM</div>
+          </div>
+        </div>
+
+        <div class="card-foot">
+          <span>Custom Triton Wave64 FP16 GQA flash-decode + small-M GEMV kernels + unattended BACO reset recovery</span>
+          <code>asr/bakeoff/results.json · asr/README.md</code>
+        </div>
+      </article>
+    </section>
+
+    <!-- SECTION 3 & 4: BLENDER 5.2 CYCLES HIP + NATIVE HIP 3DGS / 2DGS -->
+    <section class="grid-2" aria-label="Blender 5.2 Cycles HIP and Native HIP 3DGS benchmarks">
+
+      <!-- PANEL 3: BLENDER 5.2.2 LTS CYCLES HIP COV4 -->
+      <article id="blender" class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">4. Blender 5.2.2 LTS Cycles HIP COV4 vs 24T CPU</h2>
+            <p class="card-sub">Render time in seconds ↓ (lower is better) · <code>-mcode-object-version=4</code> (256/84) eliminates LLVM 19 page-0 faults</p>
+          </div>
+          <div class="card-controls">
+            <span class="badge badge-cyan">2.53× / 2.26× vs 24T CPU*</span>
+            <div class="seg view-toggle" data-toggle-target="shell-blender">
+              <button type="button" class="active" data-set-view="chart">Chart</button>
+              <button type="button" data-set-view="table">Table</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="chart-shell" id="shell-blender">
+          <div class="chart-canvas-wrap">
+            <canvas id="chart-blender" aria-label="Blender 5.2.2 Cycles HIP COV4 versus 24T CPU render times"></canvas>
+          </div>
+          <div class="chart-fallback">
+            <span class="fallback-note">Showing tabular benchmark data (interactive Chart.js loads automatically when online).</span>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Scene</th>
+                    <th>RX 570 HIP COV4 ↓</th>
+                    <th>24T CPU* ↓</th>
+                    <th>Speedup &amp; Parity</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr class="row-highlight">
+                    <td class="strong">PBR + Glass + SSS (540p, 128 spp)</td>
+                    <td class="num c-cyan">13.03s</td>
+                    <td class="num">33.01s</td>
+                    <td><strong class="c-success">2.53×</strong> · MAE 0.002</td>
+                  </tr>
+                  <tr class="row-highlight">
+                    <td class="strong">PBR + Glass + SSS FHD (1080p, 64+OIDN)</td>
+                    <td class="num c-cyan">36.05s</td>
+                    <td class="num">81.31s</td>
+                    <td><strong class="c-success">2.26×</strong> · MAE 0.003</td>
+                  </tr>
+                  <tr>
+                    <td class="strong">Volume + AO + Bevel (540p, 64+OIDN)</td>
+                    <td class="num c-cyan">21.98s</td>
+                    <td class="num">34.68s</td>
+                    <td><strong>1.58×</strong> · MAE 0.405</td>
+                  </tr>
+                  <tr>
+                    <td class="strong">Optical Caustics + Thin-Film (1600×900, 176 spp)</td>
+                    <td class="num c-violet">52.5s</td>
+                    <td class="num">—</td>
+                    <td>Blender 5.2 showcase + OIDN</td>
+                  </tr>
+                  <tr>
+                    <td class="strong">Null-Scattering Vol + Portal (1600×900, 160 spp)</td>
+                    <td class="num c-violet">115.6s</td>
+                    <td class="num">—</td>
+                    <td>Blender 5.0+ unbiased volume</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="mini-grid">
+          <div class="mini-stat">
+            <div class="k">Optical Caustics</div>
+            <div class="v c-violet">52.5s</div>
+            <div class="s">1600×900 · 176 spp + Thin-Film + OIDN</div>
+          </div>
+          <div class="mini-stat">
+            <div class="k">Null-Scattering Vol</div>
+            <div class="v c-violet">115.6s</div>
+            <div class="s">1600×900 · 160 spp + Ray Portal</div>
+          </div>
+          <div class="mini-stat">
+            <div class="k">EEVEE 540p (64 TAA)</div>
+            <div class="v c-success">1.96s OpenGL</div>
+            <div class="s">1.28× faster vs Vulkan (2.51s)</div>
+          </div>
+        </div>
+
+        <div class="card-foot">
+          <span>*24T CPU measured under contention (3 bg renders); 0 page-0 faults · OIDN ROCm 7.1 isolated</span>
+          <code>blender/workstation-5.2/</code>
+        </div>
+      </article>
+
+      <!-- PANEL 4: ZERO-PYTORCH NATIVE HIP 3DGS / 2DGS V3 -->
+      <article id="hip3dgs" class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">5. Zero-PyTorch Native HIP 3DGS / 2DGS (v1 → v3)</h2>
+            <p class="card-sub">18-unseen ALCC-PSNR ↑ &amp; splat count (325 train views) · Wave64 <code>__shfl</code> reductions (64× fewer global atomics)</p>
+          </div>
+          <div class="card-controls">
+            <span class="badge badge-violet">&lt;760 MiB VRAM</span>
+            <div class="seg view-toggle" data-toggle-target="shell-3dgs">
+              <button type="button" class="active" data-set-view="chart">Chart</button>
+              <button type="button" data-set-view="table">Table</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="chart-shell" id="shell-3dgs">
+          <div class="chart-canvas-wrap">
+            <canvas id="chart-3dgs" aria-label="Zero-PyTorch Native HIP 3DGS and 2DGS evolution from v1 to v3"></canvas>
+          </div>
+          <div class="chart-fallback">
+            <span class="fallback-note">Showing tabular benchmark data (interactive Chart.js loads automatically when online).</span>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Iteration</th>
+                    <th>ALCC-PSNR ↑</th>
+                    <th>Splats</th>
+                    <th>Train Speed</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="strong">v1 Base (3DGS)</td>
+                    <td class="num">28.183 dB</td>
+                    <td class="num">290.4K</td>
+                    <td class="num">24.47 it/s</td>
+                  </tr>
+                  <tr>
+                    <td class="strong">v2 AbsGS</td>
+                    <td class="num">28.910 dB</td>
+                    <td class="num">416.5K</td>
+                    <td class="num">7.23 it/s</td>
+                  </tr>
+                  <tr class="row-highlight">
+                    <td class="strong">v3 2DGS + Hull Pruner ★</td>
+                    <td class="num c-success">29.181 dB</td>
+                    <td class="num c-violet">237.4K (-43.0%)</td>
+                    <td class="num c-cyan">9.41 it/s</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="mini-grid cols-4">
+          <div class="mini-stat">
+            <div class="k">ALCC-PSNR (v3)</div>
+            <div class="v c-success">29.181 dB</div>
+            <div class="s">18 unseen views · L1 0.0285</div>
+          </div>
+          <div class="mini-stat">
+            <div class="k">Peak VRAM</div>
+            <div class="v c-cyan">&lt;760 MiB</div>
+            <div class="s">Coexists w/ ASR on 8 GiB</div>
+          </div>
+          <div class="mini-stat">
+            <div class="k">SPZ Export</div>
+            <div class="v c-violet">6.028 MiB</div>
+            <div class="s">3.02 MiB SOG · 9.41 it/s</div>
+          </div>
+          <div class="mini-stat">
+            <div class="k">Dead Haze</div>
+            <div class="v c-amber">10.91%→0.09%</div>
+            <div class="s">Opacity &lt;0.05 pruned</div>
+          </div>
+        </div>
+
+        <div class="card-foot">
+          <span>Zero-PyTorch pure HIP C++ binary · 237,444 splats · 1.48 mm surfel / 0 radius-guard hits</span>
+          <code>3dgs-hip/benchmarks/ · 3dgs-hip/README.md</code>
+        </div>
+      </article>
+    </section>
+
+    <!-- SECTION 5: COMPLETE VERIFIED LEDGER & ECOSYSTEM CAPABILITY MATRIX -->
+    <section id="matrix" aria-label="2026 gfx803 Ecosystem Capability Comparison">
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">6. 2026 gfx803 Ecosystem Capability Matrix</h2>
+            <p class="card-sub">Turnkey improvements in <code>minpeter/rocm-gfx803</code> (<code>v2026.12.2</code>) built atop <code>Schaka/rocm-gfx803</code> upstream fixes</p>
+          </div>
+          <span class="badge badge-cyan">GHCR + Releases + Docker-Free Chroot</span>
+        </div>
+
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Dimension</th>
+                <th class="col-hero">minpeter/rocm-gfx803 (v2026.12.2) ★</th>
+                <th>Schaka/rocm-gfx803 (Upstream Base)</th>
+                <th>robertrosenbusch/gfx803_rocm</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="strong">ROCm &amp; PyTorch</td>
+                <td class="col-hero"><span class="tag tag-ok">DUAL</span><strong>Host ROCm 6.4.4 + ROCm 10.1 (PR #13)</strong>, <code>:latest</code> (PyTorch 2.14 + vLLM/ORT/MIGraphX) &amp; <code>:pytorch2.15</code> (<strong>PyTorch 2.15.0+gfx803</strong> native C++ <code>topk</code>), Linux 7.0 H2D fix</td>
+                <td><span class="tag tag-cyan">10.1</span>ROCm 10.1.0, PyTorch 2.14, Triton (4 patches), MIGraphX, ORT, vLLM (PyTorch 2.15 draft)</td>
+                <td><span class="tag tag-warn">6.4.0</span>ROCm 6.4.0 (Ubuntu 24.04), PyTorch 2.6.0 local build; no Triton / MIGraphX / ORT / vLLM</td>
+              </tr>
+              <tr>
+                <td class="strong"><code>imageSupport=1</code></td>
+                <td class="col-hero"><span class="tag tag-ok">YES</span><strong>Restored <code>r800</code> addrlib</strong> (<code>maxTex2D=16384</code>) via clean-room 3-file patch, prebuilt in GHCR &amp; Releases</td>
+                <td><span class="tag tag-no">NO</span><code>imageSupport=0</code> (<code>r800</code> addrlib removed in ROCm 7+)</td>
+                <td><span class="tag tag-warn">6.4</span>Stock ROCm 6.4.0 only (no ROCm 10.x <code>r800</code> patch)</td>
+              </tr>
+              <tr>
+                <td class="strong"><code>torch.topk</code> &amp; Ops</td>
+                <td class="col-hero"><span class="tag tag-ok">FIXED</span><strong>Native C++ <code>topk</code> in PyTorch 2.15</strong> (96.9 tok/s) + autoloaded <code>gfx803_ops</code> in 2.14 (92.6 tok/s), <code>deform_conv2d</code>, chunked FP16 SDPA</td>
+                <td><span class="tag tag-no">FAULT</span>Page-0 VM fault on <code>[2,4], k=2</code> (PR #8 open); no <code>deform_conv2d</code> / chunked SDPA</td>
+                <td><span class="tag tag-warn">STOCK</span>Stock PyTorch 2.6.0 + recompiled rocBLAS; no <code>gfx803_ops</code></td>
+              </tr>
+              <tr>
+                <td class="strong">CLI &amp; Packaging</td>
+                <td class="col-hero"><span class="tag tag-ok">1-CMD</span><strong>Zero-clone Rust <code>gfx803</code> CLI</strong> (<code>doctor</code>/<code>bench</code>/<code>report</code>), prebuilt GHCR + Releases, Docker-free <code>rocm-run</code>, 4× Compose apps</td>
+                <td><span class="tag tag-warn">OCI</span>Prebuilt GHCR OCI images (manual env vars; apps not packaged)</td>
+                <td><span class="tag tag-warn">DIY</span>Local Dockerfiles (~1–3h build, 40–50 GB disk): Ollama, ComfyUI, WhisperX</td>
+              </tr>
+              <tr>
+                <td class="strong">Workloads</td>
+                <td class="col-hero"><span class="tag tag-ok">ALL</span><strong>Blender 5.2 Cycles HIP COV4</strong>, <strong>Native HIP 3DGS/2DGS</strong> (&lt;760 MiB), <strong>Qwen3-ASR</strong> (2.08% CER), Vulkan LLM &amp; vLLM, shared macOS Tahoe + Android</td>
+                <td><span class="tag tag-warn">LLM</span>vLLM + <code>llama-cpp-gfx803</code> patch; bare-metal ASPM/VBIOS tools</td>
+                <td><span class="tag tag-warn">APPS</span>Ollama v0.9.0, llama.cpp HIP, WhisperX; kernel matrix notes</td>
+              </tr>
+              <tr>
+                <td class="strong">Verification</td>
+                <td class="col-hero"><span class="tag tag-ok">18/18</span><strong><code>verify-gfx803.sh --check-r800 --json</code></strong> (18/18 host &amp; 16/16 container PASS, 6 runnable examples, 0 VM faults)</td>
+                <td><span class="tag tag-warn">SUITES</span>Upstream runtime/compiler validation suites</td>
+                <td><span class="tag tag-no">MANUAL</span>Manual smoke tests</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="card-foot">
+          <span>Complementary downstream consumer of <a href="https://github.com/Schaka/rocm-gfx803" target="_blank" rel="noopener noreferrer">Schaka/rocm-gfx803</a> · MIT License</span>
+          <code>README.md · docs/GFX803_ENGINEERING_REFERENCE.md</code>
+        </div>
+      </article>
+    </section>
+
+  </main>
+
+  <!-- FOOTER -->
+  <footer>
+    <div class="container">
+      <div class="footer-grid">
+        <div>
+          <div class="footer-title">Hardware Provenance &amp; Test Methodology</div>
+          <p class="footer-text">
+            Every figure on this dashboard is 100% live-measured on a single <strong>AMD Radeon RX 570 8 GiB</strong>
+            (<code>gfx803</code>, Polaris 10, 32 CU, Wave64, 1750 MHz MCLK, 224 GB/s GDDR5) running
+            <strong>Ubuntu 26.04.1 LTS</strong>, <strong>Linux 7.0.0-44-generic</strong>, inside a
+            <strong>Proxmox VE 9.3 VFIO</strong> single-function <code>.0</code> passthrough guest (Threadripper PRO 3945WX host),
+            with <strong>0 AMDGPU VM faults</strong> across all suites.
+          </p>
+          <div class="footer-links">
+            <a href="https://github.com/minpeter/rocm-gfx803" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
+            <a href="https://github.com/minpeter/rocm-gfx803/releases/tag/v2026.12.2" target="_blank" rel="noopener noreferrer">Release v2026.12.2</a>
+            <a href="https://github.com/minpeter/rocm-gfx803/pkgs/container/rocm-gfx803" target="_blank" rel="noopener noreferrer">GHCR Packages</a>
+            <a href="https://github.com/minpeter/rocm-gfx803/issues/new?template=hardware-report.yml" target="_blank" rel="noopener noreferrer">Submit Hardware Report</a>
+          </div>
+        </div>
+
+        <div class="footer-cta">
+          <div class="footer-title">Have an RX 470, RX 480, RX 580, or RX 590?</div>
+          <p class="footer-text">
+            Help expand the live community Polaris matrix! Run <code>gfx803 report</code> on your bare-metal Linux or VFIO rig
+            and paste the generated summary into our Hardware Report form.
+          </p>
+          <div class="cta-row" style="margin-top: 12px;">
+            <a class="btn btn-accent" href="https://github.com/minpeter/rocm-gfx803/issues/new?template=hardware-report.yml" target="_blank" rel="noopener noreferrer">
+              Submit RX 470–590 Report
+            </a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Chart.js via jsDelivr CDN (graceful semantic table fallback if offline) -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" defer></script>
+  <script>
+    (function () {
+      'use strict';
+
+      /* Copy buttons */
+      document.querySelectorAll('.copy-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var text = btn.getAttribute('data-copy') || '';
+          var done = function () {
+            var orig = btn.textContent;
+            btn.textContent = 'Copied!';
+            btn.classList.add('copied');
+            window.setTimeout(function () {
+              btn.textContent = orig;
+              btn.classList.remove('copied');
+            }, 1600);
+          };
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(done, function () {
+              fallbackCopy(text, done);
+            });
+          } else {
+            fallbackCopy(text, done);
+          }
+        });
+      });
+
+      function fallbackCopy(text, cb) {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand('copy');
+          cb();
+        } catch (e) {
+          /* ignore */
+        }
+        document.body.removeChild(ta);
+      }
+
+      /* Chart/Table toggles */
+      document.querySelectorAll('.view-toggle').forEach(function (group) {
+        var targetId = group.getAttribute('data-toggle-target');
+        var shell = document.getElementById(targetId);
+        if (!shell) return;
+        group.querySelectorAll('button[data-set-view]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            var mode = btn.getAttribute('data-set-view');
+            shell.setAttribute('data-view', mode);
+            group.querySelectorAll('button').forEach(function (b) {
+              b.classList.toggle('active', b === btn);
+            });
+          });
+        });
+      });
+
+      /* Live-verified benchmark datasets */
+      var COLORS = {
+        text: '#f1f5f9',
+        muted: '#94a3b8',
+        grid: 'rgba(148, 163, 184, 0.14)',
+        cyan: '#22d3ee',
+        sky: '#38bdf8',
+        success: '#22c55e',
+        violet: '#a78bfa',
+        amber: '#f59e0b',
+        rose: '#f43f5e',
+        slate: 'rgba(148, 163, 184, 0.52)'
+      };
+
+      var sttData = [
+        { rank: '#1', label: '#1 qwen3_asr_1.7b_ko ★', cer: 2.08, speed1: 4.38, speedB8: 15.36, note: '14.3–15.4× RT @ B=8 · ~199 GB/s Triton flash-decode' },
+        { rank: '#2', label: '#2 Qwen3-ASR-1.7B', cer: 4.34, speed1: 4.32, speedB8: null, note: 'Base Qwen3-ASR-1.7B' },
+        { rank: '#3', label: '#3 whisper-med-komixv2', cer: 4.53, speed1: 1.16, speedB8: null, note: 'Whisper Medium Korean fine-tune' },
+        { rank: '#4', label: '#4 whisper-sm-komixv2', cer: 4.95, speed1: 2.92, speedB8: null, note: 'Whisper Small Korean fine-tune' },
+        { rank: '#5', label: '#5 BuzzASR-korean', cer: 5.02, speed1: 0.71, speedB8: null, note: 'Sub-realtime (<1.0× RT)' },
+        { rank: '#8', label: '#8 nemotron-3.5-0.6b', cer: 6.79, speed1: 13.63, speedB8: null, note: 'Fastest accurate single-stream' },
+        { rank: '#9', label: '#9 Qwen3-ASR-0.6B', cer: 6.91, speed1: 7.06, speedB8: null, note: 'Lightweight Qwen3-ASR' },
+        { rank: '#10', label: '#10 whisper-large-v3', cer: 6.91, speed1: 0.70, speedB8: null, note: 'Sub-realtime (<1.0× RT)' },
+        { rank: '#11', label: '#11 whisper-v3-turbo', cer: 8.07, speed1: 3.73, speedB8: null, note: 'Turbo 4-layer decoder' },
+        { rank: '#13', label: '#13 SenseVoiceSmall', cer: 10.28, speed1: 60.92, speedB8: null, note: '4.92s total for 300s audio' }
+      ];
+
+      var chartsInitialized = false;
+
+      function initCharts() {
+        if (chartsInitialized || typeof window.Chart === 'undefined') {
+          return;
+        }
+        chartsInitialized = true;
+        document.body.classList.add('charts-ready');
+
+        var Chart = window.Chart;
+        Chart.defaults.color = COLORS.muted;
+        Chart.defaults.font.family = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+        Chart.defaults.font.size = 11.5;
+
+        var tooltipTheme = {
+          backgroundColor: 'rgba(8, 13, 26, 0.96)',
+          titleColor: COLORS.text,
+          bodyColor: '#e2e8f0',
+          borderColor: '#334566',
+          borderWidth: 1,
+          padding: 10,
+          cornerRadius: 8
+        };
+
+        /* 1. Compute & Bandwidth Chart */
+        var computeCtx = document.getElementById('chart-compute');
+        var computeChart = null;
+        function renderComputeChart(mode) {
+          if (computeChart) computeChart.destroy();
+          var isBw = mode === 'bandwidth';
+          var labels = isBw
+            ? ['GDDR5 Theoretical Peak', 'Triton Flash-Decode (ASR)', 'Triton Fused RMSNorm', 'PCIe H2D Staged Copy']
+            : ['FP16 HGEMM (PyTorch 2.15)', 'W8A8 INT8 (_int_mm)', 'FP32 SGEMM (rocBLAS)', 'Triton tl.dot (no MFMA)'];
+          var values = isBw
+            ? [224.0, 199.0, 177.8, 10.53]
+            : [2.90, 1.51, 1.30, 0.17];
+          var bg = isBw
+            ? ['rgba(148,163,184,0.35)', 'rgba(34,197,94,0.82)', 'rgba(245,158,11,0.82)', 'rgba(34,211,238,0.82)']
+            : ['rgba(34,211,238,0.85)', 'rgba(245,158,11,0.85)', 'rgba(56,189,248,0.75)', 'rgba(244,63,94,0.8)'];
+          var notes = isBw
+            ? ['RX 570 256-bit @ 1750 MHz', '~88.8% of peak DRAM BW', '~79.4% peak BW (0.212 ms)', 'Linux 7.0 native H2D (0 hang)']
+            : ['5.93 ms · live PyTorch 2.15', '0.18 ms · exact int32 vs CPU', '4096² matmul via shim', 'Polaris has no MFMA'];
+
+          computeChart = new Chart(computeCtx, {
+            type: 'bar',
+            data: {
+              labels: labels,
+              datasets: [{
+                label: isBw ? 'Bandwidth (GB/s)' : 'Throughput (TFLOPS / TOPS)',
+                data: values,
+                backgroundColor: bg,
+                borderRadius: 6,
+                barThickness: 26
+              }]
+            },
+            options: {
+              indexAxis: 'y',
+              responsive: true,
+              maintainAspectRatio: false,
+              plugins: {
+                legend: { display: false },
+                tooltip: Object.assign({}, tooltipTheme, {
+                  callbacks: {
+                    label: function (ctx) {
+                      var unit = isBw ? ' GB/s' : (ctx.dataIndex === 1 ? ' TOPS' : ' TFLOPS');
+                      return ' ' + ctx.parsed.x + unit + ' — ' + notes[ctx.dataIndex];
+                    }
+                  }
+                })
+              },
+              scales: {
+                x: {
+                  beginAtZero: true,
+                  suggestedMax: isBw ? 240 : 3.2,
+                  grid: { color: COLORS.grid },
+                  title: {
+                    display: true,
+                    text: isBw ? 'Effective Bandwidth (GB/s ↑)' : 'Compute Throughput (TFLOPS / TOPS ↑)',
+                    color: COLORS.muted
+                  }
+                },
+                y: {
+                  grid: { display: false },
+                  ticks: { color: COLORS.text, font: { weight: '600' } }
+                }
+              }
+            }
+          });
+        }
+
+        renderComputeChart('bandwidth');
+        document.querySelectorAll('button[data-compute-mode]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            document.querySelectorAll('button[data-compute-mode]').forEach(function (b) {
+              b.classList.toggle('active', b === btn);
+            });
+            renderComputeChart(btn.getAttribute('data-compute-mode'));
+          });
+        });
+
+        /* 2. PyTorch 2.15 vs 2.14 Delta Chart */
+        var ptCtx = document.getElementById('chart-pt');
+        var ptChart = null;
+        function renderPtChart(mode) {
+          if (ptChart) ptChart.destroy();
+          var isDecode = mode === 'decode';
+          ptChart = new Chart(ptCtx, {
+            type: 'bar',
+            data: {
+              labels: isDecode
+                ? [['PyTorch 2.14', '(gfx803_ops topk)'], ['PyTorch 2.15.0+gfx803', '(Native C++ topk)']]
+                : [['PyTorch 2.14', '(610 MiB peak)'], ['PyTorch 2.15.0+gfx803', '(642 MiB peak)']],
+              datasets: [{
+                label: isDecode ? 'Decode Speed (tok/s ↑)' : 'seq_len=8192 FP16 SDPA (ms ↓)',
+                data: isDecode ? [92.6, 96.9] : [555.8, 525.0],
+                backgroundColor: isDecode
+                  ? ['rgba(56,189,248,0.65)', 'rgba(34,197,94,0.85)']
+                  : ['rgba(148,163,184,0.55)', 'rgba(34,211,238,0.85)'],
+                borderRadius: 7,
+                barThickness: 48
+              }]
+            },
+            options: {
+              responsive: true,
+              maintainAspectRatio: false,
+              plugins: {
+                legend: { display: false },
+                tooltip: Object.assign({}, tooltipTheme, {
+                  callbacks: {
+                    label: function (ctx) {
+                      if (isDecode) {
+                        var extra = ctx.dataIndex === 1 ? ' (+4.6%, native C++ aten::topk)' : ' (via gfx803_ops autoload)';
+                        return ' ' + ctx.parsed.y.toFixed(1) + ' tok/s' + extra;
+                      }
+                      var mem = ctx.dataIndex === 1 ? ' (642 MiB peak, -5.5% latency)' : ' (610 MiB peak)';
+                      return ' ' + ctx.parsed.y.toFixed(1) + ' ms' + mem;
+                    }
+                  }
+                })
+              },
+              scales: {
+                y: {
+                  beginAtZero: true,
+                  suggestedMax: isDecode ? 115 : 620,
+                  grid: { color: COLORS.grid },
+                  title: {
+                    display: true,
+                    text: isDecode ? 'Throughput (tok/s — higher is better)' : 'Latency (ms — lower is better)',
+                    color: COLORS.muted
+                  }
+                },
+                x: {
+                  grid: { display: false },
+                  ticks: { color: COLORS.text, font: { weight: '600' } }
+                }
+              }
+            }
+          });
+        }
+
+        renderPtChart('decode');
+        document.querySelectorAll('button[data-pt-mode]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            document.querySelectorAll('button[data-pt-mode]').forEach(function (b) {
+              b.classList.toggle('active', b === btn);
+            });
+            renderPtChart(btn.getAttribute('data-pt-mode'));
+          });
+        });
+
+        /* 3. Korean STT 17-Model Bakeoff Chart */
+        var sttCtx = document.getElementById('chart-stt');
+        var sttChart = null;
+        function renderSttChart(mode) {
+          if (sttChart) sttChart.destroy();
+          if (mode === 'cer') {
+            sttChart = new Chart(sttCtx, {
+              type: 'bar',
+              data: {
+                labels: sttData.map(function (d) { return d.label; }),
+                datasets: [{
+                  label: 'CER % (lower is better)',
+                  data: sttData.map(function (d) { return d.cer; }),
+                  backgroundColor: sttData.map(function (d, idx) {
+                    if (idx === 0) return COLORS.success;
+                    if (idx === 1 || idx === 6) return 'rgba(34,211,238,0.78)';
+                    if (idx === 5) return 'rgba(167,139,250,0.8)';
+                    if (idx === 9) return 'rgba(245,158,11,0.8)';
+                    return COLORS.slate;
+                  }),
+                  borderRadius: 5,
+                  barThickness: 18
+                }]
+              },
+              options: {
+                indexAxis: 'y',
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                  legend: { display: false },
+                  tooltip: Object.assign({}, tooltipTheme, {
+                    callbacks: {
+                      label: function (ctx) {
+                        var item = sttData[ctx.dataIndex];
+                        return [
+                          ' CER: ' + item.cer.toFixed(2) + '%',
+                          ' bs=1 Speed: ' + item.speed1.toFixed(2) + '× RT',
+                          ' ' + item.note
+                        ];
+                      }
+                    }
+                  })
+                },
+                scales: {
+                  x: {
+                    beginAtZero: true,
+                    suggestedMax: 12,
+                    grid: { color: COLORS.grid },
+                    title: { display: true, text: 'Character Error Rate — CER % ↓ (lower is better)', color: COLORS.muted }
+                  },
+                  y: {
+                    grid: { display: false },
+                    ticks: { color: COLORS.text, font: { size: 11 } }
+                  }
+                }
+              }
+            });
+          } else if (mode === 'speed') {
+            sttChart = new Chart(sttCtx, {
+              type: 'bar',
+              data: {
+                labels: sttData.map(function (d) { return d.label; }),
+                datasets: [
+                  {
+                    label: 'bs=1 Fair Single-Stream (×RT)',
+                    data: sttData.map(function (d) { return d.speed1; }),
+                    backgroundColor: sttData.map(function (d) {
+                      if (d.speed1 < 1.0) return 'rgba(244,63,94,0.85)';
+                      if (d.rank === '#1') return COLORS.cyan;
+                      if (d.rank === '#8') return 'rgba(167,139,250,0.85)';
+                      if (d.rank === '#13') return 'rgba(245,158,11,0.85)';
+                      return COLORS.slate;
+                    }),
+                    borderRadius: 5,
+                    barThickness: 14
+                  },
+                  {
+                    label: 'Prod Batched B=8 Triton Flash-Decode (×RT)',
+                    data: sttData.map(function (d) { return d.speedB8; }),
+                    backgroundColor: 'rgba(34,197,94,0.85)',
+                    borderRadius: 5,
+                    barThickness: 14
+                  }
+                ]
+              },
+              options: {
+                indexAxis: 'y',
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                  legend: { position: 'top', labels: { color: COLORS.text, boxWidth: 12 } },
+                  tooltip: Object.assign({}, tooltipTheme, {
+                    callbacks: {
+                      label: function (ctx) {
+                        var v = ctx.parsed.x;
+                        if (v == null) return '';
+                        return ' ' + ctx.dataset.label + ': ' + v.toFixed(2) + '× RT';
+                      }
+                    }
+                  })
+                },
+                scales: {
+                  x: {
+                    type: 'logarithmic',
+                    min: 0.5,
+                    max: 80,
+                    grid: { color: COLORS.grid },
+                    title: { display: true, text: 'Realtime Factor — ×RT ↑ (log scale; >1.0× = faster than realtime)', color: COLORS.muted },
+                    ticks: {
+                      callback: function (v) {
+                        if ([0.5, 1, 2, 5, 10, 20, 60].indexOf(v) !== -1) return v + '×';
+                        return '';
+                      }
+                    }
+                  },
+                  y: {
+                    grid: { display: false },
+                    ticks: { color: COLORS.text, font: { size: 11 } }
+                  }
+                }
+              }
+            });
+          } else {
+            sttChart = new Chart(sttCtx, {
+              type: 'scatter',
+              data: {
+                datasets: [
+                  {
+                    label: '#1 qwen3_asr_1.7b_ko (Prod B=8)',
+                    data: [{ x: 15.36, y: 2.08, name: '#1 qwen3_asr_1.7b_ko (B=8: 14.3–15.4× RT)' }],
+                    backgroundColor: COLORS.success,
+                    pointRadius: 9,
+                    pointHoverRadius: 11
+                  },
+                  {
+                    label: 'bs=1 Bakeoff Models',
+                    data: sttData.map(function (d) {
+                      return { x: d.speed1, y: d.cer, name: d.label + ' (' + d.speed1 + '× RT, ' + d.cer + '% CER)' };
+                    }),
+                    backgroundColor: sttData.map(function (d, idx) {
+                      if (idx === 0) return COLORS.cyan;
+                      if (d.speed1 < 1.0) return COLORS.rose;
+                      if (d.rank === '#8') return COLORS.violet;
+                      if (d.rank === '#13') return COLORS.amber;
+                      return '#94a3b8';
+                    }),
+                    pointRadius: 6,
+                    pointHoverRadius: 8
+                  }
+                ]
+              },
+              options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                  legend: { position: 'top', labels: { color: COLORS.text, boxWidth: 12 } },
+                  tooltip: Object.assign({}, tooltipTheme, {
+                    callbacks: {
+                      label: function (ctx) {
+                        return ' ' + ctx.raw.name;
+                      }
+                    }
+                  })
+                },
+                scales: {
+                  x: {
+                    type: 'logarithmic',
+                    min: 0.5,
+                    max: 80,
+                    grid: { color: COLORS.grid },
+                    title: { display: true, text: 'Speed ×RT ↑ (log scale — further right is faster)', color: COLORS.muted },
+                    ticks: {
+                      callback: function (v) {
+                        if ([0.5, 1, 2, 5, 10, 20, 60].indexOf(v) !== -1) return v + '×';
+                        return '';
+                      }
+                    }
+                  },
+                  y: {
+                    beginAtZero: true,
+                    suggestedMax: 12,
+                    grid: { color: COLORS.grid },
+                    title: { display: true, text: 'CER % ↓ (lower is more accurate)', color: COLORS.muted }
+                  }
+                }
+              }
+            });
+          }
+        }
+
+        renderSttChart('cer');
+        document.querySelectorAll('button[data-stt-mode]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            document.querySelectorAll('button[data-stt-mode]').forEach(function (b) {
+              b.classList.toggle('active', b === btn);
+            });
+            renderSttChart(btn.getAttribute('data-stt-mode'));
+          });
+        });
+
+        /* 4. Blender 5.2.2 LTS Cycles HIP COV4 vs 24T CPU */
+        var blenderCtx = document.getElementById('chart-blender');
+        new Chart(blenderCtx, {
+          type: 'bar',
+          data: {
+            labels: [
+              ['PBR + Glass + SSS', '(540p · 128 spp)'],
+              ['PBR + Glass + SSS FHD', '(1080p · 64+OIDN)'],
+              ['Volume + AO + Bevel', '(540p · 64+OIDN)']
+            ],
+            datasets: [
+              {
+                label: 'RX 570 HIP COV4 (s ↓)',
+                data: [13.03, 36.05, 21.98],
+                backgroundColor: COLORS.cyan,
+                borderRadius: 5,
+                barThickness: 20
+              },
+              {
+                label: '24T CPU Contended* (s ↓)',
+                data: [33.01, 81.31, 34.68],
+                backgroundColor: COLORS.slate,
+                borderRadius: 5,
+                barThickness: 20
+              }
+            ]
+          },
+          options: {
+            indexAxis: 'y',
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+              legend: { position: 'top', labels: { color: COLORS.text, boxWidth: 12 } },
+              tooltip: Object.assign({}, tooltipTheme, {
+                callbacks: {
+                  afterBody: function (items) {
+                    var idx = items[0].dataIndex;
+                    var speedups = ['2.53× faster (MAE 0.002)', '2.26× faster (MAE 0.003)', '1.58× faster (MAE 0.405)'];
+                    return 'HIP Speedup: ' + speedups[idx];
+                  }
+                }
+              })
+            },
+            scales: {
+              x: {
+                beginAtZero: true,
+                suggestedMax: 90,
+                grid: { color: COLORS.grid },
+                title: { display: true, text: 'Render Time (seconds — lower is better)', color: COLORS.muted }
+              },
+              y: {
+                grid: { display: false },
+                ticks: { color: COLORS.text, font: { size: 11 } }
+              }
+            }
+          }
+        });
+
+        /* 5. Zero-PyTorch Native HIP 3DGS / 2DGS v1 -> v3 */
+        var gsCtx = document.getElementById('chart-3dgs');
+        new Chart(gsCtx, {
+          data: {
+            labels: [['v1 Base', '(24.47 it/s)'], ['v2 AbsGS', '(7.23 it/s)'], ['v3 2DGS + Hull ★', '(9.41 it/s)']],
+            datasets: [
+              {
+                type: 'bar',
+                label: 'Splats (K)',
+                data: [290.4, 416.5, 237.4],
+                yAxisID: 'ySplats',
+                backgroundColor: ['rgba(148,163,184,0.5)', 'rgba(167,139,250,0.58)', 'rgba(167,139,250,0.88)'],
+                borderColor: ['transparent', 'transparent', COLORS.violet],
+                borderWidth: 1.5,
+                borderRadius: 6,
+                barThickness: 42
+              },
+              {
+                type: 'line',
+                label: '18-Unseen ALCC-PSNR (dB)',
+                data: [28.183, 28.910, 29.181],
+                yAxisID: 'yPsnr',
+                borderColor: COLORS.success,
+                backgroundColor: COLORS.success,
+                pointBackgroundColor: ['#111827', '#111827', COLORS.success],
+                pointBorderColor: COLORS.success,
+                pointBorderWidth: 2.5,
+                pointRadius: 6,
+                pointHoverRadius: 8,
+                tension: 0.25
+              }
+            ]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+              legend: { position: 'top', labels: { color: COLORS.text, boxWidth: 12 } },
+              tooltip: Object.assign({}, tooltipTheme, {
+                callbacks: {
+                  label: function (ctx) {
+                    if (ctx.datasetIndex === 0) {
+                      return ' Splats: ' + ctx.parsed.y.toFixed(1) + 'K' + (ctx.dataIndex === 2 ? ' (-43.0% vs v2)' : '');
+                    }
+                    return ' ALCC-PSNR: ' + ctx.parsed.y.toFixed(3) + ' dB';
+                  }
+                }
+              })
+            },
+            scales: {
+              x: {
+                grid: { display: false },
+                ticks: { color: COLORS.text, font: { weight: '600' } }
+              },
+              ySplats: {
+                type: 'linear',
+                position: 'left',
+                beginAtZero: true,
+                suggestedMax: 500,
+                grid: { color: COLORS.grid },
+                title: { display: true, text: 'Splats (K)', color: COLORS.violet }
+              },
+              yPsnr: {
+                type: 'linear',
+                position: 'right',
+                min: 27.6,
+                max: 29.6,
+                grid: { drawOnChartArea: false },
+                ticks: { color: COLORS.success },
+                title: { display: true, text: 'ALCC-PSNR (dB ↑)', color: COLORS.success }
+              }
+            }
+          }
+        });
+      }
+
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', initCharts);
+      } else {
+        initCharts();
+      }
+      window.addEventListener('load', initCharts);
+    })();
+  </script>
+</body>
+</html>

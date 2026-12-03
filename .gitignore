@@ -84,3 +84,6 @@ torch/third_party/
 
 # Rust CLI build output
 cli/target/
+
+# Standalone SGEMM shim build output
+rocm/sgemm-shim/*.so
