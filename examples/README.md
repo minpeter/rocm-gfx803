@@ -1,8 +1,8 @@
 # Live Runnable `gfx803` GPU Examples
 
-Nine self-contained end-to-end workloads covering **FP16 AMP training**, **Transformer KV-cache + `torch.topk` decoding**, **W8A8 INT8 quantized linear (`torch._int_mm`)**, **custom Triton Wave64 fused kernels**, **ONNX Runtime `MIGraphXExecutionProvider` inference**, **host/GPU stress stability**, **`diffusers` Stable Diffusion E2E**, **Wave64 W4A16 INT4 packed GEMV & 7B-class VRAM compression**, and **Split-KV FlashDecoding (`Sq=1, Skv=8192`) & `D=128` SDPA** — verified on a single **AMD Radeon RX 570 8 GiB** with **zero AMDGPU VM faults**.
+Ten self-contained end-to-end workloads covering **FP16 AMP training**, **Transformer KV-cache + `torch.topk` decoding**, **W8A8 INT8 quantized linear (`torch._int_mm`)**, **custom Triton Wave64 fused kernels**, **ONNX Runtime `MIGraphXExecutionProvider` inference**, **host/GPU stress stability**, **`diffusers` Stable Diffusion E2E**, **Wave64 W4A16 INT4 packed GEMV**, **Split-KV FlashDecoding (`Sq=1, Skv=8192`)**, and **1-line HuggingFace `optimize_model()` auto-patching** — verified on a single **AMD Radeon RX 570 8 GiB** with **zero AMDGPU VM faults**.
 
-## Run All 9 Examples
+## Run All 10 Examples
 
 ```bash
 # Using the Rust CLI (Docker-free rootfs)
@@ -28,6 +28,7 @@ docker run --rm --device=/dev/kfd --device=/dev/dri --group-add=video --group-ad
 | [`07_diffusers_sd_e2e.py`](07_diffusers_sd_e2e.py) | Real-world `diffusers` `StableDiffusionPipeline` (`segmind/tiny-sd`, 512×512, 15 steps FP16 UNet + FP32 VAE) | Compatible (`--model segmind/tiny-sd`) | **`13s` UNet (`1.08 it/s`)**, `26.16s` cold E2E, **`2.41 GiB` peak VRAM**, **0 VM faults** *(with clean-room SGEMM shim)* |
 | [`08_w4a16_int4_llm_bench.py`](08_w4a16_int4_llm_bench.py) | Wave64 **W4A16 INT4** packed GEMV (`M=1` LLM decode) & **7B-class VRAM compression** benchmark (FP16 → INT4 weight packing + accuracy check) | Compatible (ROCm 10.1 + clean-room Wave64 GEMV / W4A16 kernel) | Compatible (`~3.8×` weight VRAM reduction vs FP16; fits 7B–8B weights in ~4.6 GiB on 8 GiB Polaris) |
 | [`09_flash_decoding_bench.py`](09_flash_decoding_bench.py) | **Split-KV FlashDecoding** (`Sq=1, Skv=8192`) & **`D=128` FP16 SDPA** benchmark (`GFX803_SDPA_AUTOLOAD=1` vs Math SDPA VRAM & latency) | Compatible (`GFX803_SDPA_AUTOLOAD=1` native HIP Wave64 FlashAttn-2 / Split-KV) | Compatible (O(N) attention scratch vs `4.9 GiB` Math SDPA; `D=64` & `D=128` GQA decode + prefill) |
+| [`10_hf_model_autopatch_demo.py`](10_hf_model_autopatch_demo.py) | **1-line `gfx803_ops.optimize_model()`** auto-accelerator (W4A16 Linear + zero-JIT native HIP `fused_rms_norm` + FlashAttn-2 on Llama/Qwen-style GQA+SwiGLU Transformer) | CPU selftest PASS (`cos_sim=0.999857`, `28` linear layers quantized, `lm_head` preserved, `9` RMSNorms fused) | Compatible (`--cpu-selftest` or GPU VRAM & decode benchmark) |
 
 ### Live Proof — `07_diffusers_sd_e2e.py` on Radeon RX 570 (`PyTorch 2.15.0+gfx803`)
 

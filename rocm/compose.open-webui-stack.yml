@@ -1,0 +1,157 @@
+# Turnkey All-in-One Self-Hosted Polaris (gfx803) AI Stack:
+#   - llama-vulkan : Mesa RADV Vulkan llama-server on :8080 (quantized GGUF LLM, ~4.5 GiB VRAM)
+#   - qwen3-asr    : ROCm 10.1 Triton Wave64 OpenAI-compatible STT API on :8787 (~1.6 GiB VRAM)
+#   - open-webui   : Chat + Voice UI on http://127.0.0.1:3000 (pre-wired to both LLM and STT)
+#
+# Combined VRAM budget on ONE $50 8 GiB RX 570 / RX 580:
+#   Qwen2.5-7B-Instruct (Q4_K_M, ctx=4096) : ~4.5 GiB
+#   Qwen3-ASR-0.6B (FP16, KV budget 0.4G)  : ~1.6 GiB
+#   Total                                  : ~6.1 GiB / 8.0 GiB (~1.9 GiB headroom)
+#
+# Recommended preflight (verifies free VRAM, no competing GPU VMs, and healthy amdgpu/SMC):
+#   gfx803 guard --min-free-mib 6400
+#
+# 1-command launch (all-in-one LLM + Voice STT + Open WebUI):
+#   docker compose -f rocm/compose.open-webui-stack.yml up
+#
+# Chat-only launch without Voice STT (~4.5 GiB VRAM):
+#   docker compose -f rocm/compose.open-webui-stack.yml up llama-vulkan open-webui
+#
+# Optional overrides:
+#   LLAMA_CTX_SIZE=8192 ASR_MODEL=Qwen/Qwen3-ASR-0.6B docker compose -f rocm/compose.open-webui-stack.yml up
+#   LLAMA_MODELS_DIR=./models LLAMA_MODEL=/models/my-model.gguf docker compose -f rocm/compose.open-webui-stack.yml up
+#   ASR_API_KEY="my-secret-token" docker compose -f rocm/compose.open-webui-stack.yml up
+
+services:
+  llama-vulkan:
+    image: ghcr.io/ggml-org/llama.cpp:server-vulkan
+    container_name: gfx803-stack-llama-vulkan
+    restart: unless-stopped
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - video
+      - render
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      GGML_VK_VISIBLE_DEVICES: "${GGML_VK_VISIBLE_DEVICES:-0}"
+      HF_TOKEN: "${HF_TOKEN:-}"
+      LLAMA_HF_REPO: "${LLAMA_HF_REPO:-Qwen/Qwen2.5-7B-Instruct-GGUF:Q4_K_M}"
+      LLAMA_MODEL: "${LLAMA_MODEL:-}"
+      LLAMA_CTX_SIZE: "${LLAMA_CTX_SIZE:-4096}"
+      LLAMA_NGL: "${LLAMA_NGL:-99}"
+    volumes:
+      - "${LLAMA_MODELS_DIR:-llama_models}:/models"
+      - llama_cache:/root/.cache/llama.cpp
+    entrypoint: ["/bin/sh", "-euc"]
+    command:
+      - |
+        if [ -n "$${LLAMA_MODEL}" ]; then
+          exec /app/llama-server -m "$${LLAMA_MODEL}" --host 0.0.0.0 --port 8080 -ngl "$${LLAMA_NGL}" -c "$${LLAMA_CTX_SIZE}" -fa on --jinja
+        else
+          exec /app/llama-server -hf "$${LLAMA_HF_REPO}" --host 0.0.0.0 --port 8080 -ngl "$${LLAMA_NGL}" -c "$${LLAMA_CTX_SIZE}" -fa on --jinja
+        fi
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/health >/dev/null || wget -qO- http://127.0.0.1:8080/health >/dev/null"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+
+  qwen3-asr:
+    image: ghcr.io/minpeter/rocm-gfx803:latest
+    container_name: gfx803-stack-qwen3-asr
+    restart: unless-stopped
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    group_add:
+      - video
+      - render
+    ipc: host
+    ports:
+      - "127.0.0.1:8787:8787"
+    environment:
+      HSA_OVERRIDE_GFX_VERSION: "${HSA_OVERRIDE_GFX_VERSION:-8.0.3}"
+      ROC_ENABLE_PRE_VEGA: "${ROC_ENABLE_PRE_VEGA:-1}"
+      TORCH_BLAS_PREFER_HIPBLASLT: "${TORCH_BLAS_PREFER_HIPBLASLT:-0}"
+      GPU_PINNED_MIN_XFER_SIZE: "${GPU_PINNED_MIN_XFER_SIZE:-4096}"
+      GFX803_SDPA_AUTOLOAD: "${GFX803_SDPA_AUTOLOAD:-1}"
+      ASR_APP_DIR: "/workspace"
+      ASR_TOKEN_FILE: "/workspace/token"
+      ASR_API_KEY: "${ASR_API_KEY:-local-gfx803-asr}"
+      ASR_HOST: "0.0.0.0"
+      ASR_PORT: "8787"
+      ASR_MODEL: "${ASR_MODEL:-Qwen/Qwen3-ASR-0.6B}"
+      ASR_MODEL_NAME: "${ASR_MODEL:-Qwen/Qwen3-ASR-0.6B}"
+      ASR_BATCH_SIZE: "${ASR_BATCH_SIZE:-4}"
+      ASR_KV_BUDGET_GIB: "${ASR_KV_BUDGET_GIB:-0.4}"
+      HF_TOKEN: "${HF_TOKEN:-}"
+      HF_HOME: "/workspace/hf-cache"
+      TOKENIZERS_PARALLELISM: "false"
+    volumes:
+      - ../asr/server:/app/server:ro
+      - qwen3_asr_data:/workspace
+    command:
+      - bash
+      - -euc
+      - |
+        if ! command -v ffmpeg >/dev/null 2>&1; then
+          apt-get update && apt-get install -y --no-install-recommends ffmpeg libsndfile1 && rm -rf /var/lib/apt/lists/*
+        fi
+        if [ ! -f /workspace/venv/.asr-ready ]; then
+          [ -x /workspace/venv/bin/python ] || /opt/venv/bin/python -m venv /workspace/venv
+          site_pkg="$$(/workspace/venv/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+          printf '%s\n' '/opt/venv/lib/python3.12/site-packages' > "$${site_pkg}/rootfs-torch.pth"
+          printf '%s\n' 'import _gfx803_ops_autoload; _gfx803_ops_autoload.install_hook()' > "$${site_pkg}/zzz_gfx803_ops.pth"
+          /workspace/venv/bin/pip install --no-cache-dir -c /opt/pip-constraints.txt \
+            fastapi uvicorn python-multipart soundfile qwen-asr transformers huggingface_hub
+          touch /workspace/venv/.asr-ready
+        fi
+        umask 077
+        if [ -n "$${ASR_API_KEY:-}" ]; then
+          printf '%s\n' "$${ASR_API_KEY}" > /workspace/token
+        elif [ ! -s /workspace/token ]; then
+          openssl rand -hex 32 > /workspace/token
+        fi
+        chmod 600 /workspace/token
+        exec /workspace/venv/bin/python -u /app/server/server.py
+    healthcheck:
+      test: ["CMD", "/opt/venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/health', timeout=2)"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:main
+    container_name: gfx803-stack-open-webui
+    restart: unless-stopped
+    depends_on:
+      - llama-vulkan
+      - qwen3-asr
+    ports:
+      - "127.0.0.1:3000:8080"
+    environment:
+      OPENAI_API_BASE_URL: "http://llama-vulkan:8080/v1"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-local-llama}"
+      AUDIO_STT_ENGINE: "openai"
+      AUDIO_STT_OPENAI_API_BASE_URL: "http://qwen3-asr:8787/v1"
+      AUDIO_STT_OPENAI_API_KEY: "${ASR_API_KEY:-local-gfx803-asr}"
+      AUDIO_STT_MODEL: "${ASR_MODEL:-Qwen/Qwen3-ASR-0.6B}"
+      WEBUI_AUTH: "${WEBUI_AUTH:-false}"
+    volumes:
+      - open_webui_data:/app/backend/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/health >/dev/null || wget -qO- http://127.0.0.1:8080/health >/dev/null"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+volumes:
+  llama_models:
+  llama_cache:
+  qwen3_asr_data:
+  open_webui_data:

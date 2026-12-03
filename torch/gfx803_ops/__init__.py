@@ -7,8 +7,9 @@ import torch
 import torch.nn.functional as F
 
 from . import _flash_attn, _fused_ops, _w4a16
-from ._fused_ops import fused_rms_norm, fused_rope, fused_swiglu
+from ._fused_ops import fused_layer_norm, fused_rms_norm, fused_rope, fused_swiglu
 from ._w4a16 import W4A16Linear, dequantize_w4a16, quantize_w4a16, w4a16_linear
+from .auto_patch import FusedRMSNormWrapper, OptimizationReport, optimize_model
 
 _tv_lib = None
 _deform_registered = False

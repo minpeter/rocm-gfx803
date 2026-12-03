@@ -236,6 +236,12 @@ audit_hip_target \
   "-ffp-contract=off" \
   ""
 
+audit_hip_target \
+  "fused_ops_gfx803" \
+  "torch/gfx803_ops/csrc/fused_ops_gfx803.hip" \
+  "-ffp-contract=off -fno-hip-fp32-correctly-rounded-divide-sqrt" \
+  ""
+
 echo ""
 echo "Polaris (gfx803) ISA & Register-Spill Regression Gate Summary"
 echo "============================================================================================================="

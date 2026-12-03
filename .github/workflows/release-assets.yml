@@ -107,8 +107,15 @@ jobs:
                   -I/opt/rocm/include torch/gfx803_ops/csrc/w4a16_gemv_gfx803.hip \
                   -o dist-kernels/libgfx803_w4a16-rocm10.1-linux-x86_64.so \
                   -L/opt/rocm/lib -Wl,-rpath,/opt/rocm/lib
-              else
-                echo "=== [2b/4] Skipping W4A16 kernel (torch/gfx803_ops/csrc/w4a16_gemv_gfx803.hip not present) ==="
+              fi
+
+              if [ -f torch/gfx803_ops/csrc/fused_ops_gfx803.hip ]; then
+                echo "=== [2c/4] Building libgfx803_fused_ops-rocm10.1-linux-x86_64.so ==="
+                /opt/rocm/bin/hipcc -O3 -Wall -Wextra -ffp-contract=off -fno-hip-fp32-correctly-rounded-divide-sqrt \
+                  -fPIC -shared --offload-arch=gfx803 \
+                  -I/opt/rocm/include torch/gfx803_ops/csrc/fused_ops_gfx803.hip \
+                  -o dist-kernels/libgfx803_fused_ops-rocm10.1-linux-x86_64.so \
+                  -L/opt/rocm/lib -Wl,-rpath,/opt/rocm/lib
               fi
 
               echo "=== [3/4] Running Polaris gfx803 0-spill & 0-v_fma_f32 ISA gate ==="

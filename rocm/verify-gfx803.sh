@@ -297,6 +297,63 @@ PY
 
   run_step "vLLM import & CLI" "${rocm_runner[@]}" "${chroot_env[@]}" bash -euc 'test -x /opt/venv/bin/vllm && /opt/venv/bin/python -c "import vllm; print(f\"vllm {vllm.__version__} (/opt/venv/bin/vllm present)\")"'
 
+  # Non-breaking inventory of bundled Polaris acceleration stack (custom HIP libs + pre-baked MIOpen FindDB).
+  accel_has() {
+    local pat m
+    for pat in "$@"; do
+      while IFS= read -r m; do
+        [ -e "$m" ] && return 0
+      done < <(compgen -G "$pat" || true)
+    done
+    return 1
+  }
+  accel_root=""
+  [ "$IN_CONTAINER" -eq 0 ] && accel_root="$ROCM10_ROOT"
+  accel_found=(); accel_missing=(); accel_custom_n=0
+  if [ "$IN_CONTAINER" -eq 1 ]; then
+    accel_sgemm_pats=(/opt/rocr-r800/lib/libgfx803_sgemm_shim.so /opt/rocm/lib/libgfx803_sgemm_shim.so '/opt/rocm/core-*/lib/libgfx803_sgemm_shim.so')
+    accel_miopen_pats=(/opt/rocm/share/miopen/db/gfx803_32.HIP.fdb.txt '/opt/rocm/core-*/share/miopen/db/gfx803_32.HIP.fdb.txt')
+  else
+    accel_sgemm_pats=("$accel_root/opt/rocr-r800/lib/libgfx803_sgemm_shim.so" "$ROCR_R800_LIB/libgfx803_sgemm_shim.so" "$SCRIPT_DIR/sgemm-shim/libgfx803_sgemm_shim.so" "$accel_root/opt/rocm/lib/libgfx803_sgemm_shim.so" "$accel_root/opt/rocm/core-*/lib/libgfx803_sgemm_shim.so")
+    accel_miopen_pats=("$accel_root/opt/rocm/share/miopen/db/gfx803_32.HIP.fdb.txt" "$accel_root/opt/rocm/core-*/share/miopen/db/gfx803_32.HIP.fdb.txt" "$SCRIPT_DIR/miopen-db/gfx803_32.HIP.fdb.txt")
+  fi
+  if accel_has "${accel_sgemm_pats[@]}"; then accel_found+=("libgfx803_sgemm_shim.so"); else accel_missing+=("libgfx803_sgemm_shim.so"); fi
+  for accel_lib in libgfx803_flash_attn.so libgfx803_w4a16.so libgfx803_fused_ops.so; do
+    if [ "$IN_CONTAINER" -eq 1 ]; then
+      accel_lib_pats=("/opt/rocr-r800/lib/$accel_lib" "/opt/rocm/lib/$accel_lib" "/opt/venv/lib/python*/site-packages/gfx803_ops/$accel_lib")
+    else
+      accel_lib_pats=("$accel_root/opt/rocr-r800/lib/$accel_lib" "$ROCR_R800_LIB/$accel_lib" "$accel_root/opt/rocm/lib/$accel_lib" "$accel_root/opt/venv/lib/python*/site-packages/gfx803_ops/$accel_lib" "$SCRIPT_DIR/../torch/gfx803_ops/$accel_lib")
+    fi
+    if accel_has "${accel_lib_pats[@]}"; then
+      accel_found+=("$accel_lib"); accel_custom_n=$((accel_custom_n + 1))
+    else
+      accel_missing+=("$accel_lib")
+    fi
+  done
+  if accel_has "${accel_miopen_pats[@]}"; then
+    accel_found+=("gfx803_32.HIP.fdb.txt"); accel_custom_n=$((accel_custom_n + 1))
+  else
+    accel_missing+=("gfx803_32.HIP.fdb.txt")
+  fi
+  accel_join_csv() {
+    local out="" item
+    for item in "$@"; do
+      out="${out:+$out, }$item"
+    done
+    printf '%s' "$out"
+  }
+  accel_found_str="$(accel_join_csv "${accel_found[@]+"${accel_found[@]}"}")"
+  accel_missing_str="$(accel_join_csv "${accel_missing[@]+"${accel_missing[@]}"}")"
+  if [ "$accel_custom_n" -gt 0 ]; then
+    if [ "${#accel_missing[@]}" -eq 0 ]; then
+      ok "Polaris acceleration stack: ${#accel_found[@]}/5 present (${accel_found_str})"
+    else
+      ok "Polaris acceleration stack: ${#accel_found[@]}/5 present (${accel_found_str}; absent: ${accel_missing_str})"
+    fi
+  else
+    warn "Polaris acceleration stack: ${#accel_found[@]}/5 present (${accel_found_str:-none}; missing: ${accel_missing_str}) — upstream rootfs without bundled Polaris accel libs"
+  fi
+
   if [ "$CHECK_R800" -eq 1 ]; then
     r800_dir=""
     if [ "$IN_CONTAINER" -eq 1 ] && [ -e /opt/rocr-r800/lib/libhsa-runtime64.so.1 ]; then
