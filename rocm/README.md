@@ -217,11 +217,11 @@ Run `verify-gfx803 --check-r800 --json -` (in Docker) or `bash rocm/verify-gfx80
 
 On Linux `7.0.0`, large pinned-memory H2D transfers in ROCm 10.1 CLR (`Schaka/rocm-gfx803@8fdcf7b1`) can trigger KFD MMU-notifier queue-eviction permanent hangs.
 
-- **Immediate mitigation on `8fdcf7b1` (enabled by default)**: [`rocm10-chroot`](rocm10-chroot) exports `GPU_PINNED_MIN_XFER_SIZE="${GPU_PINNED_MIN_XFER_SIZE:-4096}"` into every chroot invocation, steering transfers away from the failing pinned H2D path without rebuilding the rootfs. Callers can override it per command (for example, `GPU_PINNED_MIN_XFER_SIZE=8192 rocm/rocm10-chroot ...`).
-- **Rootfs upgrade path (`rocm10.1-gfx803-pr13` / newer `latest-gfx803`)**: Upstream `Schaka/rocm-gfx803` PR #12 (`c0cd2bae`) / PR #13 (`8a28235d`, merged `2026-11-25`, also published on GHCR under `rocm10.1-gfx803-pr13`; see [`UPSTREAM.txt`](UPSTREAM.txt)) adds:
-  - `h2d-staged-copy` in CLR (eliminating the Linux 7.0 H2D hang natively without needing `GPU_PINNED_MIN_XFER_SIZE=4096`),
+- **Default turnkey GHCR image (`ghcr.io/minpeter/rocm-gfx803:latest` / `v2026.12.1+`)**: Pinned directly to upstream `Schaka/rocm-gfx803` PR #12 (`c0cd2bae`) / PR #13 (`8a28235d`, `rocm10.1-gfx803-pr13@sha256:e4f59cf9...`; see [`UPSTREAM.txt`](UPSTREAM.txt)), which adds:
+  - native `h2d-staged-copy` in CLR (eliminating the Linux 7.0 H2D hang natively),
   - D2H non-zero offset fix (preventing silent offset-0 writes on non-zero-offset host copies),
-  - ONNX Runtime `1.31.1` (built from `ROCm/onnxruntime`).
+  - ONNX Runtime `1.31.1` (built from `ROCm/onnxruntime`) and updated PyTorch `2.14` (`03e0481f`).
+- **Immediate mitigation on older `8fdcf7b1` local rootfs**: [`rocm10-chroot`](rocm10-chroot) still exports `GPU_PINNED_MIN_XFER_SIZE="${GPU_PINNED_MIN_XFER_SIZE:-4096}"` by default so existing `8fdcf7b1` rootfs installs remain hang-free on Linux 7.0 without rebuilding (caller-overridable).
 - **100% `r800` ROCr compatibility**: `8fdcf7b1 -> 8a28235d` introduces **zero changes under `projects/rocr-runtime/`** — our custom `r800` addrlib `libhsa-runtime64.so` in `~/rocm10/rocr-gfx803/lib` drops cleanly onto `rocm10.1-gfx803-pr13` (and future ROCm 10.1 rebuilds) without rebuilding ROCr.
 
 To pull and verify `rocm10.1-gfx803-pr13` alongside your existing rootfs:

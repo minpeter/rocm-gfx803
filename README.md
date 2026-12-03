@@ -15,7 +15,8 @@ Built on top of [`Schaka/rocm-gfx803`](https://github.com/Schaka/rocm-gfx803)'s 
 | **HSA Image / Texture Support** | `imageSupport=0` (`r800` addrlib removed in ROCm 7+) | **`imageSupport=1`, `maxTex2D=16384`** via clean-room 3-file `rocr-r800-addrlib.patch` (prebuilt in image & Releases) |
 | **`torch.topk` on Small Inputs** | Page-0 GPU VM fault (`hipErrorIllegalAddress`) on `[2, 4], k=2` (PR #8 open) | **Fixed out of the box** via zero-overhead lazy `gfx803_ops` `aten::topk` override (full `AutogradCUDA` backward parity) |
 | **Missing Ops & OOM Math SDPA** | No GPU `torchvision::deform_conv2d`; math SDPA OOMs on long sequences | **`gfx803_ops` preinstalled** (`deform_conv2d`, query-block FP16 SDPA with FP32 overflow fallback, `.whl` in Releases) |
-| **Zero-Boilerplate Launch & QA** | Manual env vars (`HSA_OVERRIDE_GFX_VERSION`, `LD_PRELOAD`, `TORCH_BLAS_PREFER_HIPBLASLT`) | **1-command `docker run` or `rocm/rocm-run`** (env + SGEMM shim + Linux 7.0 guard preconfigured) + **18-check `--json` verifier** |
+| **Why Upgrade Base (PR #13)** | Default `latest-gfx803` still sits on `8fdcf7b1` (ORT `1.29.0`, Linux 7.0 H2D hang without env guard) | **Pinned to PR #13 (`rocm10.1-gfx803-pr13`)**: native Linux 7.0 `h2d-staged-copy`, D2H offset fix, **ORT `1.31.1`**, updated PyTorch `2.14` (`03e0481f`) |
+| **Zero-Boilerplate Launch & QA** | Manual env vars (`HSA_OVERRIDE_GFX_VERSION`, `LD_PRELOAD`, `TORCH_BLAS_PREFER_HIPBLASLT`) | **1-command `docker run` / `docker compose` or `rocm/rocm-run`** (env + SGEMM shim + `gfx803_ops` preconfigured) + **18-check `--json` verifier** |
 
 ## 5-Minute Quick Start
 

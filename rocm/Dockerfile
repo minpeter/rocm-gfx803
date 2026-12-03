@@ -8,11 +8,12 @@
 # Build from repository root:
 #   docker build -f rocm/Dockerfile -t ghcr.io/minpeter/rocm-gfx803:latest .
 
-# Pinned to Schaka ROCm 10.1 digest (8fdcf7b1 / ROCM_SYSTEMS_REF=7da43026) so future latest-gfx803
+# Pinned to Schaka ROCm 10.1 PR #13 digest (8a28235d / ROCM_SYSTEMS_REF=7da43026: native Linux 7.0
+# h2d-staged-copy, D2H non-zero offset fix, ORT 1.31.1, PyTorch 2.14@03e0481f) so future latest-gfx803
 # moves to ROCm 10.2 cannot silently break the r800 ROCr build. Override via --build-arg BASE_IMAGE=...
-ARG BASE_IMAGE=ghcr.io/schaka/rocm-migraphx-ort-torch-builder:rocm10.1-gfx803@sha256:60ac8963d7d43899d242973e1a346233f350816971419f423883a46609b116ca
+ARG BASE_IMAGE=ghcr.io/schaka/rocm-migraphx-ort-torch-builder:rocm10.1-gfx803-pr13@sha256:e4f59cf9d0280700b14530a5ffe9fc541ce3ec049de49bb5ac4ee24e701d08f1
 ARG ROCM_SYSTEMS_REF=7da43026e4f2ef7600433c38c820732f7a205d22
-ARG FORK_REV=8fdcf7b1305d0cfc6fc8c1fc7b1bfb5f73494e78
+ARG FORK_REV=8a28235d7fa75af099e465285d166fa6fa36e137
 
 FROM ${BASE_IMAGE} AS rocr-builder
 
@@ -37,8 +38,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && git -C fork checkout -q "${FORK_REV}" \
     && for p in hsa-agent-rejects-legacy-doorbell opencl-gfx8-hardcoded-rejection sdma-doorbell-missing-sfence \
                 va-reuse-defer va-reuse-defer-mapping va-reuse-defer-noremap pinned-release-system-scope \
-                graph-replay-batch-chunk-deadlock d2h-staged-copy d2h-null-dsthost aql-ring-queue-full-workaround \
-                gfx803-tc-invalidate-acquire-mem; do \
+                graph-replay-batch-chunk-deadlock d2h-staged-copy d2h-null-dsthost h2d-staged-copy \
+                aql-ring-queue-full-workaround gfx803-tc-invalidate-acquire-mem; do \
          sh "fork/patches/rocm-systems/${p}.sh" /tmp/rocr-build/src10; \
        done \
     && cp -r src6/runtime/hsa-runtime/image/addrlib/src/r800 \
@@ -58,7 +59,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 FROM ${BASE_IMAGE}
 
 LABEL org.opencontainers.image.source="https://github.com/minpeter/rocm-gfx803" \
-      org.opencontainers.image.description="Turnkey ROCm 10.1 + PyTorch 2.14 + r800 addrlib (imageSupport=1) + gfx803_ops (crash-free torch.topk) for AMD Polaris (gfx803)" \
+      org.opencontainers.image.description="Turnkey ROCm 10.1 (h2d-staged-copy, ORT 1.31.1) + PyTorch 2.14 + r800 addrlib (imageSupport=1) + gfx803_ops (crash-free torch.topk) for AMD Polaris (gfx803)" \
       org.opencontainers.image.licenses="MIT"
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]

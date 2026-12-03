@@ -41,11 +41,11 @@ case "$PREFIX_REAL" in
 esac
 
 ROCM_SYSTEMS_REF=7da43026e4f2ef7600433c38c820732f7a205d22   # io.rocm.gfx803.pins of the rootfs image
-FORK_REV=8fdcf7b1305d0cfc6fc8c1fc7b1bfb5f73494e78           # io.rocm.gfx803.source-rev of the rootfs image
+FORK_REV=8a28235d7fa75af099e465285d166fa6fa36e137           # Schaka/rocm-gfx803 PR #13 (merged 2026-11-25)
 FORK_PATCHES="hsa-agent-rejects-legacy-doorbell opencl-gfx8-hardcoded-rejection sdma-doorbell-missing-sfence
   va-reuse-defer va-reuse-defer-mapping va-reuse-defer-noremap pinned-release-system-scope
-  graph-replay-batch-chunk-deadlock d2h-staged-copy d2h-null-dsthost aql-ring-queue-full-workaround
-  gfx803-tc-invalidate-acquire-mem"                          # order from the fork's scripts/build/rocr-clr.sh
+  graph-replay-batch-chunk-deadlock d2h-staged-copy d2h-null-dsthost h2d-staged-copy
+  aql-ring-queue-full-workaround gfx803-tc-invalidate-acquire-mem" # order from fork scripts/build/rocr-clr.sh
 
 mkdir -p "$W_REAL" && cd "$W_REAL"
 rm -rf src10 src6 fork

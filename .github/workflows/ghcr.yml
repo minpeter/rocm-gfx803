@@ -24,9 +24,9 @@ on:
   workflow_dispatch:
     inputs:
       base_image:
-        description: 'Upstream Schaka ROCm 10.1 base image (pinned by default)'
+        description: 'Upstream Schaka ROCm 10.1 PR #13 base image (pinned by default)'
         required: false
-        default: 'ghcr.io/schaka/rocm-migraphx-ort-torch-builder:rocm10.1-gfx803@sha256:60ac8963d7d43899d242973e1a346233f350816971419f423883a46609b116ca'
+        default: 'ghcr.io/schaka/rocm-migraphx-ort-torch-builder:rocm10.1-gfx803-pr13@sha256:e4f59cf9d0280700b14530a5ffe9fc541ce3ec049de49bb5ac4ee24e701d08f1'
 
 concurrency:
   group: ghcr-${{ github.ref }}
@@ -100,4 +100,4 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
-            BASE_IMAGE=${{ inputs.base_image || 'ghcr.io/schaka/rocm-migraphx-ort-torch-builder:rocm10.1-gfx803@sha256:60ac8963d7d43899d242973e1a346233f350816971419f423883a46609b116ca' }}
+            BASE_IMAGE=${{ inputs.base_image || 'ghcr.io/schaka/rocm-migraphx-ort-torch-builder:rocm10.1-gfx803-pr13@sha256:e4f59cf9d0280700b14530a5ffe9fc541ce3ec049de49bb5ac4ee24e701d08f1' }}

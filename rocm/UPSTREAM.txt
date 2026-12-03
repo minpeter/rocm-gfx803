@@ -13,15 +13,15 @@ origin	https://github.com/ROCm/ROCR-Runtime.git (push)
 === fork (Schaka/rocm-gfx803) ===
 origin	https://github.com/Schaka/rocm-gfx803 (fetch) [blob:none]
 origin	https://github.com/Schaka/rocm-gfx803 (push)
-8fdcf7b1305d0cfc6fc8c1fc7b1bfb5f73494e78
-8fdcf7b [Docs] Record the 10.1 image validation, fix imgvalidate.sh on SELinux hosts
-d553502 [Build] Move to ROCm 10.1
+8a28235d7fa75af099e465285d166fa6fa36e137
+8a28235d Merge pull request #13 from Schaka/fix/gfx803-staged-copy (GHCR rocm10.1-gfx803-pr13 @ sha256:e4f59cf9d0280700b14530a5ffe9fc541ce3ec049de49bb5ac4ee24e701d08f1)
+c0cd2bae Merge pull request #12 from sca255/fix-gfx803-h2d-staging-patch
+(Prior local baseline: 8fdcf7b1305d0cfc6fc8c1fc7b1bfb5f73494e78 — zero projects/rocr-runtime/ changes between 8fdcf7b1 and 8a28235d.)
 
-=== Upstream tracking (merged newer than pinned 8fdcf7b1 / open watchlist) ===
-Schaka/rocm-gfx803 PR #12 (c0cd2bae) / PR #13 (8a28235d) — MERGED 2026-11-25 (GHCR tag rocm10.1-gfx803-pr13 @ 790c0f92):
-  - Adds Linux 7.0 h2d-staged-copy workaround (fixes KFD MMU-notifier H2D hangs without needing GPU_PINNED_MIN_XFER_SIZE=4096),
-    D2H non-zero offset fix, and ONNX Runtime 1.31.1.
-  - Zero ROCr (libhsa-runtime64) changes relative to 8fdcf7b1 -> 100% compatible with our r800 addrlib libhsa-runtime64.so.
+=== Upstream tracking (open watchlist) ===
+Adopted in rocm/Dockerfile & rocm/build-rocr10.sh (v2026.12.1+):
+  - Schaka/rocm-gfx803 PR #12 (c0cd2bae) / PR #13 (8a28235d): native Linux 7.0 h2d-staged-copy workaround,
+    D2H non-zero offset fix, ONNX Runtime 1.31.1, and PyTorch 2.14@03e0481f.
 Watchlist (open):
   - Schaka/rocm-gfx803 PR #8 (open): Fix gfx803 TensorTopK selection fallback (small FP32 torch.topk page-0 VM fault;
     runtime sort-backed workaround shipped in torch/gfx803_ops/__init__.py).
