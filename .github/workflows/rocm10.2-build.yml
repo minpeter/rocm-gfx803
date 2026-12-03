@@ -1,0 +1,144 @@
+name: Independent ROCm 10.2 (TheRock) Preflight & ROCr r800 Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Execution mode: fast preflight check or build libhsa-runtime64.so (r800) against ROCm 10.2'
+        type: choice
+        required: true
+        default: 'preflight'
+        options:
+          - preflight
+          - build-rocr-r800
+      rocm_systems_branch:
+        description: 'Upstream ROCm/rocm-systems branch to target'
+        required: false
+        default: 'release/therock-10.2'
+      therock_branch:
+        description: 'Upstream ROCm/TheRock branch to probe in preflight'
+        required: false
+        default: 'release/therock-10.2'
+      base_image:
+        description: 'Pinned ROCm 10.1 base container providing LLVM/device-libs headers for ROCr build'
+        required: false
+        default: 'ghcr.io/schaka/rocm-migraphx-ort-torch-builder:rocm10.1-gfx803-pr13@sha256:e4f59cf9d0280700b14530a5ffe9fc541ce3ec049de49bb5ac4ee24e701d08f1'
+
+concurrency:
+  group: rocm10.2-build-${{ github.ref }}-${{ inputs.mode }}
+  cancel-in-progress: false
+
+env:
+  BASE_IMAGE: ${{ inputs.base_image || 'ghcr.io/schaka/rocm-migraphx-ort-torch-builder:rocm10.1-gfx803-pr13@sha256:e4f59cf9d0280700b14530a5ffe9fc541ce3ec049de49bb5ac4ee24e701d08f1' }}
+  ROCM_SYSTEMS_BRANCH: ${{ inputs.rocm_systems_branch || 'release/therock-10.2' }}
+  THEROCK_BRANCH: ${{ inputs.therock_branch || 'release/therock-10.2' }}
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    name: ROCm 10.2 Independent Preflight (TheRock + r800 Patch Zero-Drift)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run independent ROCm 10.2 preflight audit
+        env:
+          ROCM_BRANCH: ${{ env.ROCM_SYSTEMS_BRANCH }}
+          THEROCK_BRANCH: ${{ env.THEROCK_BRANCH }}
+        run: bash rocm/build-rocm10.2-independent.sh --preflight
+
+  build-rocr-r800:
+    name: Build libhsa-runtime64.so (r800 addrlib) on ROCm/rocm-systems@release/therock-10.2
+    needs: preflight
+    if: ${{ inputs.mode == 'build-rocr-r800' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free runner disk space for ROCm 10.1 base container (~25 GB)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker system prune -af
+          df -h
+
+      - name: Build r800-restored libhsa-runtime64.so against ROCm 10.2 rocm-systems
+        run: |
+          set -euo pipefail
+          mkdir -p dist-rocr102
+          docker run --rm --entrypoint bash \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -e ROCM_SYSTEMS_BRANCH="${ROCM_SYSTEMS_BRANCH}" \
+            -v "${{ github.workspace }}:/workspace" \
+            -w /workspace \
+            "${BASE_IMAGE}" \
+            -euo pipefail -c '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update
+              apt-get install -y --no-install-recommends \
+                build-essential ca-certificates cmake git libdrm-dev libelf-dev libnuma-dev ninja-build pkg-config xxd
+              rm -rf /var/lib/apt/lists/*
+
+              BUILD_ROOT="/tmp/rocr102-build"
+              INSTALL_PREFIX="/tmp/rocr102-r800"
+              rm -rf "$BUILD_ROOT" "$INSTALL_PREFIX"
+              mkdir -p "$BUILD_ROOT"
+              cd "$BUILD_ROOT"
+
+              echo "=== [1/4] Fetching ROCm/rocm-systems@${ROCM_SYSTEMS_BRANCH} (projects/rocr-runtime) ==="
+              git clone -q --filter=blob:none --no-checkout --depth 1 --branch "${ROCM_SYSTEMS_BRANCH}" \
+                https://github.com/ROCm/rocm-systems.git src102
+              git -C src102 sparse-checkout set --cone projects/rocr-runtime
+              git -C src102 checkout -q "${ROCM_SYSTEMS_BRANCH}"
+              ROCM102_SHA="$(git -C src102 rev-parse HEAD)"
+              echo "ROCm/rocm-systems@${ROCM_SYSTEMS_BRANCH} HEAD: ${ROCM102_SHA}"
+
+              echo "=== [2/4] Restoring r800 addrlib from ROCm/ROCR-Runtime@rocm-6.4.4 ==="
+              git clone -q --filter=blob:none --no-checkout --depth 1 --branch rocm-6.4.4 \
+                https://github.com/ROCm/ROCR-Runtime.git src6
+              git -C src6 sparse-checkout set --cone runtime/hsa-runtime/image/addrlib/src/r800
+              git -C src6 checkout -q rocm-6.4.4
+
+              cp -r src6/runtime/hsa-runtime/image/addrlib/src/r800 \
+                src102/projects/rocr-runtime/runtime/hsa-runtime/image/addrlib/src/r800
+
+              git -C src102 apply --check /workspace/rocm/rocr-r800-addrlib.patch
+              git -C src102 apply /workspace/rocm/rocr-r800-addrlib.patch
+              echo "Applied rocm/rocr-r800-addrlib.patch cleanly (zero drift)."
+
+              echo "=== [3/4] Compiling libhsa-runtime64.so with CMake + Ninja ==="
+              cmake -S src102/projects/rocr-runtime -B build -G Ninja \
+                -DCMAKE_INSTALL_PREFIX="$INSTALL_PREFIX" \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_PREFIX_PATH=/opt/rocm \
+                -DCMAKE_C_COMPILER=gcc \
+                -DCMAKE_CXX_COMPILER=g++
+              cmake --build build -j"$(nproc)"
+              cmake --install build
+
+              echo "=== [4/4] Packaging rocr-r800-rocm10.2 tarball ==="
+              ls -la "$INSTALL_PREFIX/lib"/libhsa-runtime64.so*
+              {
+                echo "built_at=$(date -u -Is)"
+                echo "rocm_systems_branch=${ROCM_SYSTEMS_BRANCH}"
+                echo "rocm_systems_sha=${ROCM102_SHA}"
+                echo "r800_source=ROCm/ROCR-Runtime@rocm-6.4.4"
+                echo "patch=rocm/rocr-r800-addrlib.patch"
+              } > "$INSTALL_PREFIX/BUILD_INFO.txt"
+
+              TARBALL="/workspace/dist-rocr102/rocr-r800-rocm10.2-${ROCM102_SHA:0:12}-linux-x86_64.tar.gz"
+              tar -C "$INSTALL_PREFIX" -czf "$TARBALL" lib include BUILD_INFO.txt
+              (cd /workspace/dist-rocr102 && sha256sum "$(basename "$TARBALL")" > "$(basename "$TARBALL").sha256")
+              chown -R "${HOST_UID}:${HOST_GID}" /workspace/dist-rocr102
+              ls -lh /workspace/dist-rocr102/
+              cat /workspace/dist-rocr102/*.sha256
+            '
+
+      - name: Upload ROCm 10.2 r800 ROCr tarball artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rocr-r800-rocm10.2-linux-x86_64
+          path: dist-rocr102/*
+          if-no-files-found: error

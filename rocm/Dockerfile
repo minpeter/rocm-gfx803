@@ -65,14 +65,19 @@ RUN /opt/rocm/bin/hipcc -O3 -Wall -Wextra -fPIC -shared --offload-arch=gfx803 \
       -L/opt/rocm/lib -Wl,-rpath,/opt/rocm/lib -lrocblas -ldl \
     && rm -f /tmp/gfx803_sgemm_shim.hip
 
-# And compile our ABI-independent MIT native HIP Wave64 FlashAttention-2 forward kernel (16 zero-spill kernels,
-# 0 v_fma_f32, up to 7.99x faster & 308x less VRAM on L=8192 causal SDPA; loaded via ctypes by gfx803_ops)
+# And compile our ABI-independent MIT native HIP Wave64 FlashAttention-2 + FlashDecoding kernel
+# and Wave64 W4A16 INT4 on-the-fly dequant+GEMV kernel (0 spills, 0 v_fma_f32; loaded via ctypes by gfx803_ops)
 COPY torch/gfx803_ops/csrc/flash_attn_gfx803.hip /tmp/flash_attn_gfx803.hip
+COPY torch/gfx803_ops/csrc/w4a16_gemv_gfx803.hip /tmp/w4a16_gemv_gfx803.hip
 RUN /opt/rocm/bin/hipcc -O3 -Wall -Wextra -ffp-contract=off -fPIC -shared --offload-arch=gfx803 \
       -I/opt/rocm/include /tmp/flash_attn_gfx803.hip \
       -o /opt/rocr-r800/lib/libgfx803_flash_attn.so \
       -L/opt/rocm/lib -Wl,-rpath,/opt/rocm/lib \
-    && rm -f /tmp/flash_attn_gfx803.hip
+    && /opt/rocm/bin/hipcc -O3 -Wall -Wextra -ffp-contract=off -fPIC -shared --offload-arch=gfx803 \
+      -I/opt/rocm/include /tmp/w4a16_gemv_gfx803.hip \
+      -o /opt/rocr-r800/lib/libgfx803_w4a16.so \
+      -L/opt/rocm/lib -Wl,-rpath,/opt/rocm/lib \
+    && rm -f /tmp/flash_attn_gfx803.hip /tmp/w4a16_gemv_gfx803.hip
 
 FROM ${BASE_IMAGE}
 
@@ -82,10 +87,11 @@ LABEL org.opencontainers.image.source="https://github.com/minpeter/rocm-gfx803" 
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
-# 1. Install r800-restored libhsa-runtime64.so, unified FP32+FP16 GEMM shim, and native HIP Wave64 FlashAttention-2
+# 1. Install r800-restored libhsa-runtime64.so, unified GEMM/GEMV/Split-K shim, FlashAttention-2/FlashDecoding, and W4A16 INT4 GEMV
 COPY --from=rocr-builder /opt/rocr-r800/lib/libhsa-runtime64.so* /opt/rocr-r800/lib/
 COPY --from=rocr-builder /opt/rocr-r800/lib/libgfx803_sgemm_shim.so /opt/rocr-r800/lib/libgfx803_sgemm_shim.so
 COPY --from=rocr-builder /opt/rocr-r800/lib/libgfx803_flash_attn.so /opt/rocr-r800/lib/libgfx803_flash_attn.so
+COPY --from=rocr-builder /opt/rocr-r800/lib/libgfx803_w4a16.so /opt/rocr-r800/lib/libgfx803_w4a16.so
 
 # 1b. Pre-bake RX 570 (gfx803_32) MIOpen FindDB (1,449 tuned shapes; symlink gfx803_36 for 36-CU RX 480/580/590)
 COPY rocm/miopen-db/gfx803_32.HIP.fdb.txt /tmp/gfx803_32.HIP.fdb.txt

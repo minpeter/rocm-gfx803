@@ -1,0 +1,190 @@
+name: Build & Publish GitHub Release Assets
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing or new release tag (required when upload_release is true)'
+        required: false
+        default: ''
+      upload_release:
+        description: 'Upload built assets to GitHub Release (leave false for dry-run CI artifact test)'
+        type: boolean
+        required: false
+        default: false
+      base_image:
+        description: 'Pinned ROCm 10.1 gfx803 base image for compiling HIP kernels & wheel'
+        required: false
+        default: 'ghcr.io/schaka/rocm-migraphx-ort-torch-builder:rocm10.1-gfx803-pr13@sha256:e4f59cf9d0280700b14530a5ffe9fc541ce3ec049de49bb5ac4ee24e701d08f1'
+
+concurrency:
+  group: release-assets-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Keep pinned defaults aligned with .github/workflows/ghcr.yml and rocm/Dockerfile
+  BASE_IMAGE: ${{ inputs.base_image || 'ghcr.io/schaka/rocm-migraphx-ort-torch-builder:rocm10.1-gfx803-pr13@sha256:e4f59cf9d0280700b14530a5ffe9fc541ce3ec049de49bb5ac4ee24e701d08f1' }}
+  ROCM_SYSTEMS_REF: '7da43026e4f2ef7600433c38c820732f7a205d22'
+  FORK_REV: '8a28235d7fa75af099e465285d166fa6fa36e137'
+
+permissions:
+  contents: read
+
+jobs:
+  build-cli:
+    name: Build & Test Rust CLI (gfx803-linux-x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ensure rustfmt and clippy components
+        run: rustup component add rustfmt clippy
+
+      - name: Format, lint, test, and build stripped release binary
+        run: |
+          set -euo pipefail
+          cargo fmt --manifest-path cli/Cargo.toml --check
+          cargo clippy --manifest-path cli/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path cli/Cargo.toml
+          cargo build --manifest-path cli/Cargo.toml --release
+
+          mkdir -p dist-cli
+          cp cli/target/release/gfx803 dist-cli/gfx803-linux-x86_64
+          strip dist-cli/gfx803-linux-x86_64 || true
+          chmod +x dist-cli/gfx803-linux-x86_64
+          file dist-cli/gfx803-linux-x86_64
+          ls -lh dist-cli/gfx803-linux-x86_64
+          dist-cli/gfx803-linux-x86_64 version
+
+      - name: Upload CLI release asset artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-cli
+          path: dist-cli/gfx803-linux-x86_64
+          if-no-files-found: error
+
+  build-kernels-and-wheel:
+    name: Build Polaris HIP Kernels, ISA Gate & gfx803_ops Wheel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free runner disk space for ROCm 10.1 base image (~25 GB)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker system prune -af
+          df -h
+
+      - name: Compile gfx803 HIP kernels, run 0-spill/0-v_fma_f32 ISA gate, and build wheel
+        run: |
+          set -euo pipefail
+          mkdir -p dist-kernels
+          docker run --rm --entrypoint bash \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -v "${{ github.workspace }}:/workspace" \
+            -w /workspace \
+            "${BASE_IMAGE}" \
+            -euo pipefail -c '
+              echo "=== [1/4] Building libgfx803_sgemm_shim-rocm10.1-linux-x86_64.so ==="
+              /opt/rocm/bin/hipcc -O3 -Wall -Wextra -fPIC -shared --offload-arch=gfx803 \
+                -I/opt/rocm/include rocm/sgemm-shim/gfx803_sgemm_shim.hip \
+                -o dist-kernels/libgfx803_sgemm_shim-rocm10.1-linux-x86_64.so \
+                -L/opt/rocm/lib -Wl,-rpath,/opt/rocm/lib -lrocblas -ldl
+
+              echo "=== [2/4] Building libgfx803_flash_attn-rocm10.1-linux-x86_64.so ==="
+              /opt/rocm/bin/hipcc -O3 -Wall -Wextra -ffp-contract=off -fPIC -shared --offload-arch=gfx803 \
+                -I/opt/rocm/include torch/gfx803_ops/csrc/flash_attn_gfx803.hip \
+                -o dist-kernels/libgfx803_flash_attn-rocm10.1-linux-x86_64.so \
+                -L/opt/rocm/lib -Wl,-rpath,/opt/rocm/lib
+
+              if [ -f torch/gfx803_ops/csrc/w4a16_gemv_gfx803.hip ]; then
+                echo "=== [2b/4] Building libgfx803_w4a16-rocm10.1-linux-x86_64.so ==="
+                /opt/rocm/bin/hipcc -O3 -Wall -Wextra -ffp-contract=off -fPIC -shared --offload-arch=gfx803 \
+                  -I/opt/rocm/include torch/gfx803_ops/csrc/w4a16_gemv_gfx803.hip \
+                  -o dist-kernels/libgfx803_w4a16-rocm10.1-linux-x86_64.so \
+                  -L/opt/rocm/lib -Wl,-rpath,/opt/rocm/lib
+              else
+                echo "=== [2b/4] Skipping W4A16 kernel (torch/gfx803_ops/csrc/w4a16_gemv_gfx803.hip not present) ==="
+              fi
+
+              echo "=== [3/4] Running Polaris gfx803 0-spill & 0-v_fma_f32 ISA gate ==="
+              bash rocm/check-kernel-isa.sh
+
+              echo "=== [4/4] Building gfx803_ops wheel ==="
+              PIP_BIN="/opt/venv/bin/pip"
+              if [ ! -x "$PIP_BIN" ]; then
+                PIP_BIN="pip3"
+              fi
+              "$PIP_BIN" wheel --no-deps --no-build-isolation --wheel-dir dist-kernels ./torch
+
+              chown -R "${HOST_UID}:${HOST_GID}" dist-kernels
+              ls -lh dist-kernels/
+            '
+
+      - name: Upload kernel libraries & wheel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-kernels-and-wheel
+          path: dist-kernels/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Generate SHA256SUMS-ci.txt & Publish GitHub Release Assets
+    needs: [build-cli, build-kernels-and-wheel]
+    if: ${{ github.ref_type == 'tag' || inputs.upload_release == true }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all built release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS-ci.txt
+        run: |
+          set -euo pipefail
+          rm -f release-assets/SHA256SUMS-ci.txt
+          TMP_SUMS="$(mktemp)"
+          (cd release-assets && LC_ALL=C sha256sum -- * > "$TMP_SUMS")
+          mv "$TMP_SUMS" release-assets/SHA256SUMS-ci.txt
+          echo "=== Release assets & SHA256SUMS-ci.txt ==="
+          ls -lh release-assets/
+          cat release-assets/SHA256SUMS-ci.txt
+
+      - name: Upload assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_TYPE" = "tag" ]; then
+            RELEASE_TAG="$REF_NAME"
+          else
+            RELEASE_TAG="$INPUT_TAG"
+          fi
+
+          if [ -z "$RELEASE_TAG" ]; then
+            echo "ERROR: release tag is empty. Provide inputs.tag when running workflow_dispatch with upload_release=true." >&2
+            exit 1
+          fi
+
+          echo "Target GitHub Release tag: ${RELEASE_TAG}"
+          if gh release view "$RELEASE_TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "Release ${RELEASE_TAG} exists — uploading assets with --clobber..."
+            gh release upload "$RELEASE_TAG" release-assets/* --repo "$REPO" --clobber
+          else
+            echo "Release ${RELEASE_TAG} does not exist — creating release and uploading assets..."
+            gh release create "$RELEASE_TAG" release-assets/* \
+              --repo "$REPO" \
+              --title "$RELEASE_TAG" \
+              --generate-notes
+          fi

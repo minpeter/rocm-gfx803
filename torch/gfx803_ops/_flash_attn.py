@@ -1,11 +1,16 @@
-"""ABI-independent ctypes wrapper for the native Polaris (gfx803) FlashAttention-2 HIP kernel.
+"""ABI-independent ctypes wrapper for the native Polaris (gfx803) FlashAttention-2 + FlashDecoding HIP kernels.
 
 Loads ``libgfx803_flash_attn.so`` via ``ctypes.CDLL`` and passes raw device pointers plus the
 current HIP stream handle (``torch.cuda.current_stream().cuda_stream``), avoiding any ``libtorch``
 C++ ABI dependency so the same compiled ``.so`` works across PyTorch 2.14, 2.15, and future builds.
 
+Decode-regime calls (``Sq <= 8`` and effective ``Skv >= 128``) automatically dispatch inside the
+native library to the Wave64 Split-KV FlashDecoding path (Pass 1 split-KV + Pass 2 LSE combine)
+through the exact same C ABI.
+
 Environment variables:
   GFX803_DISABLE_NATIVE_FLASH_ATTN=1   Disable native kernel dispatch (fall back to chunked/math SDPA).
+  GFX803_DISABLE_FLASH_DECODE=1        Disable Split-KV FlashDecoding (force standard FA2 kernel).
   GFX803_FLASH_ATTN_LIB=/path/to/.so   Override shared library lookup path.
 """
 
@@ -128,6 +133,29 @@ def library_path():
     """Return the loaded shared library path, or None if unavailable."""
     _load_library()
     return _LOADED_PATH
+
+
+def is_flash_decode_enabled():
+    """Return True if the Split-KV FlashDecoding decode path is enabled via environment."""
+    return (
+        os.environ.get('GFX803_DISABLE_NATIVE_FLASH_ATTN', '0') != '1'
+        and os.environ.get('GFX803_DISABLE_FLASH_DECODE', '0') != '1'
+    )
+
+
+def will_use_flash_decode(query, key, is_causal=False):
+    """Return True if ``(query, key)`` matches the native Split-KV FlashDecoding dispatch regime."""
+    if not is_flash_decode_enabled():
+        return False
+    if query.dim() != 4 or key.dim() != 4:
+        return False
+    sq = int(query.shape[2])
+    skv = int(key.shape[2])
+    d = int(query.shape[3])
+    if d <= 0 or d > 128 or sq <= 0 or sq > 8:
+        return False
+    eff_kv = min(sq, skv) if is_causal else skv
+    return eff_kv >= 128
 
 
 def _prepare_qkv(tensor):

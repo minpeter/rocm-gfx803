@@ -490,6 +490,12 @@
       border: 1px solid rgba(245, 158, 11, 0.38);
     }
 
+    .badge-rose {
+      color: var(--rose);
+      background: rgba(244, 63, 94, 0.14);
+      border: 1px solid rgba(244, 63, 94, 0.38);
+    }
+
     /* Segmented Tabs & View Toggle */
     .seg {
       display: inline-flex;
@@ -823,6 +829,182 @@
       font-family: var(--font-mono);
     }
 
+    /* Interactive Polaris Card Planner */
+    .planner-controls {
+      display: grid;
+      grid-template-columns: 1fr 1.5fr 1.25fr;
+      gap: 12px;
+      align-items: end;
+    }
+
+    .planner-field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .planner-label {
+      font-size: 10.5px;
+      font-weight: 750;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+    }
+
+    .planner-select {
+      width: 100%;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--foreground);
+      background: rgba(2, 6, 23, 0.72);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      padding: 8px 10px;
+      cursor: pointer;
+      outline: none;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+
+    .planner-select:hover,
+    .planner-select:focus {
+      border-color: var(--primary);
+      background: rgba(15, 23, 42, 0.95);
+    }
+
+    .planner-select option {
+      background: var(--bg-elev);
+      color: var(--foreground);
+    }
+
+    .planner-seg {
+      width: 100%;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      padding: 3px;
+    }
+
+    .planner-seg button {
+      padding: 6px 6px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .planner-vram-panel {
+      background: rgba(15, 23, 42, 0.78);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 13px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .planner-vram-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    .planner-vram-title {
+      font-weight: 750;
+      color: var(--foreground);
+    }
+
+    .planner-vram-ratio {
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .vram-bar-track {
+      width: 100%;
+      height: 16px;
+      border-radius: 999px;
+      background: rgba(2, 6, 23, 0.85);
+      border: 1px solid var(--border);
+      overflow: hidden;
+      display: flex;
+    }
+
+    .vram-seg {
+      height: 100%;
+      transition: width 0.25s ease;
+      min-width: 0;
+    }
+
+    .vram-seg-weights {
+      background: linear-gradient(90deg, #06b6d4, #22d3ee);
+    }
+
+    .vram-seg-runtime {
+      background: linear-gradient(90deg, #7c3aed, #a78bfa);
+    }
+
+    .vram-seg-free {
+      background: rgba(34, 197, 94, 0.22);
+    }
+
+    .vram-seg-overflow {
+      background: linear-gradient(90deg, #e11d48, #f43f5e);
+    }
+
+    .vram-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 18px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+
+    .vram-legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .vram-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .vram-dot-weights { background: var(--cyan); }
+    .vram-dot-runtime { background: var(--violet); }
+    .vram-dot-free { background: var(--success); }
+    .vram-dot-overflow { background: var(--rose); }
+
+    .planner-callout {
+      font-size: 12px;
+      color: var(--muted);
+      background: rgba(56, 189, 248, 0.08);
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      border-radius: 8px;
+      padding: 8px 11px;
+      line-height: 1.45;
+    }
+
+    .planner-callout strong {
+      color: var(--foreground);
+    }
+
+    .planner-callout.callout-warn {
+      background: rgba(245, 158, 11, 0.09);
+      border-color: rgba(245, 158, 11, 0.35);
+    }
+
+    .planner-callout.callout-danger {
+      background: rgba(244, 63, 94, 0.09);
+      border-color: rgba(244, 63, 94, 0.38);
+    }
+
     /* Responsive Breakpoints */
     @media (max-width: 960px) {
       .kpi-grid {
@@ -830,6 +1012,7 @@
       }
       .grid-2,
       .quickstart,
+      .planner-controls,
       .footer-grid {
         grid-template-columns: 1fr;
       }
@@ -880,6 +1063,7 @@
         <a href="#stt">Korean STT Bakeoff</a>
         <a href="#blender">Blender 5.2 Cycles</a>
         <a href="#hip3dgs">Native HIP 3DGS</a>
+        <a href="#planner">Card Planner</a>
         <a href="#matrix">Capability Matrix</a>
       </nav>
     </div>
@@ -1525,12 +1709,120 @@
       </article>
     </section>
 
-    <!-- SECTION 5: COMPLETE VERIFIED LEDGER & ECOSYSTEM CAPABILITY MATRIX -->
+    <!-- SECTION 6: INTERACTIVE POLARIS CARD PLANNER & LAUNCH COMMAND GENERATOR -->
+    <section id="planner" aria-label="Interactive Polaris Card Planner and Launch Command Generator">
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">6. Interactive Polaris Card Planner &amp; Launch Command Generator</h2>
+            <p class="card-sub">Pick your RX 470–590 card, workload &amp; runtime to estimate VRAM budget, throughput &amp; copy a turnkey command</p>
+          </div>
+          <div class="card-controls">
+            <span id="planner-fit-badge" class="badge badge-success" aria-live="polite">✓ FITS COMFORTABLY</span>
+          </div>
+        </div>
+
+        <div class="planner-controls">
+          <div class="planner-field">
+            <label class="planner-label" for="planner-gpu">1. Polaris GPU (gfx803)</label>
+            <select id="planner-gpu" class="planner-select">
+              <option value="rx570-8" selected>RX 570 8 GiB ★ (Live Ref · 32 CU · 224 GB/s)</option>
+              <option value="rx570-4">RX 570 4 GiB (32 CU · 224 GB/s)</option>
+              <option value="rx470-8">RX 470 8 GiB (32 CU · 211 GB/s)</option>
+              <option value="rx480-8">RX 480 8 GiB (36 CU · 256 GB/s)</option>
+              <option value="rx580-8">RX 580 8 GiB (36 CU · 256 GB/s)</option>
+              <option value="rx590-8">RX 590 8 GiB (36 CU · 256 GB/s)</option>
+            </select>
+          </div>
+
+          <div class="planner-field">
+            <label class="planner-label" for="planner-workload">2. Target Workload</label>
+            <select id="planner-workload" class="planner-select">
+              <option value="llm-int4" selected>Llama-3.1-8B / Qwen2.5-7B (W4A16 INT4 / GGUF Q4_K_M)</option>
+              <option value="llm-fp16">Qwen2.5-3B Instruct (FP16 vLLM / PyTorch)</option>
+              <option value="sd15">Stable Diffusion 1.5 / tiny-sd (ComfyUI + FlashAttn-2)</option>
+              <option value="qwen3-asr">Qwen3-ASR-1.7B Korean STT (Triton Wave64)</option>
+              <option value="sdpa-8k">Long-Context FP16 SDPA (L=8192 causal, FlashAttn-2)</option>
+              <option value="blender">Blender 5.2.2 LTS Cycles HIP (COV4)</option>
+              <option value="hip-2dgs">Zero-PyTorch Native HIP 2DGS v3</option>
+            </select>
+          </div>
+
+          <div class="planner-field">
+            <span id="planner-runtime-label" class="planner-label">3. Runtime Mode</span>
+            <div class="seg planner-seg" role="radiogroup" aria-labelledby="planner-runtime-label">
+              <button type="button" class="active" data-planner-runtime="docker" role="radio" aria-checked="true" title="Docker (GHCR :latest / :pytorch2.15)">Docker GHCR</button>
+              <button type="button" data-planner-runtime="cli" role="radio" aria-checked="false" title="Rust CLI (gfx803 v0.5)">Rust CLI</button>
+              <button type="button" data-planner-runtime="chroot" role="radio" aria-checked="false" title="Docker-Free Chroot (rocm/rocm-run)">Chroot</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="planner-vram-panel" aria-live="polite">
+          <div class="planner-vram-head">
+            <span class="planner-vram-title">Estimated VRAM Budget</span>
+            <span id="planner-vram-ratio" class="planner-vram-ratio">5.50 / 8.00 GiB (68.8%) · 2.50 GiB free headroom</span>
+          </div>
+          <div class="vram-bar-track" role="img" aria-label="Stacked VRAM allocation bar">
+            <div id="planner-bar-weights" class="vram-seg vram-seg-weights" style="width: 57.5%;"></div>
+            <div id="planner-bar-runtime" class="vram-seg vram-seg-runtime" style="width: 11.25%;"></div>
+            <div id="planner-bar-free" class="vram-seg vram-seg-free" style="width: 31.25%;"></div>
+            <div id="planner-bar-overflow" class="vram-seg vram-seg-overflow" style="width: 0%;"></div>
+          </div>
+          <div id="planner-vram-legend" class="vram-legend">
+            <span class="vram-legend-item"><span class="vram-dot vram-dot-weights"></span>Model Weights: <strong>4.60 GiB</strong></span>
+            <span class="vram-legend-item"><span class="vram-dot vram-dot-runtime"></span>Runtime / KV Cache: <strong>0.90 GiB</strong></span>
+            <span class="vram-legend-item"><span class="vram-dot vram-dot-free"></span>Free Headroom: <strong class="c-success">2.50 GiB</strong></span>
+          </div>
+          <div id="planner-callout" class="planner-callout">
+            <strong>FlashAttention-2 VRAM Protection:</strong> Setting <code>GFX803_SDPA_AUTOLOAD=1</code> keeps attention workspace O(N) (<code>16 MiB</code> vs <code>4,936 MiB</code> Math SDPA @ L=8192), preventing OOM spikes on 8 GiB cards.
+          </div>
+        </div>
+
+        <div class="mini-grid cols-4" aria-live="polite">
+          <div class="mini-stat">
+            <div class="k">Peak Compute</div>
+            <div id="planner-spec-tf" class="v c-cyan">5.12 TFLOPS</div>
+            <div id="planner-spec-cu" class="s">32 CU · 1250 MHz · Wave64</div>
+          </div>
+          <div class="mini-stat">
+            <div class="k">Memory Bandwidth</div>
+            <div id="planner-spec-bw" class="v c-amber">224 GB/s</div>
+            <div id="planner-spec-vram" class="s">GDDR5 · 8192 MiB VRAM</div>
+          </div>
+          <div class="mini-stat">
+            <div class="k">Estimated Throughput</div>
+            <div id="planner-est-speed" class="v c-success">192.5 GB/s</div>
+            <div id="planner-est-detail" class="s">~32–38 tok/s Q4 decode</div>
+          </div>
+          <div class="mini-stat">
+            <div class="k">Measurement Basis</div>
+            <div id="planner-basis-title" class="v">Live Measured</div>
+            <div id="planner-basis-sub" class="s">Live RX 570 8 GiB measured</div>
+          </div>
+        </div>
+
+        <div class="cmd-box">
+          <div class="cmd-head">
+            <span id="planner-cmd-label" class="cmd-label">Turnkey Launch Command — Docker (GHCR :latest / :pytorch2.15)</span>
+            <button type="button" id="planner-copy-btn" class="copy-btn" data-copy='docker run --rm --device=/dev/kfd --device=/dev/dri --group-add=video --group-add=render -e GFX803_SDPA_AUTOLOAD=1 -v "$PWD/examples:/examples:ro" ghcr.io/minpeter/rocm-gfx803:latest python /examples/08_w4a16_int4_llm_bench.py'>Copy</button>
+          </div>
+          <div class="cmd-code"><span class="prompt">$</span><span id="planner-cmd-text">docker run --rm --device=/dev/kfd --device=/dev/dri --group-add=video --group-add=render -e GFX803_SDPA_AUTOLOAD=1 -v "$PWD/examples:/examples:ro" ghcr.io/minpeter/rocm-gfx803:latest python /examples/08_w4a16_int4_llm_bench.py</span></div>
+        </div>
+
+        <div class="card-foot">
+          <span>RX 570 8 GiB metrics are 100% live-measured; RX 470/480/580/590 &amp; 4 GiB entries are transparently scaled by GDDR5 BW / CU clocks</span>
+          <code>gfx803 guard · GFX803_SDPA_AUTOLOAD=1 · rocm/rocm-run</code>
+        </div>
+      </article>
+    </section>
+
+    <!-- SECTION 7: COMPLETE VERIFIED LEDGER & ECOSYSTEM CAPABILITY MATRIX -->
     <section id="matrix" aria-label="2026 gfx803 Ecosystem Capability Comparison">
       <article class="card">
         <div class="card-head">
           <div>
-            <h2 class="card-title">6. 2026 gfx803 Ecosystem Capability Matrix</h2>
+            <h2 class="card-title">7. 2026 gfx803 Ecosystem Capability Matrix</h2>
             <p class="card-sub">Turnkey improvements in <code>minpeter/rocm-gfx803</code> (<code>v2026.12.2</code>) built atop <code>Schaka/rocm-gfx803</code> upstream fixes</p>
           </div>
           <span class="badge badge-cyan">GHCR + Releases + Docker-Free Chroot</span>
@@ -1700,6 +1992,312 @@
           });
         });
       });
+
+      /* Interactive Polaris Card Planner & Turnkey Command Generator */
+      (function initPlanner() {
+        var gpuSel = document.getElementById('planner-gpu');
+        var wlSel = document.getElementById('planner-workload');
+        var runtimeBtns = document.querySelectorAll('button[data-planner-runtime]');
+        if (!gpuSel || !wlSel || !runtimeBtns.length) return;
+
+        var POLARIS_GPUS = {
+          'rx570-8': { name: 'RX 570 8 GiB', cu: 32, mhz: 1250, tf: 5.12, bw: 224, vramMiB: 8192, isRef: true },
+          'rx570-4': { name: 'RX 570 4 GiB', cu: 32, mhz: 1250, tf: 5.12, bw: 224, vramMiB: 4096, isRef: false },
+          'rx470-8': { name: 'RX 470 8 GiB', cu: 32, mhz: 1206, tf: 4.94, bw: 211, vramMiB: 8192, isRef: false },
+          'rx480-8': { name: 'RX 480 8 GiB', cu: 36, mhz: 1266, tf: 5.83, bw: 256, vramMiB: 8192, isRef: false },
+          'rx580-8': { name: 'RX 580 8 GiB', cu: 36, mhz: 1340, tf: 6.17, bw: 256, vramMiB: 8192, isRef: false },
+          'rx590-8': { name: 'RX 590 8 GiB', cu: 36, mhz: 1545, tf: 7.12, bw: 256, vramMiB: 8192, isRef: false }
+        };
+
+        var RUNTIME_LABELS = {
+          docker: 'Docker (GHCR :latest / :pytorch2.15)',
+          cli: 'Rust CLI (gfx803 v0.5)',
+          chroot: 'Docker-Free Chroot (rocm/rocm-run)'
+        };
+
+        var WORKLOADS = {
+          'llm-int4': {
+            weightsMiB: 4710,
+            runtimeMiB: 922,
+            scaleAxis: 'bw',
+            calloutHtml: '<strong>FlashAttention-2 &amp; W4A16 Savings:</strong> Packed INT4 cuts 7B–8B weights from ~15 GiB FP16 to <code>~4.6 GiB</code>; <code>GFX803_SDPA_AUTOLOAD=1</code> prevents the <code>4,936 MiB</code> O(N²) SDPA spike during long-context prefill.',
+            formatSpeed: function (scale, isRef) {
+              var bw = (192.5 * scale).toFixed(1);
+              var lo = Math.round(32 * scale);
+              var hi = Math.round(38 * scale);
+              return {
+                val: (isRef ? '' : '~') + bw + ' GB/s',
+                detail: '~' + lo + '–' + hi + ' tok/s Q4 decode (W4A16 GEMV)'
+              };
+            },
+            commands: {
+              docker: 'docker run --rm --device=/dev/kfd --device=/dev/dri --group-add=video --group-add=render -e GFX803_SDPA_AUTOLOAD=1 -v "$PWD/examples:/examples:ro" ghcr.io/minpeter/rocm-gfx803:latest python /examples/08_w4a16_int4_llm_bench.py',
+              cli: 'gfx803 guard --min-free-mib 5800 && gfx803 run env GFX803_SDPA_AUTOLOAD=1 python examples/08_w4a16_int4_llm_bench.py',
+              chroot: 'GFX803_SDPA_AUTOLOAD=1 ./rocm/rocm-run python examples/08_w4a16_int4_llm_bench.py'
+            }
+          },
+          'llm-fp16': {
+            weightsMiB: 6144,
+            runtimeMiB: 819,
+            scaleAxis: 'bw',
+            calloutHtml: '<strong>FlashAttention-2 Critical on 8 GiB:</strong> <code>GFX803_SDPA_AUTOLOAD=1</code> drops L=8192 attention from <code>4,936 MiB</code> to <code>16 MiB</code> (<strong>308× less VRAM</strong>) — run <code>gfx803 guard --min-free-mib 7000</code> before launch.',
+            formatSpeed: function (scale, isRef) {
+              var lo = Math.round(26 * scale);
+              var hi = Math.round(30 * scale);
+              var bw = (191.7 * scale).toFixed(1);
+              return {
+                val: '~' + lo + '–' + hi + ' tok/s',
+                detail: (isRef ? '' : '~') + bw + ' GB/s FP16 Wave64 GEMV'
+              };
+            },
+            commands: {
+              docker: 'GFX803_SDPA_AUTOLOAD=1 docker compose -f rocm/compose.vllm.yml up',
+              cli: 'gfx803 guard --min-free-mib 7000 && gfx803 run --pytorch215 env GFX803_SDPA_AUTOLOAD=1 python examples/02_transformer_topk_decode.py',
+              chroot: 'GFX803_SDPA_AUTOLOAD=1 ./rocm/rocm-run python -m vllm.entrypoints.openai.api_server --model Qwen/Qwen2.5-3B-Instruct --dtype float16 --gpu-memory-utilization 0.85'
+            }
+          },
+          'sd15': {
+            weightsMiB: 1741,
+            runtimeMiB: 717,
+            scaleAxis: 'compute',
+            calloutHtml: '<strong>Native HIP FlashAttention-2 Enabled:</strong> <code>GFX803_SDPA_AUTOLOAD=1</code> eliminates O(N²) cross-attention VRAM spikes, keeping 512×512 SD 1.5 / tiny-sd at <code>~2.4 GiB</code> peak — fits both 4 GiB &amp; 8 GiB Polaris cards.',
+            formatSpeed: function (scale, isRef) {
+              var its = (1.08 * scale).toFixed(2);
+              var sec = (13.0 / scale).toFixed(1);
+              return {
+                val: (isRef ? '' : '~') + its + ' it/s',
+                detail: 'tiny-sd 512×512 · ~' + sec + 's (15-step UNet)'
+              };
+            },
+            commands: {
+              docker: 'GFX803_SDPA_AUTOLOAD=1 docker compose -f rocm/compose.comfyui.yml up',
+              cli: 'gfx803 run --pytorch215 env GFX803_SDPA_AUTOLOAD=1 python examples/07_diffusers_sd_e2e.py --model segmind/tiny-sd',
+              chroot: 'GFX803_SDPA_AUTOLOAD=1 ./rocm/rocm-run python examples/07_diffusers_sd_e2e.py --model segmind/tiny-sd'
+            }
+          },
+          'qwen3-asr': {
+            weightsMiB: 3482,
+            runtimeMiB: 512,
+            scaleAxis: 'bw',
+            calloutHtml: '<strong>Triton Wave64 Flash-Decode:</strong> Sustains <code>~199 GB/s</code> (88.8% GDDR5 peak, ~32× vs math SDPA) at <code>2.08% CER</code>. On 4 GiB cards, use <code>bs=1</code> and run <code>gfx803 guard</code> first.',
+            formatSpeed: function (scale, isRef) {
+              var lo = (14.3 * scale).toFixed(1);
+              var hi = (15.4 * scale).toFixed(1);
+              return {
+                val: (isRef ? '' : '~') + lo + '–' + hi + '× RT',
+                detail: 'B=8 batched · 2.08% CER Korean STT'
+              };
+            },
+            commands: {
+              docker: 'docker compose -f rocm/compose.qwen3-asr.yml up',
+              cli: 'gfx803 guard --min-free-mib 4000 && gfx803 run bash asr/server/run.sh',
+              chroot: './rocm/rocm-run bash asr/server/run.sh'
+            }
+          },
+          'sdpa-8k': {
+            weightsMiB: 48,
+            runtimeMiB: 16,
+            scaleAxis: 'compute',
+            calloutHtml: '<strong>Native HIP FlashAttention-2 Saves 4,920 MiB (308× Less VRAM):</strong> Uses only <code>~64 MiB</code> total (<code>16 MiB</code> scratch) vs <code>4,936 MiB</code> Math SDPA at <code>L=8192</code> causal — fits 4 GiB &amp; 8 GiB effortlessly!',
+            formatSpeed: function (scale, isRef) {
+              var ms = (38.2 / scale).toFixed(1);
+              return {
+                val: (isRef ? '' : '~') + ms + ' ms',
+                detail: 'L=8192 causal · 7.99× faster vs Math SDPA'
+              };
+            },
+            commands: {
+              docker: 'docker run --rm --device=/dev/kfd --device=/dev/dri --group-add=video --group-add=render -e GFX803_SDPA_AUTOLOAD=1 -v "$PWD/examples:/examples:ro" ghcr.io/minpeter/rocm-gfx803:pytorch2.15 python /examples/09_flash_decoding_bench.py',
+              cli: 'gfx803 run --pytorch215 env GFX803_SDPA_AUTOLOAD=1 python examples/09_flash_decoding_bench.py',
+              chroot: 'GFX803_SDPA_AUTOLOAD=1 ./rocm/rocm-run python examples/09_flash_decoding_bench.py'
+            }
+          },
+          'blender': {
+            weightsMiB: 1229,
+            runtimeMiB: 614,
+            scaleAxis: 'compute',
+            calloutHtml: '<strong>Cycles HIP COV4 (256/84) + Isolated OIDN:</strong> Compiled with <code>-mcode-object-version=4</code> to eliminate LLVM 19 page-0 faults (<code>0</code> VM faults) — <code>2.53×</code> / <code>2.26×</code> faster than 24T CPU.',
+            formatSpeed: function (scale, isRef) {
+              var s540 = (13.03 / scale).toFixed(2);
+              var s1080 = (36.05 / scale).toFixed(1);
+              return {
+                val: (isRef ? '' : '~') + s540 + 's 540p',
+                detail: (isRef ? '' : '~') + s1080 + 's 1080p+OIDN · ' + (isRef ? '52.5s' : '~' + (52.5 / scale).toFixed(1) + 's') + ' caustics'
+              };
+            },
+            commands: {
+              docker: 'docker run --rm --device=/dev/kfd --device=/dev/dri --group-add=video --group-add=render -v "$PWD:/work" ghcr.io/minpeter/rocm-gfx803:latest bash -c "cd /work/blender/workstation-5.2 && python3 bench_suite.py"',
+              cli: 'gfx803 guard --min-free-mib 2048 && gfx803 perf high && python3 blender/workstation-5.2/bench_suite.py',
+              chroot: './rocm/rocm-run python3 blender/workstation-5.2/bench_suite.py'
+            }
+          },
+          'hip-2dgs': {
+            weightsMiB: 492,
+            runtimeMiB: 266,
+            scaleAxis: 'hybrid',
+            calloutHtml: '<strong>Zero-PyTorch Pure HIP Binary:</strong> Wave64 <code>__shfl</code> reductions (<code>64×</code> fewer global atomics) keep peak VRAM under <code>760 MiB</code> — coexists cleanly alongside ASR or display workloads on 4 GiB &amp; 8 GiB cards.',
+            formatSpeed: function (scale, isRef) {
+              var its = (9.41 * scale).toFixed(2);
+              return {
+                val: (isRef ? '' : '~') + its + ' it/s',
+                detail: '29.181 dB ALCC-PSNR · 6.028 MiB SPZ'
+              };
+            },
+            commands: {
+              docker: 'docker run --rm --device=/dev/kfd --device=/dev/dri --group-add=video --group-add=render -v "$PWD/3dgs-hip:/work" ghcr.io/minpeter/rocm-gfx803:latest bash -c "make -C /work/native_trainer_v3 && /work/native_trainer_v3/hip_3dgs_v3 --help"',
+              cli: 'gfx803 guard --min-free-mib 1024 && make -C 3dgs-hip/native_trainer_v3 && ./3dgs-hip/native_trainer_v3/hip_3dgs_v3 --help',
+              chroot: './rocm/rocm-run bash -c "make -C 3dgs-hip/native_trainer_v3 && ./3dgs-hip/native_trainer_v3/hip_3dgs_v3 --help"'
+            }
+          }
+        };
+
+        var currentRuntime = 'docker';
+
+        var fitBadge = document.getElementById('planner-fit-badge');
+        var vramRatio = document.getElementById('planner-vram-ratio');
+        var barWeights = document.getElementById('planner-bar-weights');
+        var barRuntime = document.getElementById('planner-bar-runtime');
+        var barFree = document.getElementById('planner-bar-free');
+        var barOverflow = document.getElementById('planner-bar-overflow');
+        var vramLegend = document.getElementById('planner-vram-legend');
+        var calloutEl = document.getElementById('planner-callout');
+        var specTf = document.getElementById('planner-spec-tf');
+        var specCu = document.getElementById('planner-spec-cu');
+        var specBw = document.getElementById('planner-spec-bw');
+        var specVram = document.getElementById('planner-spec-vram');
+        var estSpeed = document.getElementById('planner-est-speed');
+        var estDetail = document.getElementById('planner-est-detail');
+        var basisTitle = document.getElementById('planner-basis-title');
+        var basisSub = document.getElementById('planner-basis-sub');
+        var cmdLabel = document.getElementById('planner-cmd-label');
+        var cmdText = document.getElementById('planner-cmd-text');
+        var copyBtn = document.getElementById('planner-copy-btn');
+
+        function fmtMem(mib) {
+          if (Math.abs(mib) < 256) {
+            return Math.round(mib) + ' MiB';
+          }
+          return (mib / 1024).toFixed(2) + ' GiB';
+        }
+
+        function updatePlanner() {
+          var gpu = POLARIS_GPUS[gpuSel.value] || POLARIS_GPUS['rx570-8'];
+          var wl = WORKLOADS[wlSel.value] || WORKLOADS['llm-int4'];
+          var usedMiB = wl.weightsMiB + wl.runtimeMiB;
+          var headroomMiB = gpu.vramMiB - usedMiB;
+          var headroomGiB = headroomMiB / 1024;
+          var pctUsed = (usedMiB / gpu.vramMiB) * 100;
+
+          /* Fit status badge */
+          fitBadge.classList.remove('badge-success', 'badge-amber', 'badge-rose');
+          calloutEl.classList.remove('callout-warn', 'callout-danger');
+          var isOom = headroomMiB < 0;
+          var isTight = !isOom && headroomGiB < 1.5;
+
+          if (isOom) {
+            fitBadge.classList.add('badge-rose');
+            fitBadge.textContent = '✕ EXCEEDS VRAM (Needs 8 GiB or Q4)';
+            calloutEl.classList.add('callout-danger');
+          } else if (isTight) {
+            fitBadge.classList.add('badge-amber');
+            fitBadge.textContent = '⚠ TIGHT — RUN gfx803 guard';
+            calloutEl.classList.add('callout-warn');
+          } else {
+            fitBadge.classList.add('badge-success');
+            fitBadge.textContent = '✓ FITS COMFORTABLY';
+          }
+
+          /* Stacked VRAM bar */
+          if (isOom) {
+            var totalSpan = usedMiB;
+            var fitWeights = Math.min(wl.weightsMiB, gpu.vramMiB);
+            var fitRuntime = Math.max(0, gpu.vramMiB - fitWeights);
+            var overMiB = usedMiB - gpu.vramMiB;
+            barWeights.style.width = ((fitWeights / totalSpan) * 100).toFixed(2) + '%';
+            barRuntime.style.width = ((fitRuntime / totalSpan) * 100).toFixed(2) + '%';
+            barFree.style.width = '0%';
+            barOverflow.style.width = ((overMiB / totalSpan) * 100).toFixed(2) + '%';
+            vramRatio.textContent = fmtMem(usedMiB) + ' / ' + (gpu.vramMiB / 1024).toFixed(2) + ' GiB (' + pctUsed.toFixed(0) + '%) · Exceeds by ' + fmtMem(overMiB);
+            vramLegend.innerHTML =
+              '<span class="vram-legend-item"><span class="vram-dot vram-dot-weights"></span>Model Weights: <strong>' + fmtMem(wl.weightsMiB) + '</strong></span>' +
+              '<span class="vram-legend-item"><span class="vram-dot vram-dot-runtime"></span>Runtime / KV Cache: <strong>' + fmtMem(wl.runtimeMiB) + '</strong></span>' +
+              '<span class="vram-legend-item"><span class="vram-dot vram-dot-overflow"></span>VRAM Deficit: <strong class="c-rose">-' + fmtMem(overMiB) + ' (OOM)</strong></span>';
+          } else {
+            var wPct = Math.max(usedMiB > 0 ? 1.5 : 0, (wl.weightsMiB / gpu.vramMiB) * 100);
+            var rPct = Math.max(wl.runtimeMiB > 0 ? 0.8 : 0, (wl.runtimeMiB / gpu.vramMiB) * 100);
+            var fPct = Math.max(0, 100 - wPct - rPct);
+            barWeights.style.width = wPct.toFixed(2) + '%';
+            barRuntime.style.width = rPct.toFixed(2) + '%';
+            barFree.style.width = fPct.toFixed(2) + '%';
+            barOverflow.style.width = '0%';
+            vramRatio.textContent = fmtMem(usedMiB) + ' / ' + (gpu.vramMiB / 1024).toFixed(2) + ' GiB (' + pctUsed.toFixed(1) + '%) · ' + fmtMem(headroomMiB) + ' free headroom';
+            var headroomClass = isTight ? 'c-amber' : 'c-success';
+            vramLegend.innerHTML =
+              '<span class="vram-legend-item"><span class="vram-dot vram-dot-weights"></span>Model Weights: <strong>' + fmtMem(wl.weightsMiB) + '</strong></span>' +
+              '<span class="vram-legend-item"><span class="vram-dot vram-dot-runtime"></span>Runtime / KV Cache: <strong>' + fmtMem(wl.runtimeMiB) + '</strong></span>' +
+              '<span class="vram-legend-item"><span class="vram-dot vram-dot-free"></span>Free Headroom: <strong class="' + headroomClass + '">' + fmtMem(headroomMiB) + '</strong></span>';
+          }
+
+          calloutEl.innerHTML = isOom
+            ? '<strong>Exceeds ' + gpu.name + ' VRAM:</strong> Needs an <strong>8 GiB Polaris card</strong> (RX 470/480/570/580/590 8 GiB) or a smaller / Q4-quantized model. ' + wl.calloutHtml
+            : wl.calloutHtml;
+
+          /* Specs & Scaling */
+          var bwScale = gpu.bw / 224.0;
+          var tfScale = gpu.tf / 5.12;
+          var scale = wl.scaleAxis === 'bw' ? bwScale : (wl.scaleAxis === 'compute' ? tfScale : (0.5 * bwScale + 0.5 * tfScale));
+          var axisLabel = wl.scaleAxis === 'bw' ? 'BW' : (wl.scaleAxis === 'compute' ? 'CU/clock' : 'BW/CU');
+
+          specTf.textContent = gpu.tf.toFixed(2) + ' TFLOPS';
+          specCu.textContent = gpu.cu + ' CU · ' + gpu.mhz + ' MHz · Wave64';
+          specBw.textContent = gpu.bw + ' GB/s';
+          specVram.textContent = 'GDDR5 · ' + gpu.vramMiB + ' MiB VRAM';
+
+          estSpeed.classList.remove('c-success', 'c-amber', 'c-rose');
+          if (isOom) {
+            estSpeed.classList.add('c-rose');
+            estSpeed.textContent = 'Exceeds 4 GiB';
+            estDetail.textContent = 'Use 8 GiB card or smaller Q4 model';
+          } else {
+            var sp = wl.formatSpeed(scale, gpu.isRef);
+            estSpeed.classList.add(isTight ? 'c-amber' : 'c-success');
+            estSpeed.textContent = sp.val;
+            estDetail.textContent = sp.detail;
+          }
+
+          if (gpu.isRef) {
+            basisTitle.textContent = 'Live Measured';
+            basisTitle.className = 'v c-success';
+            basisSub.textContent = 'Live RX 570 8 GiB measured';
+          } else {
+            basisTitle.textContent = '~' + scale.toFixed(2) + '× Ref';
+            basisTitle.className = 'v c-cyan';
+            basisSub.textContent = 'Estimated (~' + scale.toFixed(2) + '× ' + axisLabel + ' scaling from RX 570)';
+          }
+
+          /* Command box */
+          var cmd = wl.commands[currentRuntime] || wl.commands.docker;
+          cmdLabel.textContent = 'Turnkey Launch Command — ' + RUNTIME_LABELS[currentRuntime] + (isTight ? ' (preflight recommended)' : '');
+          cmdText.textContent = cmd;
+          copyBtn.setAttribute('data-copy', cmd);
+        }
+
+        gpuSel.addEventListener('change', updatePlanner);
+        wlSel.addEventListener('change', updatePlanner);
+        runtimeBtns.forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            currentRuntime = btn.getAttribute('data-planner-runtime') || 'docker';
+            runtimeBtns.forEach(function (b) {
+              var active = b === btn;
+              b.classList.toggle('active', active);
+              b.setAttribute('aria-checked', active ? 'true' : 'false');
+            });
+            updatePlanner();
+          });
+        });
+
+        updatePlanner();
+      })();
 
       /* Live-verified benchmark datasets */
       var COLORS = {

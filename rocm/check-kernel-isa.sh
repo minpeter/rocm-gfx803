@@ -230,6 +230,12 @@ audit_hip_target \
   "-ffp-contract=off" \
   ""
 
+audit_hip_target \
+  "w4a16_gemv_gfx803" \
+  "torch/gfx803_ops/csrc/w4a16_gemv_gfx803.hip" \
+  "-ffp-contract=off" \
+  ""
+
 echo ""
 echo "Polaris (gfx803) ISA & Register-Spill Regression Gate Summary"
 echo "============================================================================================================="

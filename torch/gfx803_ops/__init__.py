@@ -6,8 +6,9 @@ import os
 import torch
 import torch.nn.functional as F
 
-from . import _flash_attn, _fused_ops
+from . import _flash_attn, _fused_ops, _w4a16
 from ._fused_ops import fused_rms_norm, fused_rope, fused_swiglu
+from ._w4a16 import W4A16Linear, dequantize_w4a16, quantize_w4a16, w4a16_linear
 
 _tv_lib = None
 _deform_registered = False
