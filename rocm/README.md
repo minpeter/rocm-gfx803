@@ -297,30 +297,26 @@ PY
 Running ComfyUI inside `rocm10-chroot` avoids multi-hour ROCm 6.4 Docker builds and avoids unpatched ROCm 6.4 kernel/LayerNorm/WGM8/TC-coherence image corruption reported on Polaris GPUs. Because `/opt/venv` is itself a virtual environment, `venv --system-site-packages` exposes `/usr` rather than `/opt/venv`'s ROCm PyTorch; instead, create a venv and write a `.pth` file pointing to `/opt/venv/lib/python3.12/site-packages` (matching [`../torch/scripts/setup-env.sh`](../torch/scripts/setup-env.sh)) so PyPI does not overwrite the rootfs's ROCm `torch*` wheels:
 
 ```bash
-# 1. Clone ComfyUI and create a venv layered over /opt/venv via a .pth file
+# 1. Clone ComfyUI and create a venv layered over /opt/venv via .pth files
 git clone https://github.com/comfyanonymous/ComfyUI.git ~/ComfyUI
-rocm/rocm10-chroot bash -euc '
+rocm/rocm-run bash -euc '
   /opt/venv/bin/python -m venv ~/comfyui-venv
   echo /opt/venv/lib/python3.12/site-packages > ~/comfyui-venv/lib/python3.12/site-packages/rootfs-torch.pth
+  echo "import _gfx803_ops_autoload; _gfx803_ops_autoload.install_hook()" > ~/comfyui-venv/lib/python3.12/site-packages/zzz_gfx803_ops.pth
 '
 
 # 2. Install ComfyUI dependencies while pinning rootfs torch/torchvision/torchaudio
 #    (-c /opt/pip-constraints.txt prevents transitive deps such as spandrel/kornia from pulling PyPI CUDA wheels)
-rocm/rocm10-chroot bash -euc '
+rocm/rocm-run bash -euc '
   grep -Ev "^(torch|torchvision|torchaudio)($|[<>=!~])" ~/ComfyUI/requirements.txt > /tmp/comfy-reqs.txt
   ~/comfyui-venv/bin/pip install -c /opt/pip-constraints.txt -r /tmp/comfy-reqs.txt
 '
 
-# 3. Launch with --lowvram for 8 GiB Polaris cards
-rocm/rocm10-chroot env \
-  HSA_OVERRIDE_GFX_VERSION=8.0.3 \
-  ROC_ENABLE_PRE_VEGA=1 \
-  TORCH_BLAS_PREFER_HIPBLASLT=0 \
-  LD_PRELOAD=/opt/rocm/lib/libgfx803_sgemm_shim.so \
-  ~/comfyui-venv/bin/python ~/ComfyUI/main.py \
-    --listen 127.0.0.1 \
-    --port 8188 \
-    --lowvram
+# 3. Launch with --lowvram for 8 GiB Polaris cards (or use `docker compose -f rocm/compose.comfyui.yml up`)
+rocm/rocm-run ~/comfyui-venv/bin/python ~/ComfyUI/main.py \
+  --listen 127.0.0.1 \
+  --port 8188 \
+  --lowvram
 ```
 
 > Add `--fp32-vae` if a specific checkpoint's VAE produces FP16 NaNs on your model.

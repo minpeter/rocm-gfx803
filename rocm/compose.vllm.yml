@@ -18,7 +18,7 @@ services:
     ports:
       - "127.0.0.1:8000:8000"
     environment:
-      PYTHONPATH: "/opt/rocm/share/amd_smi"
+      PYTHONPATH: "/opt/rocm/lib:/opt/rocm/share/amd_smi"
       VLLM_USE_TRITON_FLASH_ATTN: "0"
       HF_TOKEN: "${HF_TOKEN:-}"
       VLLM_MODEL: "${VLLM_MODEL:-Qwen/Qwen2.5-3B-Instruct}"

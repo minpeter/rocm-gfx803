@@ -28,14 +28,23 @@ services:
       - bash
       - -euc
       - |
+        # /workspace/ComfyUI/models is pre-mounted as a volume, so /workspace/ComfyUI is non-empty on first boot;
+        # initialize git in place rather than `git clone` into a non-empty directory.
         if [ ! -d /workspace/ComfyUI/.git ]; then
-          git clone --depth 1 https://github.com/comfyanonymous/ComfyUI.git /workspace/ComfyUI
+          git init -q /workspace/ComfyUI
+          git -C /workspace/ComfyUI remote add origin https://github.com/comfyanonymous/ComfyUI.git
+          git -C /workspace/ComfyUI fetch --depth 1 origin HEAD
+          git -C /workspace/ComfyUI checkout -f FETCH_HEAD
         fi
-        if [ ! -x /workspace/venv/bin/python ]; then
-          /opt/venv/bin/python -m venv /workspace/venv
-          echo /opt/venv/lib/python3.12/site-packages > /workspace/venv/lib/python3.12/site-packages/rootfs-torch.pth
+        if [ ! -f /workspace/venv/.comfyui-ready ]; then
+          [ -x /workspace/venv/bin/python ] || /opt/venv/bin/python -m venv /workspace/venv
+          site_pkg="$$(/workspace/venv/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+          printf '%s\n' '/opt/venv/lib/python3.12/site-packages' > "$${site_pkg}/rootfs-torch.pth"
+          # Python does not recurse .pth files from referenced site-packages, so register gfx803_ops autoload here too.
+          printf '%s\n' 'import _gfx803_ops_autoload; _gfx803_ops_autoload.install_hook()' > "$${site_pkg}/zzz_gfx803_ops.pth"
           grep -Ev '^(torch|torchvision|torchaudio)($|[<>=!~])' /workspace/ComfyUI/requirements.txt > /tmp/comfy-reqs.txt
           /workspace/venv/bin/pip install --no-cache-dir -c /opt/pip-constraints.txt -r /tmp/comfy-reqs.txt
+          touch /workspace/venv/.comfyui-ready
         fi
         exec /workspace/venv/bin/python /workspace/ComfyUI/main.py \
           --listen 0.0.0.0 --port 8188 --lowvram $${COMFYUI_EXTRA_ARGS}

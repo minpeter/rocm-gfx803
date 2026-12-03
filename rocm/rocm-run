@@ -92,18 +92,23 @@ if [ "$USE_SGEMM" -eq 1 ]; then
   fi
 fi
 
+rocm_pypath="/opt/rocm/lib:/opt/rocm/share/amd_smi"
 if [ "$USE_OPS" -eq 1 ]; then
   env_args+=("GFX803_OPS_AUTOLOAD=${GFX803_OPS_AUTOLOAD:-1}")
-  if [ -d "$REPO_ROOT/torch/gfx803_ops" ]; then
-    env_args+=("PYTHONPATH=$REPO_ROOT/torch${PYTHONPATH:+:$PYTHONPATH}")
-  elif [ -n "${PYTHONPATH:-}" ]; then
-    env_args+=("PYTHONPATH=$PYTHONPATH")
+  py_parts=()
+  # If the rootfs is an upstream Schaka image without zzz_gfx803_ops.pth, enable sitecustomize lazy autoload.
+  if [ -d "$SCRIPT_DIR/rocm10-site" ] && ! compgen -G "$ROCM10_ROOT/opt/venv/lib/python*/site-packages/zzz_gfx803_ops.pth" >/dev/null; then
+    py_parts+=("$SCRIPT_DIR/rocm10-site")
   fi
+  if [ -d "$REPO_ROOT/torch/gfx803_ops" ]; then
+    py_parts+=("$REPO_ROOT/torch")
+  fi
+  [ -n "${PYTHONPATH:-}" ] && py_parts+=("$PYTHONPATH")
+  py_parts+=("$rocm_pypath")
+  env_args+=("PYTHONPATH=$(IFS=:; printf '%s' "${py_parts[*]}")")
 else
   env_args+=("GFX803_OPS_AUTOLOAD=0")
-  if [ -n "${PYTHONPATH:-}" ]; then
-    env_args+=("PYTHONPATH=$PYTHONPATH")
-  fi
+  env_args+=("PYTHONPATH=${PYTHONPATH:+$PYTHONPATH:}$rocm_pypath")
 fi
 
 # Forward common optional env vars when set in caller's shell.
