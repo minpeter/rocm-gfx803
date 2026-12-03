@@ -1,6 +1,6 @@
 # `gfx803` — Zero-Dependency Rust CLI
 
-A single ~501 KB stripped Linux x86_64 binary written in pure Rust (`std` only, **zero external crates**) for AMD Polaris (`gfx803`: RX 470 / 480 / 570 / 580 / 590) hardware diagnostics, runtime inspection, GPU benchmarking, hardware report generation, and live workload execution.
+A single ~513 KB stripped Linux x86_64 binary written in pure Rust (`std` only, **zero external crates**) for AMD Polaris (`gfx803`: RX 470 / 480 / 570 / 580 / 590) hardware diagnostics, GPU DPM clock/power profile control, runtime inspection, GPU benchmarking, hardware report generation, and live workload execution.
 
 ## Quick Install
 
@@ -57,14 +57,15 @@ GFX803_IMAGE=ghcr.io/minpeter/rocm-gfx803:pytorch2.15 gfx803 verify --check-r800
 cargo test --manifest-path cli/Cargo.toml
 cargo clippy --manifest-path cli/Cargo.toml --all-targets -- -D warnings
 cargo build --manifest-path cli/Cargo.toml --release
-# Output: cli/target/release/gfx803 (~501 KB)
+# Output: cli/target/release/gfx803 (~513 KB)
 ```
 
-## Commands (`v0.3.0`)
+## Commands (`v0.4.0`)
 
 | Command | Description |
 |---|---|
 | `gfx803 doctor [--json] [--strict]` | Native Rust hardware & kernel diagnostics: Linux kernel regression check (`6.13–6.14`, `7.0`), `/dev/kfd` & `/dev/dri/renderD*` RW access, KFD topology (`gfx_target_version=80003`, `simd_count`, `io_links/0` PCIe 32/64-bit AtomicOps flags), VRAM usage & mining-VBIOS MCLK (`>1750 MHz`) detection, PCIe ASPM policy, and ROCm 10.1 rootfs + `r800` addrlib detection |
+| `gfx803 perf [status \| high \| auto] [--card cardN] [--json]` | Inspects `/sys/class/drm/card*/device/power_dpm_force_performance_level`, active/max `pp_dpm_sclk` & `pp_dpm_mclk` clocks (table or `--json`), and switches DPM performance level between `high` (locked peak clocks for benchmarks) and `auto` (with sudo/udev hints on permission denied) |
 | `gfx803 info [--rootfs PATH] [--image IMG \| --pytorch215]` | Compact single-screen summary of host OS/kernel, Polaris GPU + VRAM, and ROCm 10.1 runtime versions (`torch`, `HIP`, `triton`, `onnxruntime`, `vllm`, `gfx803_ops`, and live `r800` addrlib `imageSupport` status) |
 | `gfx803 bench [--rootfs PATH] [--image IMG \| --pytorch215] [--json]` | Quick Polaris GPU benchmark inside ROCm 10.1 measuring `2048^3` FP16 HGEMM TFLOPS, `2048^3` FP32 SGEMM TFLOPS, 16 MB H2D/D2H bandwidth (GB/s), and `[2, 4] k=2` `torch.topk` latency (human table or `--json`) |
 | `gfx803 report [--rootfs PATH] [--image IMG \| --pytorch215]` | Collects host `doctor` summary, `info` runtime versions, and live `bench` metrics into a copy-pasteable GitHub Markdown Hardware Verification Report with a direct issue submission link |
@@ -87,6 +88,25 @@ cargo build --manifest-path cli/Cargo.toml --release
 [PASS] PCIe ASPM policy: [default]
 [PASS] ROCm 10.1 rootfs: /home/minpeter/rocm10/rootfs (r800_addrlib=true)
 === Summary: 7 passed, 0 warnings, 0 failed ===
+```
+
+### `gfx803 perf`
+
+```text
+=== gfx803 perf v0.4.0 ===
+Card     PCI ID   DPM Level   SCLK (active / max)   MCLK (active / max)   Writable
+-----------------------------------------------------------------------------------
+card0    0x67df   auto        300 / 1250 MHz        300 / 1750 MHz        no (root)
+
+Tip: run `sudo gfx803 perf high` before benchmarking to lock peak clocks, and `sudo gfx803 perf auto` afterwards.
+```
+
+Lock peak clocks before running benchmarks or MIOpen tuning, then restore `auto`:
+
+```sh
+sudo gfx803 perf high
+gfx803 perf status --json
+sudo gfx803 perf auto
 ```
 
 ### `gfx803 info`

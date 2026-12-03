@@ -56,7 +56,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && cmake --install /tmp/rocr-build/build \
     && rm -rf /tmp/rocr-build /tmp/rocr-r800-addrlib.patch
 
-# Also compile our standalone MIT 64x64 register-tiled FP32 SGEMM shim (4.62x faster on 4096^3)
+# Also compile our standalone MIT 3-tier zero-spill v_mac_f32 FP32 SGEMM shim (up to 3.99 TFLOPS / 23.4x faster)
 COPY rocm/sgemm-shim/gfx803_sgemm_shim.hip /tmp/gfx803_sgemm_shim.hip
 RUN /opt/rocm/bin/hipcc -O3 -fPIC -shared --offload-arch=gfx803 \
       -I/opt/rocm/include /tmp/gfx803_sgemm_shim.hip \
