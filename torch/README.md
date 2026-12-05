@@ -45,17 +45,24 @@ $R .venv/bin/python scripts/run_triposr.py work/out photo
 
 `gfx803_ops` ([`gfx803_ops/__init__.py`](gfx803_ops/__init__.py)) provides drop-in Polaris (`gfx803`) kernels and workarounds with zero `libtorch` C++ ABI coupling:
 
-- **Native HIP Wave64 FlashAttention-2 (`gfx803_ops._flash_attn`, `install_sdpa()`)**:
-  - Loads `libgfx803_flash_attn.so` via `ctypes` and dispatches directly on the active HIP stream for CUDA `fp16`/`fp32` inference tensors (`D <= 128`, `dropout_p == 0`, supporting causal masking, GQA, broadcastable `bool`/`fp16`/`fp32` `attn_mask`, and non-contiguous transposed views in `O(N)` VRAM — up to **`7.99×` faster** and **`308×` less VRAM** on long sequences than PyTorch math SDPA).
-  - Unsupported shapes/dtypes, `dropout_p > 0`, or active autograd fall back cleanly to query-block `chunked_sdpa` or upstream PyTorch SDPA. Set `GFX803_DISABLE_NATIVE_FLASH_ATTN=1` to force the fallback path.
+- **Native HIP Wave64 FlashAttention-2 & Split-KV FlashDecoding (`gfx803_ops._flash_attn`, `install_sdpa()`)**:
+  - Loads `libgfx803_flash_attn.so` (34 zero-spill kernels) via `ctypes` and dispatches directly on the active HIP stream for CUDA `fp16`/`fp32` inference tensors (`D <= 128`, `dropout_p == 0`, supporting causal masking, GQA, broadcastable `bool`/`fp16`/`fp32` `attn_mask`, and non-contiguous transposed views in `O(N)` VRAM):
+    - **Long-context prefill (`L=8192`, FP16)**: `D=64` causal **`35.05 ms`** (`1.96 TFLOPS`, **`8.70×` faster** & **`308×` less VRAM** vs `305.1 ms / 4,936 MiB` Math SDPA), `D=64` full **`63.58 ms`** (`2.16 TFLOPS`), `D=128` causal **`83.91 ms`** (`1.64 TFLOPS`, `120 MiB`).
+    - **Split-KV FlashDecoding (`Sq=1`, FP16)**: Llama-3 GQA `32/8×128, Skv=8192` **`0.357 ms`** (**`19.64×`** vs Math `7.007 ms`, **`16.84×`** vs FA2, **`94.0 GB/s`**, `64 MiB`, `err 2.16e-05`); MHA `8/8×64, Skv=8192` **`0.237 ms`** (**`26.76×`** vs FA2, `70.8 GB/s`).
+  - Unsupported shapes/dtypes, `dropout_p > 0`, or active autograd fall back cleanly to query-block `chunked_sdpa` or upstream PyTorch SDPA. Set `GFX803_DISABLE_NATIVE_FLASH_ATTN=1` (or `GFX803_DISABLE_FLASH_DECODE=1`) to force the fallback path.
 - **Zero-patch SDPA autoload (`GFX803_SDPA_AUTOLOAD=1`)**:
   - [`_gfx803_ops_autoload.py`](_gfx803_ops_autoload.py) installs a zero-overhead `sys.meta_path` post-import hook (`GFX803_OPS_AUTOLOAD=1` by default).
   - Setting **`GFX803_SDPA_AUTOLOAD=1`** (default `0` for backwards compatibility; enabled by default in [`../rocm/compose.comfyui.yml`](../rocm/compose.comfyui.yml)) automatically calls `gfx803_ops.install_sdpa(half=True)` as soon as `torch` finishes importing, giving ComfyUI and Hugging Face / `diffusers` workloads native Wave64 FlashAttention-2 with zero model patches.
-- **Public Wave64 Triton Fused Ops (`gfx803_ops._fused_ops`)**:
-  - `gfx803_ops.fused_rms_norm(x, weight, eps=1e-6)`: Polaris Wave64 Triton RMSNorm (`num_warps=4`, FP32 variance accumulation, `BLOCK_SIZE = next_pow2(N)`) on CUDA/HIP inference tensors with `N <= 8192`.
-  - `gfx803_ops.fused_swiglu(gate, up)`: Single-pass Wave64 Triton fused `silu(gate) * up` (1 GDDR5 round-trip instead of 3 separate kernels).
-  - `gfx803_ops.fused_rope(x, cos, sin)`: Single-pass Wave64 Triton fused NeoX half-split RoPE (`[x1*cos - x2*sin, x2*cos + x1*sin]`, accepting both `D//2` and full duplicated `D` `cos`/`sin` with zero-copy broadcast strides).
-  - All three helpers transparently fall back to exact FP32-accumulated PyTorch on CPU, active autograd (`requires_grad` under `torch.is_grad_enabled()`), unsupported shapes/dtypes, missing Triton, or `GFX803_DISABLE_TRITON_OPS=1`.
+- **Wave64 W4A16 INT4 GEMV (`gfx803_ops._w4a16`) & 1-Line `gfx803_ops.optimize_model()`**:
+  - Loads `libgfx803_w4a16.so` (10 zero-spill kernels, MaxVGPR 64 = 4 waves/SIMD) via `ctypes` for on-the-fly INT4 nibble dequantization + `v_mac_f32` GEMV (`group_size ∈ {32, 64, 128}`, symmetric/asymmetric): live RX 570 7B `M=1` decode hits **`2.28×`** faster on FFN Down (`0.485 → 0.213 ms`, **`109.5 GB/s`**), **`1.83×`** FFN Up (`90.1 GB/s`), **`1.49×`** Attn (`68.8 GB/s`), and **`3.88×`** weight VRAM compression (`cos > 0.9999`).
+  - `gfx803_ops.optimize_model(model, quantize="w4a16")` automatically quantizes linear layers (preserving `lm_head`), fuses RMSNorm layers, and installs native HIP FlashAttention-2 in one call — measured **`1.93×`** decode speedup (`167.5 → 323.0 tok/s`, `5.970 → 3.096 ms/tok`), **`2.44×`** smaller allocated VRAM (`376.1 → 154.3 MB`, weights `3.11×`), `cos_sim = 0.994544`.
+- **Zero-JIT Native HIP Wave64 Fused Ops (`gfx803_ops._fused_ops`)**:
+  - Loads `libgfx803_fused_ops.so` (16 zero-spill kernels, MaxVGPR 60 = 10 waves/SIMD, **0 ms JIT cold-start**) with automatic Triton/PyTorch fallback:
+    - `gfx803_ops.fused_swiglu(gate, up)`: **`180.6 GB/s`** (`0.749 ms`, `4096×5504` FP16 — **80.6% GDDR5 peak**).
+    - `gfx803_ops.fused_rms_norm(x, weight, eps=1e-6)`: **`162.6 GB/s`** (`0.206 ms`, `4096×2048` FP16).
+    - `gfx803_ops.fused_layer_norm(x, weight, bias, eps=1e-5)`: **`159.5 GB/s`** (`0.210 ms`, `4096×2048` FP16).
+    - `gfx803_ops.fused_rope(x, cos, sin)`: **`156.9 GB/s`** (`0.107 ms`, `1×32×1024×128` FP16).
+  - All helpers transparently fall back to exact FP32-accumulated PyTorch on CPU, active autograd (`requires_grad` under `torch.is_grad_enabled()`), unsupported shapes/dtypes, or `GFX803_DISABLE_NATIVE_FUSED_OPS=1` / `GFX803_DISABLE_TRITON_OPS=1`.
 - **CPU-only verification**: `PYTHONPATH=torch python3 -m unittest discover -s torch/tests -p test_ops.py` (or `PYTHONPATH=torch python3 torch/tests/test_ops.py --cpu-only`) validates `fused_rms_norm`, `fused_swiglu`, `fused_rope`, `GFX803_SDPA_AUTOLOAD=1`, and `_flash_attn` fallback guards without touching a GPU.
 
 ## Weights (`scripts/fetch-weights.py`)
