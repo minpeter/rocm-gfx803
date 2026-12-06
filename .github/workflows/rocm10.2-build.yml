@@ -39,9 +39,10 @@ permissions:
 jobs:
   preflight:
     name: ROCm 10.2 Independent Preflight (TheRock + r800 Patch Zero-Drift)
+    timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Run independent ROCm 10.2 preflight audit
         env:
@@ -53,9 +54,10 @@ jobs:
     name: Build libhsa-runtime64.so (r800 addrlib) on ROCm/rocm-systems@release/therock-10.2
     needs: preflight
     if: ${{ inputs.mode == 'build-rocr-r800' }}
+    timeout-minutes: 60
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Free runner disk space for ROCm 10.1 base container (~25 GB)
         run: |
@@ -137,8 +139,9 @@ jobs:
             '
 
       - name: Upload ROCm 10.2 r800 ROCr tarball artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: rocr-r800-rocm10.2-linux-x86_64
           path: dist-rocr102/*
           if-no-files-found: error
+          retention-days: 7

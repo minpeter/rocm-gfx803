@@ -9,11 +9,16 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: rocm10.2-watch
+  cancel-in-progress: false
+
 jobs:
   rocm10-2-readiness:
+    timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check r800 addrlib patch against ROCm/rocm-systems@release/therock-10.2
         run: bash rocm/check-rocm10.2-readiness.sh
