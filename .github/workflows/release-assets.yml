@@ -36,9 +36,10 @@ permissions:
 jobs:
   build-cli:
     name: Build & Test Rust CLI (gfx803-linux-x86_64)
+    timeout-minutes: 25
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Ensure rustfmt and clippy components
         run: rustup component add rustfmt clippy
@@ -60,17 +61,19 @@ jobs:
           dist-cli/gfx803-linux-x86_64 version
 
       - name: Upload CLI release asset artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-cli
           path: dist-cli/gfx803-linux-x86_64
           if-no-files-found: error
+          retention-days: 7
 
   build-kernels-and-wheel:
     name: Build Polaris HIP Kernels, ISA Gate & gfx803_ops Wheel
+    timeout-minutes: 45
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Free runner disk space for ROCm 10.1 base image (~25 GB)
         run: |
@@ -133,22 +136,24 @@ jobs:
             '
 
       - name: Upload kernel libraries & wheel artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-kernels-and-wheel
           path: dist-kernels/*
           if-no-files-found: error
+          retention-days: 7
 
   publish-release:
     name: Generate SHA256SUMS-ci.txt & Publish GitHub Release Assets
     needs: [build-cli, build-kernels-and-wheel]
     if: ${{ github.ref_type == 'tag' || inputs.upload_release == true }}
+    timeout-minutes: 20
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - name: Download all built release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
