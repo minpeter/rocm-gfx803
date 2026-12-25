@@ -83,12 +83,14 @@ pub fn run_subcommand_rocm_run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sy
         },
         gfx803.util.ExecutionBackend.RocmRun { repo_root, rootfs } => {
             let launcher: str = std.path.join(repo_root, "rocm/rocm-run")
-            let cmd: std.sys.Command = std.sys.command(launcher)
-            cmd.env = Option<Vec<str>>.Some(gfx803.util.build_env_with_override("ROCM10_ROOT", rootfs))
-            for i in 0u64..parsed.cmd.len() {
-                cmd.args.push(parsed.cmd[i].clone())
-            }
-            gfx803.util.spawn_inherit(cmd, "gfx803 run: failed to launch ${launcher}")
+            let env_map: std.sys.EnvMap = gfx803.util.build_env_map_with_override("ROCM10_ROOT", rootfs)
+            let env_opt: Option<std.sys.EnvMap> = Option<std.sys.EnvMap>.Some(move env_map)
+            let raw_cmd: std.sys.RawCommand = gfx803.util.build_raw_command(
+                launcher,
+                parsed.cmd,
+                move env_opt,
+            )
+            gfx803.util.spawn_inherit_raw(raw_cmd, "gfx803 run: failed to launch ${launcher}")
         },
         gfx803.util.ExecutionBackend.Docker { image } => {
             let work_dir: str = match gfx803.util.current_dir_opt() {
@@ -201,13 +203,19 @@ pub fn run_subcommand_verify(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.
         },
         gfx803.util.ExecutionBackend.RocmRun { repo_root, rootfs } => {
             let script: str = std.path.join(repo_root, "rocm/verify-gfx803.sh")
-            let cmd: std.sys.Command = std.sys.command("bash")
-            cmd.env = Option<Vec<str>>.Some(gfx803.util.build_env_with_override("ROCM10_ROOT", rootfs))
-            cmd.args.push(script.clone())
+            let pass: Vec<str> = Vec.with_capacity(parsed.pass_args.len() + 1u64)
+            pass.push(script.clone())
             for i in 0u64..parsed.pass_args.len() {
-                cmd.args.push(parsed.pass_args[i].clone())
+                pass.push(parsed.pass_args[i].clone())
             }
-            gfx803.util.spawn_inherit(cmd, "gfx803 verify: failed to run ${script}")
+            let env_map: std.sys.EnvMap = gfx803.util.build_env_map_with_override("ROCM10_ROOT", rootfs)
+            let env_opt: Option<std.sys.EnvMap> = Option<std.sys.EnvMap>.Some(move env_map)
+            let raw_cmd: std.sys.RawCommand = gfx803.util.build_raw_command(
+                "bash",
+                pass,
+                move env_opt,
+            )
+            gfx803.util.spawn_inherit_raw(raw_cmd, "gfx803 verify: failed to run ${script}")
         },
         gfx803.util.ExecutionBackend.Docker { image } => {
             let work_dir: str = match gfx803.util.current_dir_opt() {

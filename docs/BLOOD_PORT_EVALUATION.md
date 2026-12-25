@@ -11,7 +11,7 @@ We ported the entire zero-dependency `gfx803` v0.5.0 CLI (all 12 modules, 14 sub
 | Host hardware | AMD Polaris (`gfx803`) Linux 7.0 workstation (`/dev/kfd`, `/dev/dri/card0`, `/dev/dri/renderD128`) |
 | Rust toolchain | `rustc 1.100.0 (0ef1bc386 2026-11-09)`, `cargo 1.100.0` (`opt-level = "z"`, `lto = true`, `codegen-units = 1`, `strip = true`, `panic = "abort"`) |
 | Blood toolchain | `blood 0.0.22 (#22a8a91f, store vintage #97d9c993)` |
-| Parity status | **50 / 50** read-only CLI, offline error, `SIGPIPE`, and sleep-safety checks passed (`cli/scripts/parity.py`), **48 / 48** Blood unit tests, **0** `blood lint` / `--dead` findings, **39 / 39** Rust unit tests |
+| Parity status | **50 / 50** read-only CLI, offline error, `SIGPIPE`, and sleep-safety checks passed (`cli/scripts/parity.py`), **49 / 49** Blood unit tests (including lossless non-UTF-8 child env pass-through), **0** `blood lint` / `--dead` findings, **39 / 39** Rust unit tests |
 | Hardware safety | Zero GPU-mutating commands (`perf high`/`auto`, `tune --quick`/`--exhaustive`, live `bench`/`report`) were executed against live hardware; write paths were verified exclusively via synthetic `MemFs` / `TempDir` unit tests |
 
 ## 2. Measured Comparison (Rust Baseline vs Blood)
@@ -65,10 +65,14 @@ Measured via Python `time.perf_counter()` (cold first run + 5 warmups + hot repe
 - **Incremental non-LTO rebuilds & test caching**: `blood build --release` (`-O3`) rebuilt a 1-line edit in `2.31–3.64 s` CPU (vs `13.72 s` for Rust LTO release), and `blood test` skipped unchanged cached tests.
 - **Minimal dynamic linkage**: `libc.so.6` only (no `libgcc_s.so.1`).
 
-### Known Blood `0.0.22` Stdlib Limitations
+### Blood `0.0.22` Parity Notes & Cutover Readiness
 
-- **Lossy non-UTF-8 child environment**: `std.sys.Command.env` accepts `Option<Vec<str>>` (UTF-8 strings) rather than raw OS byte pairs, so `build_env_with_override` (used when overriding `ROCM10_ROOT` for `rocm/rocm-run`) must lossily decode any non-UTF-8 host environment entries via `U+FFFD`. Rust's `Command::env` preserves arbitrary raw `OsStr` bytes.
-- **Manual `SIGPIPE` management**: Unlike Rust's runtime (which ignores `SIGPIPE` at startup), Blood leaves `SIGPIPE` at `SIG_DFL` by default; CLIs must explicitly call `std.sys.Process.ignore_sigpipe()` at startup and set `reset_sigpipe: true` in `SpawnOptions` for inherited child processes.
+- **Lossless non-UTF-8 child environment (pure Blood, zero C FFI)**: `build_env_map_with_override` uses `std.sys.Env.vars_bytes()` + `std.sys.EnvMap` + `std.sys.RawCommand` (`std.sys.run_raw_inherit` / `std.sys.run_bytes_batch`) to override `ROCM10_ROOT` while preserving arbitrary raw non-UTF-8 host environment bytes verbatim across `execve`, matching Rust's `Command::env` without any C FFI shim (verified by both `Env.Test` and live POSIX child-process unit tests).
+- **Manual `SIGPIPE` management**: Unlike Rust's runtime (which ignores `SIGPIPE` at startup), Blood leaves `SIGPIPE` at `SIG_DFL` by default; `cli/src/main.blood` explicitly calls `std.sys.Process.ignore_sigpipe()` at startup and `spawn_inherit` / `spawn_inherit_raw` set `reset_sigpipe: true` in `SpawnOptions` for inherited children.
+- **CI & installer cutover readiness**:
+  - `.github/workflows/ci.yml` includes the `blood-cli-parity` job, which installs SHA-256-verified Blood `0.0.22` (`BLOOD_TOOLCHAIN_AUTO=0`, `BLOOD_CPU=generic`), runs `make -C cli test-blood`, builds both release binaries, and executes the 50-case `cli/scripts/parity.py` suite.
+  - `.github/workflows/release-assets.yml` keeps production tag releases on Rust (`gfx803-linux-x86_64`) by default, with an opt-in `workflow_dispatch` `include_blood_cli` boolean to build/stage `gfx803-blood-linux-x86_64` for cutover dry-runs.
+  - `cli/install.sh` keeps Rust as the default (`--variant rust` -> `gfx803-linux-x86_64`) and supports `--variant blood` / `VARIANT=blood` (`gfx803-blood-linux-x86_64`) for clean cutover testing.
 
 ## 4. Re-Evaluation Criteria (Blood 1.0+)
 
@@ -79,7 +83,7 @@ Reconsider promoting Blood to the primary `gfx803` CLI when:
 ## 5. Reproducing Parity & Benchmarks on This Branch
 
 ```bash
-# Run both Rust (39 tests) and Blood (48 tests + check + lint + dead-code check) suites
+# Run both Rust (39 tests) and Blood (49 tests + check + lint + dead-code check) suites
 make -C cli test-all
 
 # Verify 50/50 read-only CLI, offline error, SIGPIPE, and sleep-safety parity

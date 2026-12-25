@@ -10,6 +10,7 @@ import difflib
 import json
 import os
 import re
+import select
 import statistics
 import subprocess
 import tempfile
@@ -205,7 +206,7 @@ def check_sigpipe_parity(rust_bin: str, blood_bin: str) -> tuple[bool, str]:
 
 
 def check_large_interval_sleep(blood_bin: str) -> tuple[bool, str]:
-    """Verify huge `--interval-ms` values neither trap (exit 101) nor busy-spin."""
+    """Verify huge `--interval-ms` values emit 1 frame, then sleep without trapping (exit 101) or busy-spinning."""
     for interval in ("10000000000000", "18446744073709551615"):
         proc = subprocess.Popen(
             [blood_bin, "top", "--interval-ms", interval],
@@ -213,18 +214,48 @@ def check_large_interval_sleep(blood_bin: str) -> tuple[bool, str]:
             stderr=subprocess.PIPE,
             text=True,
         )
+        assert proc.stdout is not None
+        chunks: list[str] = []
+        deadline = time.monotonic() + 5.0
+        saw_header = False
+        while time.monotonic() < deadline:
+            ready, _, _ = select.select([proc.stdout], [], [], 0.1)
+            if ready:
+                line = proc.stdout.readline()
+                if not line:
+                    break
+                chunks.append(line)
+                if "=== gfx803 top " in line:
+                    saw_header = True
+                    break
+            elif proc.poll() is not None:
+                break
+
+        if not saw_header:
+            proc.terminate()
+            out_tail, err = proc.communicate(timeout=2.0)
+            return (
+                False,
+                f"interval={interval} did not emit first frame (rc={proc.returncode}, err={err!r}, out={(''.join(chunks) + out_tail)[:160]!r})",
+            )
+
+        # After frame 1 is emitted, wait 0.25s: process must stay alive (no exit 101) and emit no 2nd frame.
         time.sleep(0.25)
         polled = proc.poll()
         if polled is not None:
-            out, err = proc.communicate(timeout=2.0)
-            return False, f"interval={interval} exited early rc={polled} err={err!r} out={out[:120]!r}"
+            out_tail, err = proc.communicate(timeout=2.0)
+            return (
+                False,
+                f"interval={interval} exited early after frame 1 rc={polled} err={err!r} out={out_tail[:120]!r}",
+            )
         proc.terminate()
         try:
-            out, err = proc.communicate(timeout=2.0)
+            out_tail, err = proc.communicate(timeout=2.0)
         except subprocess.TimeoutExpired:
             proc.kill()
-            out, err = proc.communicate()
-        headers = out.count("=== gfx803 top ")
+            out_tail, err = proc.communicate()
+        full_out = "".join(chunks) + out_tail
+        headers = full_out.count("=== gfx803 top ")
         if headers != 1 or err:
             return (
                 False,

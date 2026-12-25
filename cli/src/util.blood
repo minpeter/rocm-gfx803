@@ -600,22 +600,88 @@ pub fn probe_execution_backend(
     resolve_execution_backend(probe)?
 }
 
-/// Clones the host environment with `key=value` overridden.
-/// Note: Blood v0.0.22 `std.sys.Command.env` accepts `Option<Vec<str>>`, so any
-/// non-UTF-8 host environment entries are lossily decoded via `U+FFFD`.
-pub fn build_env_with_override(key: str, value: str) -> Vec<str> needs { std.sys.Env } {
-    let entries: Vec<std.sys.EnvEntryBytes> = std.sys.Env.vars_bytes()
-    let out: Vec<str> = Vec.new()
-    for i in 0u64..entries.len() {
-        let k: str = bytes_to_utf8_lossy(entries[i].key.view_of())
-        if k == key {
-            continue
-        }
-        let v: str = bytes_to_utf8_lossy(entries[i].value.view_of())
-        out.push("${k}=${v}")
-    }
-    out.push("${key}=${value}")
+priv fn str_to_os_bytes(s: str) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let raw: [u8] = s
+    out.push_bytes(raw)
     out
+}
+
+/// Clones the host environment as lossless raw OS bytes (`std.sys.EnvMap`)
+/// and overrides `key` with `value`, preserving any non-UTF-8 entries verbatim.
+pub fn build_env_map_with_override(key: str, value: str) -> std.sys.EnvMap needs { std.sys.Env } {
+    let entries: Vec<std.sys.EnvEntryBytes> = std.sys.Env.vars_bytes()
+    let base: std.sys.EnvMap = try {
+        std.sys.EnvMap.from_entries_in(std.sys.EnvCase.Exact, move entries)?
+    } catch {
+        std.Malformed { .. } => {
+            let m: std.sys.EnvMap = std.sys.EnvMap.empty_in(std.sys.EnvCase.Exact)
+            let fallback: Vec<std.sys.EnvEntryBytes> = std.sys.Env.vars_bytes()
+            for i in 0u64..fallback.len() {
+                let saved: Vec<std.sys.EnvEntryBytes> = m.entries_bytes()
+                m = try {
+                    std.sys.EnvMap.set_bytes(move m, fallback[i].key.view_of(), fallback[i].value.view_of())?
+                } catch {
+                    std.Malformed { .. } => try {
+                        std.sys.EnvMap.from_entries_in(std.sys.EnvCase.Exact, move saved)?
+                    } catch {
+                        std.Malformed { .. } => std.sys.EnvMap.empty_in(std.sys.EnvCase.Exact),
+                    },
+                }
+            }
+            m
+        },
+    }
+    let backup: Vec<std.sys.EnvEntryBytes> = base.entries_bytes()
+    try {
+        std.sys.EnvMap.set(move base, key, value)?
+    } catch {
+        std.Malformed { .. } => try {
+            std.sys.EnvMap.from_entries_in(std.sys.EnvCase.Exact, move backup)?
+        } catch {
+            std.Malformed { .. } => std.sys.EnvMap.empty_in(std.sys.EnvCase.Exact),
+        },
+    }
+}
+
+pub fn build_raw_command(
+    program: str,
+    args: Vec<str>,
+    move env: Option<std.sys.EnvMap>,
+) -> std.sys.RawCommand {
+    let argv: Vec<std.bytes.Bytes> = Vec.with_capacity(args.len() + 1u64)
+    argv.push(str_to_os_bytes(program))
+    for i in 0u64..args.len() {
+        argv.push(str_to_os_bytes(args[i]))
+    }
+    std.sys.RawCommand {
+        argv,
+        cwd: "",
+        env,
+        raw_win_args: Option<str>.None,
+    }
+}
+
+pub fn run_raw_capture(
+    move raw_cmd: std.sys.RawCommand,
+) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let batch: Vec<std.sys.RawCommand> = Vec.with_capacity(1u64)
+    batch.push(move raw_cmd)
+    let results: Vec<std.sys.BytesOutput> = std.sys.run_bytes_batch(batch, 1u64)?
+    if results.is_empty() {
+        fail std.sys.io_of(std.os.EINVAL, "")
+    }
+    let slot: std.sys.BytesOutput = results[0u64]
+    if slot.spawn is .Some(err) {
+        fail err.clone()
+    }
+    std.sys.Output {
+        status: slot.status,
+        stdout: bytes_to_utf8_lossy(slot.stdout.view_of()),
+        stderr: bytes_to_utf8_lossy(slot.stderr.view_of()),
+        timed_out: slot.timed_out,
+        elapsed_ms: slot.elapsed_ms,
+    }
 }
 
 pub fn run_rocm_python_with_backend(
@@ -637,13 +703,19 @@ pub fn run_rocm_python_with_backend(
         },
         ExecutionBackend.RocmRun { repo_root, rootfs } => {
             let launcher: str = std.path.join(repo_root, "rocm/rocm-run")
-            let cmd: std.sys.Command = std.sys.command(launcher)
-            cmd.env = Option<Vec<str>>.Some(build_env_with_override("ROCM10_ROOT", rootfs))
-            cmd.args.push("python")
-            cmd.args.push("-c")
-            cmd.args.push(script.clone())
+            let args: Vec<str> = Vec.new()
+            args.push("python")
+            args.push("-c")
+            args.push(script.clone())
+            let env_map: std.sys.EnvMap = build_env_map_with_override("ROCM10_ROOT", rootfs)
+            let env_opt: Option<std.sys.EnvMap> = Option<std.sys.EnvMap>.Some(move env_map)
+            let raw_cmd: std.sys.RawCommand = build_raw_command(
+                launcher,
+                args,
+                move env_opt,
+            )
             try {
-                std.sys.Process.run_status(cmd)?
+                run_raw_capture(move raw_cmd)?
             } catch {
                 std.sys.IoError { kind, .. } => fail BackendError {
                     message: "failed to launch ${launcher}: ${kind.message()}",
@@ -684,6 +756,25 @@ pub fn spawn_inherit(cmd: std.sys.Command, err_prefix: str) -> u8 needs { std.sy
     try {
         let child: std.sys.IoChild = std.sys.spawn_io(cmd, opts)?
         let exit: std.sys.Exit = std.sys.IoChild.wait(move child)?
+        exit_to_code(exit)
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            eprintln_str("${err_prefix}: ${kind.message()}")
+            1u8
+        },
+    }
+}
+
+pub fn spawn_inherit_raw(raw_cmd: std.sys.RawCommand, err_prefix: str) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Inherit,
+        stdout: std.sys.Stream.Inherit,
+        stderr: std.sys.Stream.Inherit,
+        own_group: false,
+        reset_sigpipe: true,
+    }
+    try {
+        let exit: std.sys.Exit = std.sys.run_raw_inherit(raw_cmd, opts)?
         exit_to_code(exit)
     } catch {
         std.sys.IoError { kind, .. } => {

@@ -46,6 +46,55 @@ jobs:
           ls -lh cli/target/release/gfx803
           cli/target/release/gfx803 version
 
+  blood-cli-parity:
+    name: Blood CLI (check, lint, test, parity vs Rust)
+    timeout-minutes: 25
+    runs-on: ubuntu-latest
+    env:
+      BLOOD_TOOLCHAIN_AUTO: "0"
+      BLOOD_CPU: generic
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Ensure Clang 16+ is available
+        run: |
+          if ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq clang
+          fi
+          clang --version
+
+      - name: Install pinned Blood 0.0.22 toolchain (SHA-256 verified)
+        run: |
+          set -euo pipefail
+          BLOOD_VER="0.0.22"
+          BLOOD_SHA256="f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b"
+          BLOOD_DIR="${HOME}/.blood/toolchains/v${BLOOD_VER}"
+          mkdir -p "${BLOOD_DIR}"
+          TMP_TAR="$(mktemp)"
+          curl -fsSL \
+            "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VER}/blood-${BLOOD_VER}-linux-x86_64.tar.gz" \
+            -o "${TMP_TAR}"
+          echo "${BLOOD_SHA256}  ${TMP_TAR}" | sha256sum -c -
+          tar -xzf "${TMP_TAR}" -C "${BLOOD_DIR}"
+          rm -f "${TMP_TAR}"
+          chmod +x "${BLOOD_DIR}/blood"
+          echo "${BLOOD_DIR}" >> "${GITHUB_PATH}"
+
+      - name: Run Blood check, lint, dead-code check, and unit tests
+        run: |
+          blood --version
+          make -C cli test-blood
+
+      - name: Build Rust and Blood release binaries and run 50-case parity harness
+        run: |
+          set -euo pipefail
+          cargo build --manifest-path cli/Cargo.toml --release
+          make -C cli build-blood
+          python3 cli/scripts/parity.py \
+            --rust cli/target/release/gfx803 \
+            --blood cli/target-blood/gfx803
+
   scripts-and-python:
     name: Shell, Python, MIOpen FindDB, Site & YAML QA
     timeout-minutes: 15
@@ -66,6 +115,7 @@ jobs:
       - name: Compile-check Python modules and examples
         run: |
           python3 -m py_compile \
+            cli/scripts/parity.py \
             rocm/oci_pull.py \
             rocm/miopen-db/ufdb_to_fdb.py \
             torch/_gfx803_ops_autoload.py \

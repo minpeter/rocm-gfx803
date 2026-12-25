@@ -195,28 +195,59 @@ test "exit_code_and_debug_formatting" {
     assert gfx803.util.exit_debug_code(unk) == "None"
 }
 
-test "build_env_with_override_replaces_key" {
+test "build_env_map_with_override_preserves_raw_non_utf8_bytes" {
     provide { std.sys.Env.Test } {
         std.sys.Env.TestControl.set("ROCM10_ROOT", "/old/rootfs")
         std.sys.Env.TestControl.set("KEEP_ME", "hello")
-        let env: Vec<str> = gfx803.util.build_env_with_override("ROCM10_ROOT", "/new/rootfs")
-        let has_new: bool = false
-        let has_old: bool = false
-        let has_keep: bool = false
-        for i in 0u64..env.len() {
-            if env[i] == "ROCM10_ROOT=/new/rootfs" {
-                has_new = true
-            }
-            if env[i] == "ROCM10_ROOT=/old/rootfs" {
-                has_old = true
-            }
-            if env[i] == "KEEP_ME=hello" {
-                has_keep = true
-            }
+        let raw_val: Vec<u8> = Vec.new()
+        raw_val.push(255u8)
+        raw_val.push(254u8)
+        raw_val.push(128u8)
+        raw_val.push(65u8)
+        std.sys.Env.TestControl.set_bytes("RAW_NON_UTF8", raw_val.view_of())?
+
+        let env: std.sys.EnvMap = gfx803.util.build_env_map_with_override("ROCM10_ROOT", "/new/rootfs")
+        assert env.get("ROCM10_ROOT") == Option<str>.Some("/new/rootfs")
+        assert env.get("KEEP_ME") == Option<str>.Some("hello")
+        // Strict UTF-8 lookup returns None for non-UTF-8 value, while lossless raw lookup preserves exact bytes.
+        assert env.get("RAW_NON_UTF8") == Option<str>.None
+        let .Some(got_raw) = env.get_bytes("RAW_NON_UTF8") else { assert false; return }
+        let slice: [u8] = got_raw.view_of()
+        assert slice.len() == 4u64
+        assert slice[0u64] == 255u8
+        assert slice[1u64] == 254u8
+        assert slice[2u64] == 128u8
+        assert slice[3u64] == 65u8
+    }
+}
+
+test "run_raw_capture_preserves_non_utf8_child_env" {
+    provide { std.sys.Host } {
+        let env: std.sys.EnvMap = std.sys.EnvMap.empty_in(std.sys.EnvCase.Exact)
+        if std.sys.Env.var_bytes("PATH") is .Some(path_bytes) {
+            env = std.sys.EnvMap.set_bytes(move env, "PATH", path_bytes.view_of())?
         }
-        assert has_new
-        assert !has_old
-        assert has_keep
+        let raw_val: Vec<u8> = Vec.new()
+        raw_val.push(255u8)
+        raw_val.push(254u8)
+        raw_val.push(128u8)
+        raw_val.push(65u8)
+        env = std.sys.EnvMap.set_bytes(move env, "RAW_NON_UTF8", raw_val.view_of())?
+        env = std.sys.EnvMap.set(move env, "ROCM10_ROOT", "/tmp/test-rootfs")?
+
+        let py_args: Vec<str> = svec([
+            "-c",
+            "import os; print(os.environb[b'RAW_NON_UTF8'].hex() + '|' + os.environ['ROCM10_ROOT'])",
+        ])
+        let env_opt: Option<std.sys.EnvMap> = Option<std.sys.EnvMap>.Some(move env)
+        let raw_cmd: std.sys.RawCommand = gfx803.util.build_raw_command(
+            "python3",
+            py_args,
+            move env_opt,
+        )
+        let out: std.sys.Output = gfx803.util.run_raw_capture(move raw_cmd)?
+        assert gfx803.util.exit_is_success(out.status)
+        assert out.stdout.trim() == "fffe8041|/tmp/test-rootfs"
     }
 }
 

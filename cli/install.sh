@@ -10,7 +10,7 @@ set -eu
 REPO="${REPO:-minpeter/rocm-gfx803}"
 PREFIX="${PREFIX:-$HOME/.local/bin}"
 VERSION="${VERSION:-latest}"
-ASSET="gfx803-linux-x86_64"
+VARIANT="${VARIANT:-rust}"
 CHECKSUMS="SHA256SUMS.txt"
 
 usage() {
@@ -18,12 +18,14 @@ usage() {
 Install the `gfx803` zero-dependency Linux x86_64 CLI from GitHub Releases.
 
 Usage:
-  install.sh [--prefix DIR] [--version TAG]
+  install.sh [--prefix DIR] [--version TAG] [--variant rust|blood]
 
 Options:
-  --prefix DIR    Installation directory (default: $HOME/.local/bin, or $PREFIX)
-  --version TAG   Release tag to install, e.g. v2026.12.2 (default: latest, or $VERSION)
-  -h, --help      Show this help message
+  --prefix DIR          Installation directory (default: $HOME/.local/bin, or $PREFIX)
+  --version TAG         Release tag to install, e.g. v2026.12.2 (default: latest, or $VERSION)
+  --variant rust|blood  CLI build variant (default: rust, or $VARIANT; `blood` selects the
+                        experimental `gfx803-blood-linux-x86_64` cutover preview asset when published)
+  -h, --help            Show this help message
 EOF
 }
 
@@ -49,6 +51,16 @@ while [ $# -gt 0 ]; do
       [ -n "$VERSION" ] || { echo "Error: --version= requires a non-empty tag" >&2; exit 2; }
       shift
       ;;
+    --variant)
+      [ $# -ge 2 ] || { echo "Error: --variant requires a value (rust or blood)" >&2; exit 2; }
+      VARIANT="$2"
+      shift 2
+      ;;
+    --variant=*)
+      VARIANT="${1#--variant=}"
+      [ -n "$VARIANT" ] || { echo "Error: --variant= requires a non-empty value (rust or blood)" >&2; exit 2; }
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -61,11 +73,28 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+case "$VARIANT" in
+  rust)
+    ASSET="gfx803-linux-x86_64"
+    ;;
+  blood)
+    ASSET="gfx803-blood-linux-x86_64"
+    ;;
+  *)
+    echo "Error: unsupported --variant '$VARIANT' (expected 'rust' or 'blood')" >&2
+    exit 2
+    ;;
+esac
+
 OS="$(uname -s)"
 ARCH="$(uname -m)"
 if [ "$OS" != "Linux" ] || [ "$ARCH" != "x86_64" ]; then
   echo "Error: prebuilt gfx803 binary is only published for Linux x86_64 (detected: $OS $ARCH)." >&2
-  echo "Build from source with: cargo build --manifest-path cli/Cargo.toml --release" >&2
+  if [ "$VARIANT" = "blood" ]; then
+    echo "Build the Blood CLI from source with: make -C cli build-blood" >&2
+  else
+    echo "Build from source with: cargo build --manifest-path cli/Cargo.toml --release" >&2
+  fi
   exit 1
 fi
 
@@ -121,7 +150,15 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 echo "Downloading $ASSET ($TAG)..."
-curl -fsSL "$BASE_URL/$ASSET" -o "$TMPDIR_DL/$ASSET"
+if ! curl -fsSL "$BASE_URL/$ASSET" -o "$TMPDIR_DL/$ASSET"; then
+  if [ "$VARIANT" = "blood" ]; then
+    echo "Error: experimental Blood asset '$ASSET' is not published on release $TAG." >&2
+    echo "Use the default Rust release (--variant rust) or build locally with: make -C cli build-blood" >&2
+  else
+    echo "Error: failed to download $ASSET from $BASE_URL/$ASSET" >&2
+  fi
+  exit 1
+fi
 curl -fsSL "$BASE_URL/$CHECKSUMS" -o "$TMPDIR_DL/$CHECKSUMS"
 
 EXPECTED_SHA="$(awk -v file="$ASSET" '$2 == file || $2 == ("*" file) { print $1; exit }' "$TMPDIR_DL/$CHECKSUMS")"
