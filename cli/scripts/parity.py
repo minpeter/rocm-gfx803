@@ -415,26 +415,40 @@ def run_parity(rust_bin: str, blood_bin: str) -> int:
     failures = 0
     total = 0
 
-    for args, mode in PARITY_CASES:
-        total += 1
-        # Retry live `/proc` guard checks once in case a transient host GPU process
-        # spawns or exits in the window between the Rust and Blood invocations.
-        attempts = 2 if mode in ("guard_text", "json_guard") else 1
-        ok = False
-        note = ""
-        r_rc = b_rc = 0
-        r_out = b_out = r_err = b_err = ""
-        for _ in range(attempts):
-            r_rc, r_out, r_err = run_cmd(rust_bin, args)
-            b_rc, b_out, b_err = run_cmd(blood_bin, args)
-            ok, note = evaluate_case(args, mode, r_rc, r_out, r_err, b_rc, b_out, b_err)
-            if ok:
-                break
-        print_case_result(f"args={args}", ok, r_rc, b_rc, note, r_out, b_out, r_err, b_err)
-        if not ok:
-            failures += 1
-
     with tempfile.TemporaryDirectory(prefix="gfx803-parity-offline-") as tmpdir:
+        # Shadow `docker` with a stub exiting 127 so read-only `--help` checks (such as
+        # `verify --help`) exercise the local repo fallback script instead of pulling the
+        # multi-GB ROCm Docker image on runners that have Docker installed without a local rootfs.
+        no_docker_bin = os.path.join(tmpdir, "no-docker-bin")
+        os.makedirs(no_docker_bin, exist_ok=True)
+        docker_stub = os.path.join(no_docker_bin, "docker")
+        with open(docker_stub, "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\nexit 127\n")
+        os.chmod(docker_stub, 0o755)
+        no_docker_env = dict(os.environ)
+        no_docker_env["PATH"] = f"{no_docker_bin}:{os.environ.get('PATH', '')}"
+        no_docker_env["ROCM10_ROOT"] = os.path.join(tmpdir, "missing-rootfs")
+
+        for args, mode in PARITY_CASES:
+            total += 1
+            # Retry live `/proc` guard checks once in case a transient host GPU process
+            # spawns or exits in the window between the Rust and Blood invocations.
+            attempts = 2 if mode in ("guard_text", "json_guard") else 1
+            case_env = no_docker_env if args == ["verify", "--help"] else None
+            ok = False
+            note = ""
+            r_rc = b_rc = 0
+            r_out = b_out = r_err = b_err = ""
+            for _ in range(attempts):
+                r_rc, r_out, r_err = run_cmd(rust_bin, args, env=case_env)
+                b_rc, b_out, b_err = run_cmd(blood_bin, args, env=case_env)
+                ok, note = evaluate_case(args, mode, r_rc, r_out, r_err, b_rc, b_out, b_err)
+                if ok:
+                    break
+            print_case_result(f"args={args}", ok, r_rc, b_rc, note, r_out, b_out, r_err, b_err)
+            if not ok:
+                failures += 1
+
         offline_env = {
             "PATH": "/nonexistent",
             "HOME": tmpdir,
