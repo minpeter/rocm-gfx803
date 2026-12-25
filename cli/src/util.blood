@@ -28,12 +28,6 @@ pub fn u64_to_str(val: u64) -> str {
     s
 }
 
-pub fn i64_to_str(val: i64) -> str {
-    let s: str = ""
-    s.push_i64(val)
-    s
-}
-
 pub fn parse_u32_opt(s: str) -> Option<u32> {
     try {
         Option<u32>.Some(std.num.parse_u32(s)?)
@@ -70,63 +64,31 @@ pub fn parse_f64_opt(s: str) -> Option<f64> {
 }
 
 pub fn fmt_f64_fixed(val: f64, decimals: u64) -> str {
-    if !std.f64.is_finite(val) {
-        if val != val {
-            return "NaN"
-        }
-        return if val < 0.0 { "-inf" } else { "inf" }
-    }
-    let neg: bool = val < 0.0
-    let abs_v: f64 = if neg { -val } else { val }
-    let scale: u64 = 1u64
-    let d: u64 = decimals
-    if d > 9u64 {
-        d = 9u64
-    }
-    for _ in 0u64..d {
-        scale = scale * 10u64
-    }
-    let scaled_f: f64 = abs_v * scale.to_f64() + 0.5
-    let scaled: u64 = scaled_f.to_u64()
-    let int_part: u64 = scaled / scale
-    let frac_part: u64 = scaled % scale
-
-    let out: std.text.Builder = std.text.Builder.with_capacity(24u64)
-    if neg && scaled > 0u64 {
-        out.push_str("-")
-    }
-    out.push_u64(int_part)
-    if d > 0u64 {
-        out.push_str(".")
-        let frac_s: str = u64_to_str(frac_part)
-        if frac_s.len() < d {
-            for _ in 0u64..(d - frac_s.len()) {
-                out.push_str("0")
-            }
-        }
-        out.push_str(frac_s)
-    }
-    out.finish()
+    std.text.fmt_f64_fixed_ties_even(val, decimals)
 }
 
 pub fn pad_right(s: str, width: u64) -> str {
-    if s.len() >= width {
+    let chars: u64 = std.text.char_count(s)
+    if chars >= width {
         return s.clone()
     }
-    let out: std.text.Builder = std.text.Builder.with_capacity(width)
+    let pad: u64 = width - chars
+    let out: std.text.Builder = std.text.Builder.with_capacity(s.len() + pad)
     out.push_str(s)
-    for _ in 0u64..(width - s.len()) {
+    for _ in 0u64..pad {
         out.push_str(" ")
     }
     out.finish()
 }
 
 pub fn pad_left(s: str, width: u64) -> str {
-    if s.len() >= width {
+    let chars: u64 = std.text.char_count(s)
+    if chars >= width {
         return s.clone()
     }
-    let out: std.text.Builder = std.text.Builder.with_capacity(width)
-    for _ in 0u64..(width - s.len()) {
+    let pad: u64 = width - chars
+    let out: std.text.Builder = std.text.Builder.with_capacity(s.len() + pad)
+    for _ in 0u64..pad {
         out.push_str(" ")
     }
     out.push_str(s)
@@ -196,11 +158,17 @@ pub fn exit_is_success(exit: std.sys.Exit) -> bool {
 pub fn exit_to_code(exit: std.sys.Exit) -> u8 {
     match exit {
         std.sys.Exit.Code { code } => code,
-        std.sys.Exit.Signal { number } => {
-            let v: u32 = 128u32 + number.to_u32()
-            if v > 255u32 { 1u8 } else { v.to_u8() }
-        },
+        std.sys.Exit.Signal { .. } => 1u8,
         std.sys.Exit.Unknown => 1u8,
+    }
+}
+
+/// Formats `std.sys.Exit` to match Rust `Option<i32>` Debug output (`Some(N)` or `None`).
+pub fn exit_debug_code(exit: std.sys.Exit) -> str {
+    match exit {
+        std.sys.Exit.Code { code } => "Some(${u64_to_str(code.to_u64())})",
+        std.sys.Exit.Signal { .. } => "None",
+        std.sys.Exit.Unknown => "None",
     }
 }
 
@@ -632,6 +600,9 @@ pub fn probe_execution_backend(
     resolve_execution_backend(probe)?
 }
 
+/// Clones the host environment with `key=value` overridden.
+/// Note: Blood v0.0.22 `std.sys.Command.env` accepts `Option<Vec<str>>`, so any
+/// non-UTF-8 host environment entries are lossily decoded via `U+FFFD`.
 pub fn build_env_with_override(key: str, value: str) -> Vec<str> needs { std.sys.Env } {
     let entries: Vec<std.sys.EnvEntryBytes> = std.sys.Env.vars_bytes()
     let out: Vec<str> = Vec.new()
@@ -708,7 +679,7 @@ pub fn spawn_inherit(cmd: std.sys.Command, err_prefix: str) -> u8 needs { std.sy
         stdout: std.sys.Stream.Inherit,
         stderr: std.sys.Stream.Inherit,
         own_group: false,
-        reset_sigpipe: false,
+        reset_sigpipe: true,
     }
     try {
         let child: std.sys.IoChild = std.sys.spawn_io(cmd, opts)?
@@ -716,7 +687,7 @@ pub fn spawn_inherit(cmd: std.sys.Command, err_prefix: str) -> u8 needs { std.sy
         exit_to_code(exit)
     } catch {
         std.sys.IoError { kind, .. } => {
-            eprintln_str("error: ${err_prefix}: ${kind.message()}")
+            eprintln_str("${err_prefix}: ${kind.message()}")
             1u8
         },
     }

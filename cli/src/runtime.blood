@@ -290,10 +290,12 @@ pub fn run_subcommand_examples(args: Vec<str>) -> u8 needs { std.sys.Env, std.sy
     let scripts: Vec<str> = Vec.new()
     for i in 0u64..entries.len() {
         let name: str = entries[i].name
-        if name.ends_with(".py") {
+        // Match Rust `Path::extension() == Some("py")` (excludes dotfiles named `.py`).
+        if name.len() > 3u64 && name.ends_with(".py") {
             scripts.push(std.path.join(ex_dir, name))
         }
     }
+    scripts.sort()
 
     if args.is_empty() || args[0u64] == "--list" || args[0u64] == "list" {
         gfx803.util.println_stdout("Available gfx803 live GPU examples (${ex_dir}):")

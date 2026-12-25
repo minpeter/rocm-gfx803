@@ -154,13 +154,70 @@ test "json_escape" {
 
 test "fmt_f64_fixed_formatting" {
     assert gfx803.util.fmt_f64_fixed(0.0, 2u64) == "0.00"
+    assert gfx803.util.fmt_f64_fixed(-0.0, 2u64) == "-0.00"
     assert gfx803.util.fmt_f64_fixed(4.21, 2u64) == "4.21"
     assert gfx803.util.fmt_f64_fixed(0.183, 3u64) == "0.183"
     assert gfx803.util.fmt_f64_fixed(67.42, 1u64) == "67.4"
     assert gfx803.util.fmt_f64_fixed(183.4, 2u64) == "183.40"
+    // Exact IEEE 754 binary64 ties-to-even (matching Rust `format!("{v:.N}")`)
+    assert gfx803.util.fmt_f64_fixed(4.125, 2u64) == "4.12"
+    assert gfx803.util.fmt_f64_fixed(54.25, 1u64) == "54.2"
+    assert gfx803.util.fmt_f64_fixed(67.25, 1u64) == "67.2"
+    assert gfx803.util.fmt_f64_fixed(6.25, 1u64) == "6.2"
     assert gfx803.util.fmt_f64_fixed(9.995, 2u64) == "9.99"
     assert gfx803.util.fmt_f64_fixed(9.996, 2u64) == "10.00"
     assert gfx803.util.fmt_f64_fixed(-1.25, 2u64) == "-1.25"
+    // Large values & >9 decimals without u64 overflow
+    assert gfx803.util.fmt_f64_fixed(100000000000000000000.0, 2u64) == "100000000000000000000.00"
+    assert gfx803.util.fmt_f64_fixed(0.125, 10u64) == "0.1250000000"
+}
+
+test "pad_utf8_and_md_escape" {
+    // "가나다" is 3 Unicode scalar values (9 UTF-8 bytes)
+    assert gfx803.util.pad_right("가나다", 5u64) == "가나다  "
+    assert gfx803.util.pad_left("μs", 5u64) == "   μs"
+    assert gfx803.util.pad_right("abcdef", 3u64) == "abcdef"
+    assert gfx803.util.md_escape("a|b\rc\nd") == "a\\|b c d"
+}
+
+test "exit_code_and_debug_formatting" {
+    let ok: std.sys.Exit = std.sys.Exit.Code { code: 0u8 }
+    let err7: std.sys.Exit = std.sys.Exit.Code { code: 7u8 }
+    let sig9: std.sys.Exit = std.sys.Exit.Signal { number: 9u8 }
+    let unk: std.sys.Exit = std.sys.Exit.Unknown
+    assert gfx803.util.exit_to_code(ok) == 0u8
+    assert gfx803.util.exit_to_code(err7) == 7u8
+    assert gfx803.util.exit_to_code(sig9) == 1u8
+    assert gfx803.util.exit_to_code(unk) == 1u8
+    assert gfx803.util.exit_debug_code(ok) == "Some(0)"
+    assert gfx803.util.exit_debug_code(err7) == "Some(7)"
+    assert gfx803.util.exit_debug_code(sig9) == "None"
+    assert gfx803.util.exit_debug_code(unk) == "None"
+}
+
+test "build_env_with_override_replaces_key" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.TestControl.set("ROCM10_ROOT", "/old/rootfs")
+        std.sys.Env.TestControl.set("KEEP_ME", "hello")
+        let env: Vec<str> = gfx803.util.build_env_with_override("ROCM10_ROOT", "/new/rootfs")
+        let has_new: bool = false
+        let has_old: bool = false
+        let has_keep: bool = false
+        for i in 0u64..env.len() {
+            if env[i] == "ROCM10_ROOT=/new/rootfs" {
+                has_new = true
+            }
+            if env[i] == "ROCM10_ROOT=/old/rootfs" {
+                has_old = true
+            }
+            if env[i] == "KEEP_ME=hello" {
+                has_keep = true
+            }
+        }
+        assert has_new
+        assert !has_old
+        assert has_keep
+    }
 }
 
 test "resolve_docker_image_precedence" {
@@ -508,6 +565,21 @@ test "parse_top_args" {
             gfx803.util.FlagError { .. } => true,
         }
         assert is_err
+    }
+}
+
+test "sleep_millis_u64_chunking_no_overflow" {
+    provide { std.sys.Clock.Test } {
+        gfx803.top.sleep_millis_u64(0u64)
+        assert std.sys.Clock.TestControl.reading() == 0u64
+
+        gfx803.top.sleep_millis_u64(500u64)
+        assert std.sys.Clock.TestControl.reading() == 500000000u64
+
+        std.sys.Clock.TestControl.reset()
+        // Exceeds single 24h chunk (86,400,000 ms) to exercise multi-chunk loop without i64 overflow
+        gfx803.top.sleep_millis_u64(200000000u64)
+        assert std.sys.Clock.TestControl.reading() == 200000000000000u64
     }
 }
 
@@ -985,13 +1057,15 @@ test "discover_ufdb_and_export_args" {
     provide { std.sys.MemFs } {
         let dir: str = "/miopen_test"
         std.sys.Fs.make_dir_all(dir)?
-        write_str("${dir}/gfx803_32.HIP.ufdb.txt", "k=s:1.0,0,alg\n")?
+        // Write in reverse lexical order to prove explicit sorting
         write_str("${dir}/gfx803_36.HIP.ufdb.txt", "k=s:1.0,0,alg\n")?
+        write_str("${dir}/gfx803_32.HIP.ufdb.txt", "k=s:1.0,0,alg\n")?
         write_str("${dir}/other.txt", "ignore\n")?
 
         let inputs: Vec<str> = gfx803.tune.discover_ufdb_files_in(dir)
         assert inputs.len() == 2u64
         assert inputs[0u64].ends_with("gfx803_32.HIP.ufdb.txt")
+        assert inputs[1u64].ends_with("gfx803_36.HIP.ufdb.txt")
 
         let default_out: str = gfx803.tune.derive_default_fdb_output(dir, inputs)
         assert default_out.ends_with("gfx803_32.HIP.fdb.txt")
@@ -1167,6 +1241,14 @@ test "parse_bench_output_missing_field" {
         gfx803.bench.BenchParseError { .. } => true,
     }
     assert is_err
+}
+
+test "parse_bench_output_partial_optionals" {
+    let raw: str = "GFX803_BENCH:device=RX570\nGFX803_BENCH:torch=2.14\nGFX803_BENCH:hip=7.16\nGFX803_BENCH:fp16_tflops=4.0\nGFX803_BENCH:fp16_ms=4.1\nGFX803_BENCH:fp32_tflops=3.8\nGFX803_BENCH:fp32_ms=4.3\nGFX803_BENCH:gemv_ms=0.18\nGFX803_BENCH:splitk_tflops=3.3\nGFX803_BENCH:splitk_ms=0.32\nGFX803_BENCH:h2d_gbs=10.0\nGFX803_BENCH:h2d_ms=1.6\nGFX803_BENCH:d2h_gbs=1.6\nGFX803_BENCH:d2h_ms=10.0\nGFX803_BENCH:topk_us=67.0\nGFX803_BENCH:topk_ok=true\n"
+    let res: gfx803.bench.BenchResult = gfx803.bench.parse_bench_output(raw)?
+    assert res.gemv_1x4096_fp16 == Option<gfx803.bench.GemvBench>.None
+    assert res.splitk_256x256x8192_fp16 is .Some
+    assert res.flash_attn_4096_causal_fp16 == Option<gfx803.bench.FlashAttnBench>.None
 }
 
 // =========================================================================

@@ -419,6 +419,22 @@ priv fn collect_top_snapshot(card_filter: Option<str>) -> TopSnapshot needs { st
     }
 }
 
+priv const MAX_SLEEP_CHUNK_MS: u64 = 86400000u64
+
+/// Sleeps for an arbitrary `u64` millisecond duration without `i64` overflow or negative wrap.
+pub fn sleep_millis_u64(ms: u64) needs { std.sys.Clock } {
+    let remaining: u64 = ms
+    while remaining > 0u64 {
+        let chunk: u64 = if remaining > MAX_SLEEP_CHUNK_MS {
+            MAX_SLEEP_CHUNK_MS
+        } else {
+            remaining
+        }
+        std.sys.Clock.sleep(std.time.millis(chunk.to_i64()))
+        remaining = remaining - chunk
+    }
+}
+
 pub fn run_subcommand_top(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let parsed: TopArgs = try {
         parse_top_args(args)?
@@ -463,6 +479,6 @@ pub fn run_subcommand_top(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.F
         if parsed.once {
             return 0u8
         }
-        std.sys.Clock.sleep(std.time.millis(parsed.interval_ms.to_i64()))
+        sleep_millis_u64(parsed.interval_ms)
     }
 }

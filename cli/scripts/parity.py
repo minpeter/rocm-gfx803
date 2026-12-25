@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read-only parity and runtime benchmark harness comparing Rust and Blood gfx803 binaries.
 
-Safety: Executes ONLY read-only subcommands and --help/error flag paths.
+Safety: Executes ONLY read-only subcommands, offline error paths, and --help/flag checks.
 Never invokes GPU-mutating actions (`perf high`, `perf auto`, `tune --quick`, etc.).
 """
 
@@ -9,9 +9,10 @@ import argparse
 import difflib
 import json
 import os
+import re
 import statistics
 import subprocess
-import sys
+import tempfile
 import time
 
 
@@ -25,7 +26,7 @@ PARITY_CASES = [
     ([], "help"),
     (["definitely-bogus"], "exact"),
     (["doctor"], "doctor_text"),
-    (["doctor", "--json"], "json"),
+    (["doctor", "--json"], "json_doctor"),
     (["doctor", "--strict"], "doctor_text"),
     (["top", "--once"], "top_text"),
     (["top", "--once", "--json"], "json_top"),
@@ -42,7 +43,7 @@ PARITY_CASES = [
     (["perf", "--help"], "exact"),
     (["perf", "turbo"], "exact"),
     (["tune", "--help"], "exact"),
-    (["tune", "--check"], "exact"),
+    (["tune", "--check"], "tune_check_text"),
     (["tune", "--bogus"], "exact"),
     (["info", "--help"], "exact"),
     (["info", "--bogus"], "exact"),
@@ -57,165 +58,424 @@ PARITY_CASES = [
     (["pull", "--help"], "exact"),
     (["pull", "--bogus"], "exact"),
     (["examples", "--list"], "exact"),
+    (["examples", "nonexistent-example-xyz"], "exact"),
+]
+
+# Read-only offline error-path checks run with an isolated empty cwd and PATH=/nonexistent
+# so neither binary can invoke Docker, local rootfs, or touch the live GPU.
+OFFLINE_PARITY_CASES = [
+    (["info", "--rootfs", "/nonexistent-rocm-rootfs"], "exact"),
+    (["bench", "--rootfs", "/nonexistent-rocm-rootfs"], "exact"),
+    (["report", "--rootfs", "/nonexistent-rocm-rootfs"], "report_offline"),
+    (["run", "--rootfs", "/nonexistent-rocm-rootfs", "true"], "exact"),
+    (["verify", "--rootfs", "/nonexistent-rocm-rootfs", "--check-r800"], "exact"),
+    (["tune", "--export-fdb"], "exact"),
 ]
 
 BENCH_CMDS = [
-    ("version", ["version"], 60),
-    ("help", ["help"], 60),
-    ("perf status --json", ["perf", "status", "--json"], 40),
-    ("doctor --json", ["doctor", "--json"], 30),
-    ("top --once --json", ["top", "--once", "--json"], 15),
-    ("guard --json", ["guard", "--json"], 15),
+    ("version", ["version"], 100),
+    ("help", ["help"], 100),
+    ("perf status --json", ["perf", "status", "--json"], 60),
+    ("doctor --json", ["doctor", "--json"], 60),
+    ("top --once --json", ["top", "--once", "--json"], 20),
+    ("guard --json", ["guard", "--json"], 20),
 ]
 
 
-def run_cmd(bin_path: str, args: list[str]) -> tuple[int, str, str]:
-    p = subprocess.run([bin_path, *args], capture_output=True, text=True)
+def run_cmd(
+    bin_path: str,
+    args: list[str],
+    *,
+    cwd: str | None = None,
+    env: dict[str, str] | None = None,
+) -> tuple[int, str, str]:
+    p = subprocess.run([bin_path, *args], capture_output=True, text=True, cwd=cwd, env=env)
     return p.returncode, p.stdout, p.stderr
 
 
 def json_shape(obj):
+    """Recursive structural type signature covering every list element and length."""
     if isinstance(obj, dict):
         return {k: json_shape(v) for k, v in obj.items()}
     if isinstance(obj, list):
-        return [json_shape(obj[0])] if obj else []
+        return [json_shape(item) for item in obj]
     return type(obj).__name__
 
 
-def run_parity(rust_bin: str, blood_bin: str) -> int:
-    failures = 0
-    for args, mode in PARITY_CASES:
-        r_rc, r_out, r_err = run_cmd(rust_bin, args)
-        b_rc, b_out, b_err = run_cmd(blood_bin, args)
-        ok = r_rc == b_rc
-        note = ""
-        if mode == "exact":
+def parse_json_pair(r_out: str, b_out: str):
+    try:
+        rj = json.loads(r_out)
+    except json.JSONDecodeError as exc:
+        return None, None, f"rust invalid json: {exc}"
+    try:
+        bj = json.loads(b_out)
+    except json.JSONDecodeError as exc:
+        return None, None, f"blood invalid json: {exc}"
+    return rj, bj, ""
+
+
+def normalize_dynamic_telemetry_text(text: str) -> str:
+    """Normalize live hardware readings (VRAM MiB/%, clocks, temp/fan/power, fault counts)
+    while preserving all labels, units, card headers, and sections."""
+    out_lines = []
+    for line in text.splitlines():
+        s = re.sub(r"\[[#-]+\]", "[<BAR>]", line)
+        s = re.sub(r"\b\d+\s*/\s*\d+\s*MiB\b", "<USED> / <TOTAL> MiB", s)
+        s = re.sub(r"\(\d+\.\d+% used, \d+ MiB free\)", "(<PCT>% used, <FREE> MiB free)", s)
+        s = re.sub(
+            r"\b\d+ MiB used / \d+ MiB total \(\d+ MiB free\)",
+            "<USED> MiB used / <TOTAL> MiB total (<FREE> MiB free)",
+            s,
+        )
+        s = re.sub(r"\b\d+ MiB free\b", "<FREE> MiB free", s)
+        s = re.sub(r"\b\d+ MiB used\b", "<USED> MiB used", s)
+        s = re.sub(r"(GPU Busy\s*:\s*)\d+%\s+(DPM Level\s*:)", r"\1<BUSY>%  \2", s)
+        s = re.sub(r"\b\d+\s*/\s*\d+\s*MHz\s+(MCLK\s*:)", r"<ACT> / <MAX> MHz  \1", s)
+        s = re.sub(r"\b\d+\s*/\s*\d+\s*MHz\s+", "<ACT> / <MAX> MHz  ", s)
+        s = re.sub(r"\b\d+\s*/\s*\d+\s*MHz\b", "<ACT> / <MAX> MHz", s)
+        s = re.sub(r"\bactive \d+ MHz\b", "active <ACT> MHz", s)
+        s = re.sub(
+            r"\bactive SCLK=\d+Mhz, MCLK=\d+Mhz\b",
+            "active SCLK=<SCLK>Mhz, MCLK=<MCLK>Mhz",
+            s,
+        )
+        s = re.sub(
+            r"\b\d+\.\d+\s*C\s*/\s*\d+\s*RPM\s+(Power\s*:)",
+            r"<TEMP> C / <FAN> RPM  \1",
+            s,
+        )
+        s = re.sub(r"\b\d+\.\d+\s*C\b", "<TEMP> C", s)
+        s = re.sub(r"\b\d+\s*RPM\b", "<FAN> RPM", s)
+        s = re.sub(r"\b\d+\.\d+\s*W\b", "<PWR> W", s)
+        s = re.sub(r"\(\d+ fault lines\)", "(<N> fault lines)", s)
+        out_lines.append(s)
+    return "\n".join(out_lines)
+
+
+def normalize_doctor_json(obj):
+    """Normalize only live-fluctuating MCLK/VRAM sensor numbers in doctor JSON."""
+    if isinstance(obj, dict):
+        return {k: normalize_doctor_json(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [normalize_doctor_json(v) for v in obj]
+    if isinstance(obj, str):
+        s = re.sub(r"\bactive \d+ MHz\b", "active <ACT> MHz", obj)
+        s = re.sub(
+            r"\b\d+ MiB used / \d+ MiB total \(\d+ MiB free\)",
+            "<USED> MiB used / <TOTAL> MiB total (<FREE> MiB free)",
+            s,
+        )
+        return s
+    return obj
+
+
+def check_sigpipe_parity(rust_bin: str, blood_bin: str) -> tuple[bool, str]:
+    """Verify piping `top --interval-ms 50` and closing stdout after 1 line exits 0 cleanly."""
+    results = {}
+    for label, bin_path in (("rust", rust_bin), ("blood", blood_bin)):
+        proc = subprocess.Popen(
+            [bin_path, "top", "--interval-ms", "50"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        assert proc.stdout is not None
+        first_line = proc.stdout.readline()
+        proc.stdout.close()
+        try:
+            rc = proc.wait(timeout=3.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            return False, f"{label} hung after stdout pipe closed"
+        stderr = proc.stderr.read() if proc.stderr is not None else ""
+        if proc.stderr is not None:
+            proc.stderr.close()
+        results[label] = (rc, bool(first_line.strip()), stderr)
+
+    r_rc, r_has_line, r_err = results["rust"]
+    b_rc, b_has_line, b_err = results["blood"]
+    if r_rc != 0 or b_rc != 0 or not r_has_line or not b_has_line or r_err != b_err:
+        return (
+            False,
+            f"sigpipe mismatch: rust=(rc={r_rc}, line={r_has_line}, err={r_err!r}) "
+            f"blood=(rc={b_rc}, line={b_has_line}, err={b_err!r})",
+        )
+    return True, ""
+
+
+def check_large_interval_sleep(blood_bin: str) -> tuple[bool, str]:
+    """Verify huge `--interval-ms` values neither trap (exit 101) nor busy-spin."""
+    for interval in ("10000000000000", "18446744073709551615"):
+        proc = subprocess.Popen(
+            [blood_bin, "top", "--interval-ms", interval],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        time.sleep(0.25)
+        polled = proc.poll()
+        if polled is not None:
+            out, err = proc.communicate(timeout=2.0)
+            return False, f"interval={interval} exited early rc={polled} err={err!r} out={out[:120]!r}"
+        proc.terminate()
+        try:
+            out, err = proc.communicate(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, err = proc.communicate()
+        headers = out.count("=== gfx803 top ")
+        if headers != 1 or err:
+            return (
+                False,
+                f"interval={interval} expected 1 frame and empty stderr, got frames={headers} err={err!r}",
+            )
+    return True, ""
+
+
+def evaluate_case(
+    args: list[str],
+    mode: str,
+    r_rc: int,
+    r_out: str,
+    r_err: str,
+    b_rc: int,
+    b_out: str,
+    b_err: str,
+) -> tuple[bool, str]:
+    ok = r_rc == b_rc
+    note = ""
+    if mode == "exact":
+        if r_out != b_out or r_err != b_err:
+            ok = False
+            note = "stdout/stderr diff"
+    elif mode == "help":
+        r_norm = r_out.replace("Zero-dependency Rust CLI", "Zero-dependency Blood CLI")
+        if r_norm != b_out or r_err != b_err:
+            ok = False
+            note = "help diff beyond Rust/Blood subtitle"
+    elif mode in ("json", "json_doctor"):
+        if r_rc != 0 or b_rc != 0:
             if r_out != b_out or r_err != b_err:
                 ok = False
-                note = "stdout/stderr diff"
-        elif mode == "help":
-            r_norm = r_out.replace("Zero-dependency Rust CLI", "Zero-dependency Blood CLI")
-            if r_norm != b_out or r_err != b_err:
+                note = "non-zero json error output mismatch"
+        else:
+            rj, bj, err = parse_json_pair(r_out, b_out)
+            if err:
                 ok = False
-                note = "help diff beyond Rust/Blood subtitle"
-        elif mode == "json":
-            rj, bj = json.loads(r_out), json.loads(b_out)
-            if rj != bj or r_err != b_err:
+                note = err
+            else:
+                if mode == "json_doctor":
+                    rj = normalize_doctor_json(rj)
+                    bj = normalize_doctor_json(bj)
+                if rj != bj or r_err != b_err:
+                    ok = False
+                    note = "json mismatch"
+    elif mode == "json_top":
+        if r_rc != 0 or b_rc != 0:
+            if r_out != b_out or r_err != b_err:
                 ok = False
-                note = "json mismatch"
-        elif mode == "json_top":
-            rj, bj = json.loads(r_out), json.loads(b_out)
-            if (
+                note = "top error output mismatch"
+        else:
+            rj, bj, err = parse_json_pair(r_out, b_out)
+            if err:
+                ok = False
+                note = err
+            elif (
                 json_shape(rj) != json_shape(bj)
-                or rj["schema"] != bj["schema"]
-                or rj["cli_version"] != bj["cli_version"]
-                or len(rj["cards"]) != len(bj["cards"])
+                or rj.get("schema") != bj.get("schema")
+                or rj.get("cli_version") != bj.get("cli_version")
+                or len(rj.get("cards", [])) != len(bj.get("cards", []))
+                or rj.get("kernel_health", {}).get("status") != bj.get("kernel_health", {}).get("status")
                 or r_err != b_err
             ):
                 ok = False
                 note = "top json shape mismatch"
-        elif mode == "json_guard":
-            rj, bj = json.loads(r_out), json.loads(b_out)
-            if (
+    elif mode == "json_guard":
+        rj, bj, err = parse_json_pair(r_out, b_out)
+        if err:
+            ok = False
+            note = err
+        elif (
+            json_shape(rj) != json_shape(bj)
+            or rj.get("schema") != bj.get("schema")
+            or rj.get("cli_version") != bj.get("cli_version")
+            or rj.get("safe") != bj.get("safe")
+            or rj.get("exit_code") != bj.get("exit_code")
+            or rj.get("min_free_mib") != bj.get("min_free_mib")
+            or len(rj.get("cards", [])) != len(bj.get("cards", []))
+            or len(rj.get("findings", [])) != len(bj.get("findings", []))
+            or len(rj.get("processes", [])) != len(bj.get("processes", []))
+            or len(rj.get("recommendations", [])) != len(bj.get("recommendations", []))
+            or r_err != b_err
+        ):
+            ok = False
+            note = "guard json mismatch"
+    elif mode == "json_perf":
+        if r_rc != 0 or b_rc != 0:
+            if r_out != b_out or r_err != b_err:
+                ok = False
+                note = "perf error output mismatch"
+        else:
+            rj, bj, err = parse_json_pair(r_out, b_out)
+            if err:
+                ok = False
+                note = err
+            elif (
                 json_shape(rj) != json_shape(bj)
-                or rj["schema"] != bj["schema"]
-                or rj["safe"] != bj["safe"]
-                or rj["exit_code"] != bj["exit_code"]
+                or rj.get("schema") != bj.get("schema")
+                or rj.get("cli_version") != bj.get("cli_version")
+                or len(rj.get("cards", [])) != len(bj.get("cards", []))
+                or [c.get("card") for c in rj.get("cards", [])] != [c.get("card") for c in bj.get("cards", [])]
+                or [c.get("power_dpm_force_performance_level") for c in rj.get("cards", [])]
+                != [c.get("power_dpm_force_performance_level") for c in bj.get("cards", [])]
                 or r_err != b_err
             ):
                 ok = False
-                note = "guard json mismatch"
-        elif mode == "json_perf":
-            if r_rc != 0 or b_rc != 0:
-                if r_out != b_out or r_err != b_err:
-                    ok = False
-                    note = "perf error output mismatch"
-            else:
-                rj, bj = json.loads(r_out), json.loads(b_out)
-                if (
-                    json_shape(rj) != json_shape(bj)
-                    or rj["schema"] != bj["schema"]
-                    or len(rj["cards"]) != len(bj["cards"])
-                    or r_err != b_err
-                ):
-                    ok = False
-                    note = "perf json shape mismatch"
-        elif mode == "guard_text":
-            r_lines = r_out.splitlines()
-            b_lines = b_out.splitlines()
-            if (
-                not r_lines
-                or not b_lines
-                or r_lines[0] != b_lines[0]
-                or r_lines[1:2] != b_lines[1:2]
-                or r_err != b_err
-            ):
-                ok = False
-                note = "guard text header or stderr mismatch"
-        elif mode in ("doctor_text", "top_text", "perf_text"):
-            if len(r_out.splitlines()) != len(b_out.splitlines()) or r_err != b_err:
-                ok = False
-                note = "line count or stderr mismatch"
-            elif mode == "doctor_text" and r_out != b_out:
-                ok = False
-                note = "doctor text diff"
+                note = "perf json shape mismatch"
+    elif mode in ("doctor_text", "top_text", "perf_text", "guard_text", "report_offline", "tune_check_text"):
+        r_norm = normalize_dynamic_telemetry_text(r_out)
+        b_norm = normalize_dynamic_telemetry_text(b_out)
+        if r_norm != b_norm or r_err != b_err:
+            ok = False
+            note = f"{mode} normalized diff or stderr mismatch"
+    return ok, note
 
-        status = "PASS" if ok else "FAIL"
-        print(f"[{status}] args={args} rc=({r_rc},{b_rc}) {note}".rstrip())
+
+def print_case_result(
+    label: str,
+    ok: bool,
+    r_rc: int,
+    b_rc: int,
+    note: str,
+    r_out: str = "",
+    b_out: str = "",
+    r_err: str = "",
+    b_err: str = "",
+) -> None:
+    status = "PASS" if ok else "FAIL"
+    print(f"[{status}] {label} rc=({r_rc},{b_rc}) {note}".rstrip())
+    if not ok:
+        if r_out != b_out:
+            diff = "".join(
+                difflib.unified_diff(
+                    r_out.splitlines(True),
+                    b_out.splitlines(True),
+                    fromfile="rust.stdout",
+                    tofile="blood.stdout",
+                )
+            )
+            print(diff[:1200])
+        if r_err != b_err:
+            diff = "".join(
+                difflib.unified_diff(
+                    r_err.splitlines(True),
+                    b_err.splitlines(True),
+                    fromfile="rust.stderr",
+                    tofile="blood.stderr",
+                )
+            )
+            print(diff[:1200])
+
+
+def run_parity(rust_bin: str, blood_bin: str) -> int:
+    rust_bin = os.path.abspath(rust_bin)
+    blood_bin = os.path.abspath(blood_bin)
+    failures = 0
+    total = 0
+
+    for args, mode in PARITY_CASES:
+        total += 1
+        # Retry live `/proc` guard checks once in case a transient host GPU process
+        # spawns or exits in the window between the Rust and Blood invocations.
+        attempts = 2 if mode in ("guard_text", "json_guard") else 1
+        ok = False
+        note = ""
+        r_rc = b_rc = 0
+        r_out = b_out = r_err = b_err = ""
+        for _ in range(attempts):
+            r_rc, r_out, r_err = run_cmd(rust_bin, args)
+            b_rc, b_out, b_err = run_cmd(blood_bin, args)
+            ok, note = evaluate_case(args, mode, r_rc, r_out, r_err, b_rc, b_out, b_err)
+            if ok:
+                break
+        print_case_result(f"args={args}", ok, r_rc, b_rc, note, r_out, b_out, r_err, b_err)
         if not ok:
             failures += 1
-            if r_out != b_out:
-                diff = "".join(
-                    difflib.unified_diff(
-                        r_out.splitlines(True),
-                        b_out.splitlines(True),
-                        fromfile="rust.stdout",
-                        tofile="blood.stdout",
-                    )
-                )
-                print(diff[:1200])
-            if r_err != b_err:
-                diff = "".join(
-                    difflib.unified_diff(
-                        r_err.splitlines(True),
-                        b_err.splitlines(True),
-                        fromfile="rust.stderr",
-                        tofile="blood.stderr",
-                    )
-                )
-                print(diff[:1200])
 
-    total = len(PARITY_CASES)
+    with tempfile.TemporaryDirectory(prefix="gfx803-parity-offline-") as tmpdir:
+        offline_env = {
+            "PATH": "/nonexistent",
+            "HOME": tmpdir,
+            "MIOPEN_USER_DB_PATH": os.path.join(tmpdir, "miopen-empty"),
+            "ROCM10_ROOT": os.path.join(tmpdir, "missing-rootfs"),
+        }
+        os.makedirs(offline_env["MIOPEN_USER_DB_PATH"], exist_ok=True)
+        for args, mode in OFFLINE_PARITY_CASES:
+            total += 1
+            r_rc, r_out, r_err = run_cmd(rust_bin, args, cwd=tmpdir, env=offline_env)
+            b_rc, b_out, b_err = run_cmd(blood_bin, args, cwd=tmpdir, env=offline_env)
+            ok, note = evaluate_case(args, mode, r_rc, r_out, r_err, b_rc, b_out, b_err)
+            print_case_result(f"offline args={args}", ok, r_rc, b_rc, note, r_out, b_out, r_err, b_err)
+            if not ok:
+                failures += 1
+
+    # SIGPIPE parity check
+    total += 1
+    sig_ok, sig_note = check_sigpipe_parity(rust_bin, blood_bin)
+    print(f"[{'PASS' if sig_ok else 'FAIL'}] sigpipe top --interval-ms 50 {sig_note}".rstrip())
+    if not sig_ok:
+        failures += 1
+
+    # Large u64 interval sleep safety check
+    total += 1
+    sleep_ok, sleep_note = check_large_interval_sleep(blood_bin)
+    print(f"[{'PASS' if sleep_ok else 'FAIL'}] large-interval top sleep safety {sleep_note}".rstrip())
+    if not sleep_ok:
+        failures += 1
+
     print(f"\nParity summary: {total - failures}/{total} passed, {failures} failed")
     return 1 if failures else 0
 
 
-def run_bench(rust_bin: str, blood_bin: str) -> int:
+def run_bench(rust_bin: str, blood_bin: str, quick: bool = False) -> int:
+    rust_bin = os.path.abspath(rust_bin)
+    blood_bin = os.path.abspath(blood_bin)
+    warmups = 3 if quick else 5
+    rss_runs = 3 if quick else 5
+
     def measure(bin_path: str, args: list[str], reps: int) -> dict:
         t0 = time.perf_counter()
-        subprocess.run([bin_path, *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        first = subprocess.run([bin_path, *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         cold_ms = (time.perf_counter() - t0) * 1000.0
-        for _ in range(3):
+        for _ in range(warmups):
             subprocess.run([bin_path, *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         samples = []
         t_before = os.times()
         for _ in range(reps):
             s0 = time.perf_counter()
-            subprocess.run([bin_path, *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            p = subprocess.run([bin_path, *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             samples.append((time.perf_counter() - s0) * 1000.0)
+            if p.returncode != first.returncode:
+                raise RuntimeError(
+                    f"inconsistent return code for {bin_path} {args}: {p.returncode} vs {first.returncode}"
+                )
         t_after = os.times()
-        rss = 0
+        rss_samples = []
         if os.path.exists("/usr/bin/time"):
-            p = subprocess.run(
-                ["/usr/bin/time", "-v", bin_path, *args],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            for line in p.stderr.splitlines():
-                if "Maximum resident set size" in line:
-                    rss = int(line.split(":")[-1].strip())
+            for _ in range(rss_runs):
+                p = subprocess.run(
+                    ["/usr/bin/time", "-v", bin_path, *args],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                for line in p.stderr.splitlines():
+                    if "Maximum resident set size" in line:
+                        rss_samples.append(int(line.split(":")[-1].strip()))
+                        break
         return {
+            "rc": first.returncode,
             "cold_ms": round(cold_ms, 2),
             "median_ms": round(statistics.median(samples), 2),
             "min_ms": round(min(samples), 2),
@@ -226,21 +486,31 @@ def run_bench(rust_bin: str, blood_bin: str) -> int:
                 / reps,
                 2,
             ),
-            "peak_rss_kib": rss,
+            "peak_rss_kib": int(statistics.median(rss_samples)) if rss_samples else 0,
         }
 
     print(
         f"Binary sizes: Rust={os.path.getsize(rust_bin):,} B | "
         f"Blood={os.path.getsize(blood_bin):,} B"
     )
-    print(f"{'Command':<22} {'Rust med(ms)':>12} {'Blood med(ms)':>14} {'Rust RSS(KiB)':>14} {'Blood RSS(KiB)':>15}")
-    print("-" * 81)
-    for label, args, reps in BENCH_CMDS:
+    print(
+        f"{'Command':<20} {'N':>4} {'Cold R/B(ms)':>15} {'Med R/B(ms)':>15} "
+        f"{'CPU R/B(ms)':>14} {'RSS R/B(KiB)':>17}"
+    )
+    print("-" * 90)
+    for label, args, default_reps in BENCH_CMDS:
+        reps = max(10, default_reps // 3) if quick else default_reps
         r = measure(rust_bin, args, reps)
         b = measure(blood_bin, args, reps)
+        if r["rc"] != b["rc"]:
+            print(f"[FAIL] return code mismatch on {label}: rust={r['rc']} blood={b['rc']}")
+            return 1
         print(
-            f"{label:<22} {r['median_ms']:>12.2f} {b['median_ms']:>14.2f} "
-            f"{r['peak_rss_kib']:>14d} {b['peak_rss_kib']:>15d}"
+            f"{label:<20} {reps:>4d} "
+            f"{r['cold_ms']:>6.2f}/{b['cold_ms']:<8.2f} "
+            f"{r['median_ms']:>6.2f}/{b['median_ms']:<8.2f} "
+            f"{r['cpu_ms']:>6.2f}/{b['cpu_ms']:<7.2f} "
+            f"{r['peak_rss_kib']:>7d}/{b['peak_rss_kib']:<9d}"
         )
     return 0
 
@@ -250,9 +520,10 @@ def main() -> int:
     ap.add_argument("--rust", required=True, help="Path to Rust gfx803 binary")
     ap.add_argument("--blood", required=True, help="Path to Blood gfx803 binary")
     ap.add_argument("--bench", action="store_true", help="Run read-only runtime benchmark instead of parity")
+    ap.add_argument("--quick", action="store_true", help="Use fewer benchmark repetitions for quick checks")
     args = ap.parse_args()
     if args.bench:
-        return run_bench(args.rust, args.blood)
+        return run_bench(args.rust, args.blood, quick=args.quick)
     return run_parity(args.rust, args.blood)
 
 

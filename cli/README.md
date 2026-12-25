@@ -1,6 +1,6 @@
 # `gfx803` — Zero-Dependency Rust CLI (`v0.5.0`)
 
-A single ~595 KB stripped Linux x86_64 binary written in pure Rust (`std` only, **zero external crates**) for AMD Polaris (`gfx803`: RX 470 / 480 / 570 / 580 / 590) hardware diagnostics, real-time sysfs/hwmon GPU monitoring (`top`), shared-GPU safety preflight (`guard`), GPU DPM clock/power profile control (`perf`), MIOpen FindDB tuning & export (`tune`), runtime inspection (`info`), v2 GPU benchmarking (`bench`), hardware report generation (`report`), and live workload execution (`run` / `verify`).
+A single ~532 KB stripped Linux x86_64 binary written in pure Rust (`std` only, **zero external crates**) for AMD Polaris (`gfx803`: RX 470 / 480 / 570 / 580 / 590) hardware diagnostics, real-time sysfs/hwmon GPU monitoring (`top`), shared-GPU safety preflight (`guard`), GPU DPM clock/power profile control (`perf`), MIOpen FindDB tuning & export (`tune`), runtime inspection (`info`), v2 GPU benchmarking (`bench`), hardware report generation (`report`), and live workload execution (`run` / `verify`).
 
 ## Quick Install
 
@@ -65,7 +65,7 @@ cargo build --manifest-path cli/Cargo.toml --release
 # Output: cli/target/release/gfx803 (~532 KB stripped, zero external crates)
 ```
 
-> **Experimental Blood Port (Archived on `feat/blood-port-rocm-gfx803`):** A 100%-parity pure-Blood (`blood 0.0.22`) port of all 12 modules (`cli/src/*.blood`, 43 unit tests, 41/41 parity checks) is preserved on this branch alongside the Rust baseline for benchmarking and future Blood 1.0+ re-evaluation. Production builds and releases remain on Rust. See [`docs/BLOOD_PORT_EVALUATION.md`](../docs/BLOOD_PORT_EVALUATION.md) and `make -C cli parity` / `make -C cli bench`.
+> **Experimental Blood Port (Archived on `feat/blood-port-rocm-gfx803`):** A 100%-parity pure-Blood (`blood 0.0.22`) port of all 12 modules (`cli/src/*.blood`, 48 unit tests, 50/50 parity checks) is preserved on this branch alongside the Rust baseline for benchmarking and future Blood 1.0+ re-evaluation. Production builds and releases remain on Rust. See [`docs/BLOOD_PORT_EVALUATION.md`](../docs/BLOOD_PORT_EVALUATION.md) and `make -C cli parity` / `make -C cli bench`.
 
 ## Commands (`v0.5.0`)
 

@@ -206,50 +206,6 @@ priv fn scan_proc_gpu_fds(fd_dir: str) -> Option<str> needs { std.sys.Fs } {
     Option<str>.None
 }
 
-priv fn sift_down_u32(mut a: Vec<u32>, start: u64, end: u64) {
-    let root: u64 = start
-    loop {
-        let child: u64 = root * 2u64 + 1u64
-        if child >= end {
-            break
-        }
-        let swap_idx: u64 = root
-        if a[swap_idx] < a[child] {
-            swap_idx = child
-        }
-        if child + 1u64 < end && a[swap_idx] < a[child + 1u64] {
-            swap_idx = child + 1u64
-        }
-        if swap_idx == root {
-            break
-        }
-        let tmp: u32 = a[root]
-        a[root] = a[swap_idx]
-        a[swap_idx] = tmp
-        root = swap_idx
-    }
-}
-
-priv fn sort_u32(mut a: Vec<u32>) {
-    let n: u64 = a.len()
-    if n < 2u64 {
-        return
-    }
-    let start: u64 = n / 2u64
-    while start > 0u64 {
-        start = start - 1u64
-        sift_down_u32(mut a, start, n)
-    }
-    let end: u64 = n
-    while end > 1u64 {
-        end = end - 1u64
-        let tmp: u32 = a[end]
-        a[end] = a[0u64]
-        a[0u64] = tmp
-        sift_down_u32(mut a, 0u64, end)
-    }
-}
-
 /// Scans `proc_root` (`/proc` or a synthetic test fixture) for running processes
 /// holding `/dev/kfd`, `/dev/dri/renderD*`, or matching known GPU workloads.
 pub fn scan_gpu_processes_at(proc_root: str, self_pid: u32) -> Vec<GpuProcessInfo> needs { std.sys.Fs } {
@@ -268,7 +224,7 @@ pub fn scan_gpu_processes_at(proc_root: str, self_pid: u32) -> Vec<GpuProcessInf
             }
         }
     }
-    sort_u32(mut pids)
+    pids.sort()
 
     for i in 0u64..pids.len() {
         let pid: u32 = pids[i]

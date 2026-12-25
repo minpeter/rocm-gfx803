@@ -661,7 +661,7 @@ pub fn run_subcommand_bench(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.F
 
     if !gfx803.util.exit_is_success(output.status) {
         let code: u8 = gfx803.util.exit_to_code(output.status)
-        gfx803.util.eprintln_str("gfx803 bench: benchmark failed (exit ${gfx803.util.u64_to_str(code.to_u64())})")
+        gfx803.util.eprintln_str("gfx803 bench: benchmark failed (exit ${gfx803.util.exit_debug_code(output.status)})")
         let err_t: str = output.stderr.trim()
         let out_t: str = output.stdout.trim()
         if !err_t.is_empty() {

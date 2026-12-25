@@ -270,9 +270,6 @@ pub fn collect_host_diagnostics() -> HostDiagnostics needs { std.sys.Env, std.sy
         })
     }
 
-    // 7. /dev/kfd metadata check (diagnostic aid)
-    let _kfd_meta: bool = gfx803.util.path_exists_follow("/dev/kfd")
-
     HostDiagnostics {
         os_name,
         kernel,
