@@ -1,0 +1,737 @@
+namespace gfx803.guard
+
+pub const DEFAULT_MIN_FREE_MIB: u64 = 2048u64
+
+priv const KNOWN_GPU_CONSUMERS: [str; 7] = [
+    "qemu-system",
+    "vllm",
+    "llama-server",
+    "llama-cli",
+    "ollama",
+    "blender",
+    "comfyui",
+]
+
+@derive(std.Eq, std.Show, Copy)
+pub struct GuardArgs {
+    pub min_free_mib: u64,
+    pub as_json: bool,
+    pub help: bool,
+}
+
+pub fn GuardArgs.default_args() -> GuardArgs {
+    GuardArgs {
+        min_free_mib: DEFAULT_MIN_FREE_MIB,
+        as_json: false,
+        help: false,
+    }
+}
+
+pub fn parse_guard_args(args: Vec<str>) -> GuardArgs fails { gfx803.util.FlagError } {
+    let parsed: GuardArgs = GuardArgs.default_args()
+    let i: u64 = 0u64
+    while i < args.len() {
+        let arg: str = args[i]
+        if arg == "--json" {
+            parsed.as_json = true
+            i = i + 1u64
+        } else if arg == "--min-free-mib" {
+            if i + 1u64 >= args.len() {
+                fail gfx803.util.FlagError { message: "--min-free-mib requires an integer value (MiB)" }
+            }
+            let raw: str = args[i + 1u64]
+            let .Some(val) = gfx803.util.parse_u64_opt(raw) else {
+                fail gfx803.util.FlagError { message: "invalid --min-free-mib value: '${raw}'" }
+            }
+            parsed.min_free_mib = val
+            i = i + 2u64
+        } else if gfx803.util.strip_prefix(arg, "--min-free-mib=") is .Some(raw) {
+            let .Some(val) = gfx803.util.parse_u64_opt(raw) else {
+                fail gfx803.util.FlagError { message: "invalid --min-free-mib value: '${raw}'" }
+            }
+            parsed.min_free_mib = val
+            i = i + 1u64
+        } else if arg == "-h" || arg == "--help" {
+            parsed.help = true
+            return parsed
+        } else {
+            fail gfx803.util.FlagError { message: "unknown argument: ${arg}" }
+        }
+    }
+    parsed
+}
+
+@derive(std.Eq, std.Show)
+pub struct GpuProcessInfo {
+    pub pid: u32,
+    pub comm: str,
+    pub cmdline: str,
+    pub reason: str,
+}
+
+priv fn exe_basename(arg0: str) -> str {
+    let bytes: [u8] = arg0
+    let i: u64 = bytes.len()
+    while i > 0u64 {
+        i = i - 1u64
+        if bytes[i] == 47u8 {
+            return arg0[(i + 1u64)..bytes.len()].clone()
+        }
+    }
+    arg0.clone()
+}
+
+priv fn matches_exe_name(name: str, needle: str) -> bool {
+    name == needle
+        || name.starts_with("${needle}-")
+        || name.starts_with("${needle}.")
+        || (needle == "qemu-system" && name.starts_with("qemu-system"))
+}
+
+priv fn match_known_gpu_consumer(comm: str, argv: Vec<str>) -> Option<str> {
+    let comm_l: str = std.text.ascii_lower_str(comm)
+    let arg0_base: str = if !argv.is_empty() {
+        std.text.ascii_lower_str(exe_basename(argv[0u64]))
+    } else {
+        ""
+    }
+
+    for k in 0u64..7u64 {
+        let needle: str = KNOWN_GPU_CONSUMERS[k]
+        if matches_exe_name(comm_l, needle) || matches_exe_name(arg0_base, needle) {
+            return Option<str>.Some(needle)
+        }
+    }
+
+    if comm_l.starts_with("python") || arg0_base.starts_with("python") {
+        for idx in 1u64..argv.len() {
+            let arg_l: str = std.text.ascii_lower_str(argv[idx])
+            let base: str = exe_basename(arg_l)
+            if base == "vllm"
+                || arg_l.starts_with("vllm.")
+                || arg_l.contains("/vllm/")
+                || arg_l.ends_with("/vllm")
+            {
+                return Option<str>.Some("vllm")
+            }
+            if base == "comfyui"
+                || arg_l.contains("/comfyui/")
+                || arg_l.ends_with("/comfyui")
+                || base.starts_with("comfyui")
+            {
+                return Option<str>.Some("comfyui")
+            }
+        }
+    }
+
+    Option<str>.None
+}
+
+priv fn read_proc_argv(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = Vec.new()
+    let bytes: Vec<u8> = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { .. } => return out,
+    }
+    let slice: [u8] = bytes.view_of()
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < slice.len() {
+        if slice[i] == 0u8 {
+            if i > start {
+                out.push(gfx803.util.bytes_to_utf8_lossy(slice[start..i]))
+            }
+            start = i + 1u64
+        }
+        i = i + 1u64
+    }
+    if start < slice.len() {
+        out.push(gfx803.util.bytes_to_utf8_lossy(slice[start..slice.len()]))
+    }
+    out
+}
+
+priv fn format_cmdline_preview(argv: Vec<str>) -> str {
+    let joined: str = std.text.join(argv, " ")
+    if joined.len() <= 160u64 {
+        return joined
+    }
+    // Take first 157 Unicode scalars (matching Rust `joined.chars().take(157)`).
+    let bytes: [u8] = joined
+    let pos: u64 = 0u64
+    let count: u64 = 0u64
+    while pos < bytes.len() && count < 157u64 {
+        let b: u8 = bytes[pos]
+        let step: u64 = if b < 128u8 {
+            1u64
+        } else if b < 224u8 {
+            2u64
+        } else if b < 240u8 {
+            3u64
+        } else {
+            4u64
+        }
+        if pos + step > bytes.len() {
+            break
+        }
+        pos = pos + step
+        count = count + 1u64
+    }
+    let out: std.text.Builder = std.text.Builder.with_capacity(pos + 3u64)
+    out.push_str(joined[0u64..pos])
+    out.push_str("...")
+    out.finish()
+}
+
+priv fn scan_proc_gpu_fds(fd_dir: str) -> Option<str> needs { std.sys.Fs } {
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(fd_dir)?
+    } catch {
+        std.sys.IoError { .. } => return Option<str>.None,
+    }
+    for i in 0u64..entries.len() {
+        let link_path: str = std.path.join(fd_dir, entries[i].name)
+        let target_opt: Option<str> = try {
+            Option<str>.Some(std.sys.Fs.read_link(link_path)?)
+        } catch {
+            std.sys.IoError { .. } => Option<str>.None,
+        }
+        if target_opt is .Some(s) {
+            if s == "/dev/kfd" || s.starts_with("/dev/dri/renderD") {
+                return Option<str>.Some("fd:${s}")
+            }
+        }
+    }
+    Option<str>.None
+}
+
+priv fn sift_down_u32(mut a: Vec<u32>, start: u64, end: u64) {
+    let root: u64 = start
+    loop {
+        let child: u64 = root * 2u64 + 1u64
+        if child >= end {
+            break
+        }
+        let swap_idx: u64 = root
+        if a[swap_idx] < a[child] {
+            swap_idx = child
+        }
+        if child + 1u64 < end && a[swap_idx] < a[child + 1u64] {
+            swap_idx = child + 1u64
+        }
+        if swap_idx == root {
+            break
+        }
+        let tmp: u32 = a[root]
+        a[root] = a[swap_idx]
+        a[swap_idx] = tmp
+        root = swap_idx
+    }
+}
+
+priv fn sort_u32(mut a: Vec<u32>) {
+    let n: u64 = a.len()
+    if n < 2u64 {
+        return
+    }
+    let start: u64 = n / 2u64
+    while start > 0u64 {
+        start = start - 1u64
+        sift_down_u32(mut a, start, n)
+    }
+    let end: u64 = n
+    while end > 1u64 {
+        end = end - 1u64
+        let tmp: u32 = a[end]
+        a[end] = a[0u64]
+        a[0u64] = tmp
+        sift_down_u32(mut a, 0u64, end)
+    }
+}
+
+/// Scans `proc_root` (`/proc` or a synthetic test fixture) for running processes
+/// holding `/dev/kfd`, `/dev/dri/renderD*`, or matching known GPU workloads.
+pub fn scan_gpu_processes_at(proc_root: str, self_pid: u32) -> Vec<GpuProcessInfo> needs { std.sys.Fs } {
+    let found: Vec<GpuProcessInfo> = Vec.new()
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(proc_root)?
+    } catch {
+        std.sys.IoError { .. } => return found,
+    }
+
+    let pids: Vec<u32> = Vec.new()
+    for i in 0u64..entries.len() {
+        if gfx803.util.parse_u32_opt(entries[i].name) is .Some(pid) {
+            if pid != self_pid {
+                pids.push(pid)
+            }
+        }
+    }
+    sort_u32(mut pids)
+
+    for i in 0u64..pids.len() {
+        let pid: u32 = pids[i]
+        let dir: str = std.path.join(proc_root, gfx803.util.u32_to_str(pid))
+        let comm: str = match gfx803.util.read_trimmed(std.path.join(dir, "comm")) {
+            .Some(s) => s,
+            .None => "",
+        }
+        let argv: Vec<str> = read_proc_argv(std.path.join(dir, "cmdline"))
+
+        let reasons: Vec<str> = Vec.new()
+        if match_known_gpu_consumer(comm, argv) is .Some(matched) {
+            reasons.push("proc:${matched}")
+        }
+        if scan_proc_gpu_fds(std.path.join(dir, "fd")) is .Some(fd_reason) {
+            reasons.push(fd_reason)
+        }
+
+        if !reasons.is_empty() {
+            found.push(GpuProcessInfo {
+                pid,
+                comm,
+                cmdline: format_cmdline_preview(argv),
+                reason: std.text.join(reasons, ", "),
+            })
+        }
+    }
+
+    found
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum GuardSeverity {
+    Warn,
+    Fail,
+}
+
+pub fn GuardSeverity.as_str(s: GuardSeverity) -> str {
+    match s {
+        GuardSeverity.Warn => "warn",
+        GuardSeverity.Fail => "fail",
+    }
+}
+
+pub fn GuardSeverity.label(s: GuardSeverity) -> str {
+    match s {
+        GuardSeverity.Warn => "WARN",
+        GuardSeverity.Fail => "FAIL",
+    }
+}
+
+@derive(std.Eq, std.Show)
+pub struct GuardFinding {
+    pub severity: GuardSeverity,
+    pub category: str,
+    pub message: str,
+    pub recommendation: str,
+}
+
+pub struct GuardReport {
+    pub safe: bool,
+    pub exit_code: u8,
+    pub min_free_mib: u64,
+    pub cards: Vec<gfx803.sysfs.CardTelemetry>,
+    pub gpu_processes: Vec<GpuProcessInfo>,
+    pub kernel_health: gfx803.sysfs.KernelFaultStatus,
+    pub findings: Vec<GuardFinding>,
+    pub recommendations: Vec<str>,
+}
+
+priv fn push_unique_rec(mut recs: Vec<str>, rec: str) {
+    for i in 0u64..recs.len() {
+        if recs[i] == rec {
+            return
+        }
+    }
+    recs.push(rec.clone())
+}
+
+pub fn evaluate_guard(
+    min_free_mib: u64,
+    move cards: Vec<gfx803.sysfs.CardTelemetry>,
+    move gpu_processes: Vec<GpuProcessInfo>,
+    move kernel_health: gfx803.sysfs.KernelFaultStatus,
+) -> GuardReport {
+    let findings: Vec<GuardFinding> = Vec.new()
+    let recommendations: Vec<str> = Vec.new()
+
+    if cards.is_empty() {
+        let rec: str = "Verify an AMD Polaris GPU (vendor 0x1002) is bound to amdgpu under /sys/class/drm/."
+        findings.push(GuardFinding {
+            severity: GuardSeverity.Fail,
+            category: "gpu_presence",
+            message: "No AMD (0x1002) DRM card detected under /sys/class/drm/.",
+            recommendation: rec.clone(),
+        })
+        push_unique_rec(mut recommendations, rec)
+    }
+
+    for i in 0u64..cards.len() {
+        let c: gfx803.sysfs.CardTelemetry = cards[i]
+        if c.vram_free_mib is .Some(free) {
+            if c.vram_used_mib is .Some(used) {
+                if c.vram_total_mib is .Some(total) {
+                    if free < min_free_mib {
+                        let rec: str = "Set GFX803_SDPA_AUTOLOAD=1 (drops SDPA VRAM from 4.9 GiB -> 16 MiB), lower batch/context size, or pause competing GPU workloads."
+                        findings.push(GuardFinding {
+                            severity: GuardSeverity.Fail,
+                            category: "vram_headroom",
+                            message: "${c.card} has only ${gfx803.util.u64_to_str(free)} MiB free (${gfx803.util.u64_to_str(used)} / ${gfx803.util.u64_to_str(total)} MiB used), below --min-free-mib ${gfx803.util.u64_to_str(min_free_mib)}",
+                            recommendation: rec.clone(),
+                        })
+                        push_unique_rec(mut recommendations, rec)
+                    }
+                }
+            }
+        } else {
+            let rec: str = "Ensure amdgpu sysfs mem_info_vram_* attributes are readable."
+            findings.push(GuardFinding {
+                severity: GuardSeverity.Warn,
+                category: "vram_headroom",
+                message: "${c.card}: VRAM usage metrics unavailable from sysfs",
+                recommendation: rec.clone(),
+            })
+            push_unique_rec(mut recommendations, rec)
+        }
+
+        if c.devcoredump {
+            let rec: str = "Inspect or clear /sys/class/drm/<card>/device/devcoredump/data; if ROCm hangs, reboot host to recover the Polaris GPU cleanly."
+            findings.push(GuardFinding {
+                severity: GuardSeverity.Fail,
+                category: "devcoredump",
+                message: "${c.card}: GPU devcoredump present (/sys/class/drm/${c.card}/device/devcoredump/data)",
+                recommendation: rec.clone(),
+            })
+            push_unique_rec(mut recommendations, rec)
+        }
+    }
+
+    if !gpu_processes.is_empty() {
+        let proc_list: Vec<str> = Vec.new()
+        let limit: u64 = if gpu_processes.len() < 5u64 { gpu_processes.len() } else { 5u64 }
+        for i in 0u64..limit {
+            let p: GpuProcessInfo = gpu_processes[i]
+            proc_list.push("${p.comm} (pid ${gfx803.util.u32_to_str(p.pid)}, ${p.reason})")
+        }
+        let rec: str = "Pause or stop competing GPU workloads before launching heavy ROCm/PyTorch jobs, or set GFX803_SDPA_AUTOLOAD=1 to minimize VRAM footprint."
+        findings.push(GuardFinding {
+            severity: GuardSeverity.Warn,
+            category: "gpu_contention",
+            message: "${gfx803.util.u64_to_str(gpu_processes.len())} active GPU consumer process(es) detected: ${std.text.join(proc_list, "; ")}",
+            recommendation: rec.clone(),
+        })
+        push_unique_rec(mut recommendations, rec)
+    }
+
+    if kernel_health.has_any_fault() {
+        let flags: Vec<str> = Vec.new()
+        if kernel_health.smc_fault {
+            flags.push("SMC fault (last message was failed)")
+        }
+        if kernel_health.ib_test_failed {
+            flags.push("IB test failed")
+        }
+        if kernel_health.vm_fault {
+            flags.push("VM fault")
+        }
+        if kernel_health.baco_reset {
+            flags.push("BACO/GPU reset")
+        }
+        let rec: str = "Do NOT launch new ROCm/KFD workloads while amdgpu SMC/BACO faults are active; reboot host (or power-cycle PCIe device) to restore healthy SMU/KFD state."
+        findings.push(GuardFinding {
+            severity: GuardSeverity.Fail,
+            category: "amdgpu_fault",
+            message: "Kernel amdgpu fault signal(s) detected: ${std.text.join(flags, ", ")} (${gfx803.util.u64_to_str(kernel_health.total_fault_lines)} log match(es))",
+            recommendation: rec.clone(),
+        })
+        push_unique_rec(mut recommendations, rec)
+    }
+
+    let safe: bool = findings.is_empty()
+    let exit_code: u8 = if safe { 0u8 } else { 2u8 }
+
+    GuardReport {
+        safe,
+        exit_code,
+        min_free_mib,
+        cards,
+        gpu_processes,
+        kernel_health,
+        findings,
+        recommendations,
+    }
+}
+
+pub fn format_guard_text(report: GuardReport) -> str {
+    let verdict: str = if report.safe {
+        "SAFE (ready to launch)"
+    } else {
+        "UNSAFE (warnings/contention/fault detected)"
+    }
+    let out: std.text.Builder = std.text.Builder.with_capacity(512u64)
+    out.push_str("=== gfx803 guard v")
+    out.push_str(gfx803.util.CLI_VERSION)
+    out.push_str(" — ")
+    out.push_str(verdict)
+    out.push_str(" ===\n")
+    out.push_str("VRAM threshold : >= ")
+    out.push_u64(report.min_free_mib)
+    out.push_str(" MiB free\n")
+
+    for i in 0u64..report.cards.len() {
+        let c: gfx803.sysfs.CardTelemetry = report.cards[i]
+        let vram: str = "unavailable"
+        if c.vram_used_mib is .Some(u) {
+            if c.vram_total_mib is .Some(t) {
+                if c.vram_free_mib is .Some(f) {
+                    vram = "${gfx803.util.u64_to_str(f)} MiB free (${gfx803.util.u64_to_str(u)} / ${gfx803.util.u64_to_str(t)} MiB used)"
+                }
+            }
+        }
+        out.push_str("Card ")
+        out.push_str(c.card)
+        out.push_str(" (")
+        out.push_str(c.pci_id)
+        out.push_str(") : ")
+        out.push_str(vram)
+        out.push_str(", devcoredump=")
+        out.push_bool(c.devcoredump)
+        out.push_str("\n")
+    }
+
+    out.push_str("GPU processes  : ")
+    out.push_u64(report.gpu_processes.len())
+    out.push_str(" detected\n")
+    for i in 0u64..report.gpu_processes.len() {
+        let p: GpuProcessInfo = report.gpu_processes[i]
+        out.push_str("  - pid=")
+        out.push_u64(p.pid.to_u64())
+        out.push_str(" comm=")
+        out.push_str(p.comm)
+        out.push_str(" [")
+        out.push_str(p.reason)
+        out.push_str("] ")
+        out.push_str(p.cmdline)
+        out.push_str("\n")
+    }
+
+    out.push_str("amdgpu health  : ")
+    out.push_str(report.kernel_health.summary_label())
+    out.push_str("\n")
+
+    if report.findings.is_empty() {
+        out.push_str("\n[PASS] All shared-GPU preflight checks passed (exit 0).\n")
+    } else {
+        out.push_str("\n")
+        for i in 0u64..report.findings.len() {
+            let f: GuardFinding = report.findings[i]
+            out.push_str("[")
+            out.push_str(f.severity.label())
+            out.push_str("] ")
+            out.push_str(f.category)
+            out.push_str(": ")
+            out.push_str(f.message)
+            out.push_str("\n")
+        }
+        out.push_str("\nRecommendations:\n")
+        for i in 0u64..report.recommendations.len() {
+            out.push_str("  * ")
+            out.push_str(report.recommendations[i])
+            out.push_str("\n")
+        }
+    }
+
+    out.finish()
+}
+
+pub fn format_guard_json(report: GuardReport) -> str {
+    let any_devcoredump: bool = false
+    for i in 0u64..report.cards.len() {
+        if report.cards[i].devcoredump {
+            any_devcoredump = true
+        }
+    }
+
+    let out: std.text.Builder = std.text.Builder.with_capacity(1024u64)
+    out.push_str("{\n")
+    out.push_str("  \"schema\": \"minpeter/rocm-gfx803/cli-guard-v1\",\n")
+    out.push_str("  \"cli_version\": \"")
+    out.push_str(gfx803.util.CLI_VERSION)
+    out.push_str("\",\n")
+    out.push_str("  \"safe\": ")
+    out.push_bool(report.safe)
+    out.push_str(",\n")
+    out.push_str("  \"exit_code\": ")
+    out.push_u64(report.exit_code.to_u64())
+    out.push_str(",\n")
+    out.push_str("  \"min_free_mib\": ")
+    out.push_u64(report.min_free_mib)
+    out.push_str(",\n")
+    out.push_str("  \"amdgpu_health\": {\n")
+    out.push_str("    \"label\": \"")
+    out.push_str(report.kernel_health.summary_label())
+    out.push_str("\",\n")
+    out.push_str("    \"smc_fault\": ")
+    out.push_bool(report.kernel_health.smc_fault)
+    out.push_str(",\n")
+    out.push_str("    \"ib_test_failed\": ")
+    out.push_bool(report.kernel_health.ib_test_failed)
+    out.push_str(",\n")
+    out.push_str("    \"vm_fault\": ")
+    out.push_bool(report.kernel_health.vm_fault)
+    out.push_str(",\n")
+    out.push_str("    \"baco_reset\": ")
+    out.push_bool(report.kernel_health.baco_reset)
+    out.push_str(",\n")
+    out.push_str("    \"devcoredump\": ")
+    out.push_bool(any_devcoredump)
+    out.push_str(",\n")
+    out.push_str("    \"recent_fault_count\": ")
+    out.push_u64(report.kernel_health.total_fault_lines)
+    out.push_str("\n  },\n  \"cards\": [")
+
+    if !report.cards.is_empty() {
+        out.push_str("\n")
+        for i in 0u64..report.cards.len() {
+            let c: gfx803.sysfs.CardTelemetry = report.cards[i]
+            out.push_str("    { \"card\": \"")
+            out.push_str(gfx803.util.json_escape(c.card))
+            out.push_str("\", \"pci_id\": \"")
+            out.push_str(gfx803.util.json_escape(c.pci_id))
+            out.push_str("\", \"vram_used_mib\": ")
+            out.push_str(gfx803.util.opt_u64_json(c.vram_used_mib))
+            out.push_str(", \"vram_total_mib\": ")
+            out.push_str(gfx803.util.opt_u64_json(c.vram_total_mib))
+            out.push_str(", \"vram_free_mib\": ")
+            out.push_str(gfx803.util.opt_u64_json(c.vram_free_mib))
+            out.push_str(", \"devcoredump\": ")
+            out.push_bool(c.devcoredump)
+            out.push_str(" }")
+            if i + 1u64 < report.cards.len() {
+                out.push_str(",")
+            }
+            out.push_str("\n")
+        }
+        out.push_str("  ],\n")
+    } else {
+        out.push_str("],\n")
+    }
+
+    out.push_str("  \"gpu_processes\": [")
+    if !report.gpu_processes.is_empty() {
+        out.push_str("\n")
+        for i in 0u64..report.gpu_processes.len() {
+            let p: GpuProcessInfo = report.gpu_processes[i]
+            out.push_str("    { \"pid\": ")
+            out.push_u64(p.pid.to_u64())
+            out.push_str(", \"comm\": \"")
+            out.push_str(gfx803.util.json_escape(p.comm))
+            out.push_str("\", \"reason\": \"")
+            out.push_str(gfx803.util.json_escape(p.reason))
+            out.push_str("\", \"cmdline\": \"")
+            out.push_str(gfx803.util.json_escape(p.cmdline))
+            out.push_str("\" }")
+            if i + 1u64 < report.gpu_processes.len() {
+                out.push_str(",")
+            }
+            out.push_str("\n")
+        }
+        out.push_str("  ],\n")
+    } else {
+        out.push_str("],\n")
+    }
+
+    out.push_str("  \"findings\": [")
+    if !report.findings.is_empty() {
+        out.push_str("\n")
+        for i in 0u64..report.findings.len() {
+            let f: GuardFinding = report.findings[i]
+            out.push_str("    { \"severity\": \"")
+            out.push_str(f.severity.as_str())
+            out.push_str("\", \"category\": \"")
+            out.push_str(gfx803.util.json_escape(f.category))
+            out.push_str("\", \"message\": \"")
+            out.push_str(gfx803.util.json_escape(f.message))
+            out.push_str("\", \"recommendation\": \"")
+            out.push_str(gfx803.util.json_escape(f.recommendation))
+            out.push_str("\" }")
+            if i + 1u64 < report.findings.len() {
+                out.push_str(",")
+            }
+            out.push_str("\n")
+        }
+        out.push_str("  ],\n")
+    } else {
+        out.push_str("],\n")
+    }
+
+    out.push_str("  \"recommendations\": [")
+    if !report.recommendations.is_empty() {
+        out.push_str("\n")
+        for i in 0u64..report.recommendations.len() {
+            out.push_str("    \"")
+            out.push_str(gfx803.util.json_escape(report.recommendations[i]))
+            out.push_str("\"")
+            if i + 1u64 < report.recommendations.len() {
+                out.push_str(",")
+            }
+            out.push_str("\n")
+        }
+        out.push_str("  ]\n}")
+    } else {
+        out.push_str("]\n}")
+    }
+
+    out.finish()
+}
+
+pub fn run_subcommand_guard(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let parsed: GuardArgs = try {
+        parse_guard_args(args)?
+    } catch {
+        gfx803.util.FlagError { message } => {
+            gfx803.util.eprintln_str("gfx803 guard: ${message}\nUsage: gfx803 guard [--min-free-mib N] [--json]")
+            return 2u8
+        },
+    }
+    if parsed.help {
+        gfx803.util.println_stdout("Usage: gfx803 guard [--min-free-mib N] [--json]")
+        gfx803.util.println_stdout("Shared-GPU safety preflight before launching heavy ROCm/PyTorch jobs.")
+        gfx803.util.println_stdout("Checks free VRAM, competing GPU processes (/proc), devcoredump, and amdgpu SMC/BACO/VM faults.")
+        gfx803.util.println_stdout("Exit codes: 0 = safe, 2 = warnings/contention/fault detected.")
+        gfx803.util.println_stdout("Options:")
+        gfx803.util.println_stdout("  --min-free-mib N   Minimum required free VRAM in MiB (default: 2048)")
+        gfx803.util.println_stdout("  --json             Emit machine-readable JSON (schema: minpeter/rocm-gfx803/cli-guard-v1)")
+        return 0u8
+    }
+
+    let kernel_health: gfx803.sysfs.KernelFaultStatus = gfx803.sysfs.probe_kernel_amdgpu_faults()
+    let kfd_nodes: Vec<gfx803.sysfs.KfdGpuNode> = gfx803.sysfs.discover_kfd_gpu_nodes()
+    let drm_cards: Vec<gfx803.sysfs.DrmCardEntry> = gfx803.sysfs.find_amd_drm_cards()
+    // Guard only needs VRAM, PCI metadata, and devcoredump — skip SMC sysfs reads so it never hangs.
+    let cards: Vec<gfx803.sysfs.CardTelemetry> = Vec.new()
+    for idx in 0u64..drm_cards.len() {
+        let kfd_name: Option<str> = if idx < kfd_nodes.len() {
+            Option<str>.Some(kfd_nodes[idx].marketing_name.clone())
+        } else {
+            Option<str>.None
+        }
+        cards.push(gfx803.sysfs.read_card_telemetry(
+            drm_cards[idx].card,
+            drm_cards[idx].dev_path,
+            kfd_name,
+            true,
+        ))
+    }
+    let procs: Vec<GpuProcessInfo> = scan_gpu_processes_at("/proc", std.sys.Process.pid())
+
+    let report: GuardReport = evaluate_guard(parsed.min_free_mib, move cards, move procs, move kernel_health)
+    if parsed.as_json {
+        gfx803.util.println_stdout(format_guard_json(report))
+    } else {
+        gfx803.util.print_stdout(format_guard_text(report))
+    }
+    report.exit_code
+}

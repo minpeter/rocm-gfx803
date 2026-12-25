@@ -1,0 +1,771 @@
+namespace gfx803.util
+
+pub const CLI_VERSION: str = "0.5.0"
+pub const DEFAULT_DOCKER_IMAGE: str = "ghcr.io/minpeter/rocm-gfx803:latest"
+pub const PYTORCH215_DOCKER_IMAGE: str = "ghcr.io/minpeter/rocm-gfx803:pytorch2.15"
+pub const HARDWARE_REPORT_ISSUE_URL: str =
+    "https://github.com/minpeter/rocm-gfx803/issues/new?template=hardware-report.yml"
+
+pub fn host_arch() -> str {
+    match std.os.host_arch_raw() {
+        .Some(arch) => match arch {
+            std.os.CpuArch.X86_64 => "x86_64",
+            std.os.CpuArch.Aarch64 => "aarch64",
+        },
+        .None => "unknown",
+    }
+}
+
+pub fn u32_to_str(val: u32) -> str {
+    let s: str = ""
+    s.push_u64(val.to_u64())
+    s
+}
+
+pub fn u64_to_str(val: u64) -> str {
+    let s: str = ""
+    s.push_u64(val)
+    s
+}
+
+pub fn i64_to_str(val: i64) -> str {
+    let s: str = ""
+    s.push_i64(val)
+    s
+}
+
+pub fn parse_u32_opt(s: str) -> Option<u32> {
+    try {
+        Option<u32>.Some(std.num.parse_u32(s)?)
+    } catch {
+        std.Malformed { .. } => Option<u32>.None,
+        std.Overflow {} => Option<u32>.None,
+    }
+}
+
+pub fn parse_u64_opt(s: str) -> Option<u64> {
+    try {
+        Option<u64>.Some(std.num.parse_u64(s)?)
+    } catch {
+        std.Malformed { .. } => Option<u64>.None,
+        std.Overflow {} => Option<u64>.None,
+    }
+}
+
+pub fn parse_i64_opt(s: str) -> Option<i64> {
+    try {
+        Option<i64>.Some(std.num.parse_i64(s)?)
+    } catch {
+        std.Malformed { .. } => Option<i64>.None,
+        std.Overflow {} => Option<i64>.None,
+    }
+}
+
+pub fn parse_f64_opt(s: str) -> Option<f64> {
+    try {
+        Option<f64>.Some(std.num.parse_f64(s)?)
+    } catch {
+        std.Malformed { .. } => Option<f64>.None,
+    }
+}
+
+pub fn fmt_f64_fixed(val: f64, decimals: u64) -> str {
+    if !std.f64.is_finite(val) {
+        if val != val {
+            return "NaN"
+        }
+        return if val < 0.0 { "-inf" } else { "inf" }
+    }
+    let neg: bool = val < 0.0
+    let abs_v: f64 = if neg { -val } else { val }
+    let scale: u64 = 1u64
+    let d: u64 = decimals
+    if d > 9u64 {
+        d = 9u64
+    }
+    for _ in 0u64..d {
+        scale = scale * 10u64
+    }
+    let scaled_f: f64 = abs_v * scale.to_f64() + 0.5
+    let scaled: u64 = scaled_f.to_u64()
+    let int_part: u64 = scaled / scale
+    let frac_part: u64 = scaled % scale
+
+    let out: std.text.Builder = std.text.Builder.with_capacity(24u64)
+    if neg && scaled > 0u64 {
+        out.push_str("-")
+    }
+    out.push_u64(int_part)
+    if d > 0u64 {
+        out.push_str(".")
+        let frac_s: str = u64_to_str(frac_part)
+        if frac_s.len() < d {
+            for _ in 0u64..(d - frac_s.len()) {
+                out.push_str("0")
+            }
+        }
+        out.push_str(frac_s)
+    }
+    out.finish()
+}
+
+pub fn pad_right(s: str, width: u64) -> str {
+    if s.len() >= width {
+        return s.clone()
+    }
+    let out: std.text.Builder = std.text.Builder.with_capacity(width)
+    out.push_str(s)
+    for _ in 0u64..(width - s.len()) {
+        out.push_str(" ")
+    }
+    out.finish()
+}
+
+pub fn pad_left(s: str, width: u64) -> str {
+    if s.len() >= width {
+        return s.clone()
+    }
+    let out: std.text.Builder = std.text.Builder.with_capacity(width)
+    for _ in 0u64..(width - s.len()) {
+        out.push_str(" ")
+    }
+    out.push_str(s)
+    out.finish()
+}
+
+pub fn repeat_str(s: str, count: u64) -> str {
+    let out: std.text.Builder = std.text.Builder.with_capacity(s.len() * count)
+    for _ in 0u64..count {
+        out.push_str(s)
+    }
+    out.finish()
+}
+
+pub fn strip_prefix(s: str, prefix: str) -> Option<str> {
+    if s.starts_with(prefix) {
+        Option<str>.Some(s[prefix.len()..s.len()].clone())
+    } else {
+        Option<str>.None
+    }
+}
+
+pub fn strip_suffix(s: str, suffix: str) -> Option<str> {
+    if s.ends_with(suffix) {
+        Option<str>.Some(s[0u64..(s.len() - suffix.len())].clone())
+    } else {
+        Option<str>.None
+    }
+}
+
+pub fn bytes_to_utf8_lossy(bytes: [u8]) -> str {
+    let out: std.text.Builder = std.text.Builder.with_capacity(bytes.len())
+    out.push_utf8_lossy(bytes)
+    out.finish()
+}
+
+pub fn print_stdout(s: str) needs { std.sys.Stdio } {
+    let _ok: bool = write_stdout_or_broken_pipe(s)
+}
+
+pub fn println_stdout(s: str) needs { std.sys.Stdio } {
+    let out: std.text.Builder = std.text.Builder.with_capacity(s.len() + 1u64)
+    out.push_str(s)
+    out.push_str("\n")
+    print_stdout(out.finish())
+}
+
+pub fn write_stdout_or_broken_pipe(s: str) -> bool needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out_or_broken_pipe(s)?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+pub fn eprintln_str(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(s)
+}
+
+pub fn exit_is_success(exit: std.sys.Exit) -> bool {
+    match exit {
+        std.sys.Exit.Code { code } => code == 0u8,
+        _ => false,
+    }
+}
+
+pub fn exit_to_code(exit: std.sys.Exit) -> u8 {
+    match exit {
+        std.sys.Exit.Code { code } => code,
+        std.sys.Exit.Signal { number } => {
+            let v: u32 = 128u32 + number.to_u32()
+            if v > 255u32 { 1u8 } else { v.to_u8() }
+        },
+        std.sys.Exit.Unknown => 1u8,
+    }
+}
+
+pub fn json_escape(s: str) -> str {
+    let bytes: [u8] = s
+    let out: std.text.Builder = std.text.Builder.with_capacity(bytes.len() + 4u64)
+    let i: u64 = 0u64
+    let start: u64 = 0u64
+    while i < bytes.len() {
+        let b: u8 = bytes[i]
+        if b == 34u8 || b == 92u8 || b == 10u8 || b == 13u8 || b == 9u8 || b < 32u8 {
+            if i > start {
+                out.push_utf8_lossy(bytes[start..i])
+            }
+            if b == 34u8 {
+                out.push_str("\\\"")
+            } else if b == 92u8 {
+                out.push_str("\\\\")
+            } else if b == 10u8 {
+                out.push_str("\\n")
+            } else if b == 13u8 {
+                out.push_str("\\r")
+            } else if b == 9u8 {
+                out.push_str("\\t")
+            } else {
+                out.push_str("\\u00")
+                let hex_digits: str = "0123456789abcdef"
+                let hi: u64 = (b >> 4u8).to_u64()
+                let lo: u64 = (b & 15u8).to_u64()
+                out.push_str(hex_digits[hi..(hi + 1u64)])
+                out.push_str(hex_digits[lo..(lo + 1u64)])
+            }
+            start = i + 1u64
+        }
+        i = i + 1u64
+    }
+    if start < bytes.len() {
+        out.push_utf8_lossy(bytes[start..bytes.len()])
+    }
+    out.finish()
+}
+
+pub fn md_escape(s: str) -> str {
+    let step1: str = s.replace("|", "\\|")
+    let step2: str = step1.replace("\r", " ")
+    step2.replace("\n", " ")
+}
+
+pub fn opt_u32_json(val: Option<u32>) -> str {
+    match val {
+        .Some(v) => u32_to_str(v),
+        .None => "null",
+    }
+}
+
+pub fn opt_u64_json(val: Option<u64>) -> str {
+    match val {
+        .Some(v) => u64_to_str(v),
+        .None => "null",
+    }
+}
+
+pub fn opt_f64_json(val: Option<f64>, decimals: u64) -> str {
+    match val {
+        .Some(v) => {
+            if std.f64.is_finite(v) {
+                fmt_f64_fixed(v, decimals)
+            } else {
+                "null"
+            }
+        },
+        .None => "null",
+    }
+}
+
+pub fn opt_str_json(val: Option<str>) -> str {
+    match val {
+        .Some(s) => {
+            let out: std.text.Builder = std.text.Builder.with_capacity(s.len() + 4u64)
+            out.push_str("\"")
+            out.push_str(json_escape(s))
+            out.push_str("\"")
+            out.finish()
+        },
+        .None => "null",
+    }
+}
+
+pub fn read_text_opt(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        Option<str>.Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => Option<str>.None,
+        std.Malformed { .. } => Option<str>.None,
+    }
+}
+
+pub fn read_trimmed(path: str) -> Option<str> needs { std.sys.Fs } {
+    match read_text_opt(path) {
+        .Some(s) => Option<str>.Some(s.trim().clone()),
+        .None => Option<str>.None,
+    }
+}
+
+pub fn parse_os_pretty_name() -> str needs { std.sys.Fs } {
+    if read_text_opt("/etc/os-release") is .Some(content) {
+        let ls: Vec<str> = std.text.lines(content)
+        for i in 0u64..ls.len() {
+            if strip_prefix(ls[i], "PRETTY_NAME=") is .Some(rest) {
+                return std.text.trim_matches(rest, "\"").clone()
+            }
+        }
+    }
+    "Linux"
+}
+
+pub fn is_rw(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadWrite)?
+        std.sys.Fs.close_quiet(move fd)
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+pub fn is_writable(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.WriteOnly)?
+        std.sys.Fs.close_quiet(move fd)
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+pub fn write_direct(path: str, content: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Truncate)?
+    let write_err: Option<std.sys.IoError> = try {
+        std.sys.Fs.write_all(fd, content)?
+        Option<std.sys.IoError>.None
+    } catch {
+        std.sys.IoError { kind, path: ep } => Option<std.sys.IoError>.Some(std.sys.IoError { kind, path: ep }),
+    }
+    if write_err is .Some(err) {
+        std.sys.Fs.close_quiet(move fd)
+        fail err
+    }
+    std.sys.Fs.close(move fd)?
+}
+
+pub fn path_exists_lstat(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+pub fn path_exists_follow(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// Parses Linux kernel `major.minor` from `/proc/sys/kernel/osrelease` (e.g. `7.0.0-44-generic`).
+pub fn parse_kernel_major_minor(release: str) -> Option<(u32, u32)> {
+    let trimmed: str = release.trim()
+    let parts: Vec<str> = std.text.split(trimmed, ".")
+    if parts.len() < 2u64 {
+        return Option<(u32, u32)>.None
+    }
+    let .Some(major) = parse_u32_opt(parts[0u64]) else {
+        return Option<(u32, u32)>.None
+    }
+    let minor_raw: str = parts[1u64]
+    let mb: [u8] = minor_raw
+    let end: u64 = 0u64
+    while end < mb.len() && mb[end] >= 48u8 && mb[end] <= 57u8 {
+        end = end + 1u64
+    }
+    if end == 0u64 {
+        return Option<(u32, u32)>.None
+    }
+    let .Some(minor) = parse_u32_opt(minor_raw[0u64..end]) else {
+        return Option<(u32, u32)>.None
+    }
+    Option<(u32, u32)>.Some((major, minor))
+}
+
+/// Parses `/sys/module/pcie_aspm/parameters/policy` and returns the bracketed active policy.
+pub fn parse_aspm_policy(content: str) -> str {
+    let toks: Vec<str> = std.text.split_whitespace(content)
+    for i in 0u64..toks.len() {
+        let tok: str = toks[i]
+        if tok.starts_with("[") && tok.ends_with("]") {
+            return tok.clone()
+        }
+    }
+    content.trim().clone()
+}
+
+priv fn find_repo_ancestor(start: str) -> Option<str> needs { std.sys.Fs } {
+    let cur: str = start.clone()
+    loop {
+        if path_exists_follow(std.path.join(cur, "rocm/rocm-run")) {
+            return Option<str>.Some(cur)
+        }
+        try {
+            let next: str = std.path.parent(cur)?
+            if next.is_empty() || next == cur {
+                break
+            }
+            cur = next
+        } catch {
+            std.NotFound {} => break,
+        }
+    }
+    Option<str>.None
+}
+
+pub fn current_dir_opt() -> Option<str> needs { std.sys.Fs } {
+    try {
+        Option<str>.Some(std.sys.Fs.resolve(".")?)
+    } catch {
+        std.sys.IoError { .. } => Option<str>.None,
+    }
+}
+
+pub fn find_repo_root() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if std.sys.Env.var("ROCM_GFX803_REPO") is .Some(env_root) {
+        if path_exists_follow(std.path.join(env_root, "rocm/rocm-run")) {
+            return Option<str>.Some(env_root)
+        }
+    }
+    if current_dir_opt() is .Some(cwd) {
+        if find_repo_ancestor(cwd) is .Some(found) {
+            return Option<str>.Some(found)
+        }
+    }
+    let exe_opt: Option<str> = try {
+        Option<str>.Some(std.sys.Process.self_path()?)
+    } catch {
+        std.sys.IoError { .. } => Option<str>.None,
+    }
+    if exe_opt is .Some(exe) {
+        if find_repo_ancestor(exe) is .Some(found) {
+            return Option<str>.Some(found)
+        }
+    }
+    Option<str>.None
+}
+
+pub fn default_rootfs() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("ROCM10_ROOT") is .Some(v) {
+        if !v.is_empty() {
+            return v
+        }
+    }
+    let home: str = match std.sys.Env.var("HOME") {
+        .Some(h) => h,
+        .None => "/root",
+    }
+    std.path.join(home, "rocm10/rootfs")
+}
+
+pub fn resolve_rootfs_path(rootfs_override: Option<str>) -> str needs { std.sys.Env } {
+    match rootfs_override {
+        .Some(rf) => {
+            if !rf.is_empty() { rf.clone() } else { default_rootfs() }
+        },
+        .None => default_rootfs(),
+    }
+}
+
+@derive(std.Eq, std.Show)
+pub enum ExecutionBackend {
+    Native,
+    RocmRun { repo_root: str, rootfs: str },
+    Docker { image: str },
+}
+
+pub fn ExecutionBackend.display_location(b: ExecutionBackend) -> str {
+    match b {
+        ExecutionBackend.Native => "in-container (/opt/rocm + /opt/venv)",
+        ExecutionBackend.RocmRun { rootfs, .. } => rootfs.clone(),
+        ExecutionBackend.Docker { image } => "docker (${image})",
+    }
+}
+
+pub struct BackendProbe {
+    pub in_container: bool,
+    pub explicit_image: Option<str>,
+    pub env_image: Option<str>,
+    pub repo_root: Option<str>,
+    pub resolved_rootfs: str,
+    pub rootfs_has_python: bool,
+    pub docker_available: bool,
+}
+
+pub struct BackendError {
+    pub message: str,
+}
+
+pub fn resolve_docker_image(explicit_image: Option<str>, env_image: Option<str>) -> str {
+    if explicit_image is .Some(img) {
+        if !img.is_empty() {
+            return img.clone()
+        }
+    }
+    if env_image is .Some(img) {
+        if !img.is_empty() {
+            return img.clone()
+        }
+    }
+    DEFAULT_DOCKER_IMAGE
+}
+
+/// Pure execution backend resolution:
+/// 1. Inside container (`/opt/rocm` + `/opt/venv/bin/python`) -> `Native`
+/// 2. Explicit `--image` or `--pytorch215` -> `Docker`
+/// 3. Cloned repo + rootfs with `opt/venv/bin/python` -> `RocmRun`
+/// 4. `docker` available -> automatic zero-clone `Docker` fallback
+pub fn resolve_execution_backend(probe: BackendProbe) -> ExecutionBackend fails { BackendError } {
+    if probe.in_container {
+        return ExecutionBackend.Native
+    }
+    if probe.explicit_image is .Some(img) {
+        if !probe.docker_available {
+            fail BackendError {
+                message: "Docker image '${img}' requested, but `docker` is not available in PATH",
+            }
+        }
+        return ExecutionBackend.Docker { image: img.clone() }
+    }
+    if probe.repo_root is .Some(repo_root) {
+        if probe.rootfs_has_python {
+            return ExecutionBackend.RocmRun {
+                repo_root: repo_root.clone(),
+                rootfs: probe.resolved_rootfs.clone(),
+            }
+        }
+    }
+    if probe.docker_available {
+        let image: str = resolve_docker_image(Option<str>.None, probe.env_image)
+        return ExecutionBackend.Docker { image }
+    }
+    let repo_found_str: str = if probe.repo_root is .Some { "true" } else { "false" }
+    fail BackendError {
+        message: "no ROCm 10.1 runtime available: rootfs '${probe.resolved_rootfs}' not ready (repo_found=${repo_found_str}) and `docker` is unavailable. Install Docker for zero-clone execution or clone rocm-gfx803 and run `gfx803 pull`.",
+    }
+}
+
+pub fn build_docker_run_args(
+    image: str,
+    work_dir: str,
+    interactive_tty: bool,
+    cmd: Vec<str>,
+) -> Vec<str> {
+    let args: Vec<str> = Vec.new()
+    args.push("run")
+    args.push("--rm")
+    if interactive_tty {
+        args.push("-it")
+    }
+    args.push("--device=/dev/kfd")
+    args.push("--device=/dev/dri")
+    args.push("--group-add=video")
+    args.push("--group-add=render")
+    args.push("-v")
+    args.push("${work_dir}:/work")
+    args.push("-w")
+    args.push("/work")
+    args.push(image.clone())
+    for i in 0u64..cmd.len() {
+        args.push(cmd[i].clone())
+    }
+    args
+}
+
+pub fn is_in_container() -> bool needs { std.sys.Fs } {
+    path_exists_follow("/opt/rocm") && path_exists_follow("/opt/venv/bin/python")
+}
+
+pub fn docker_is_available() -> bool needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("docker")
+    cmd.args.push("--version")
+    try {
+        let out: std.sys.Output = std.sys.Process.run_status(cmd)?
+        exit_is_success(out.status)
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+pub fn probe_execution_backend(
+    rootfs_override: Option<str>,
+    explicit_image: Option<str>,
+) -> ExecutionBackend needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { BackendError } {
+    let resolved_rootfs: str = resolve_rootfs_path(rootfs_override)
+    let rootfs_has_python: bool = path_exists_lstat(std.path.join(resolved_rootfs, "opt/venv/bin/python"))
+    let in_container: bool = is_in_container()
+    let repo_root: Option<str> = find_repo_root()
+    let env_image: Option<str> = match std.sys.Env.var("GFX803_IMAGE") {
+        .Some(s) => if !s.is_empty() { Option<str>.Some(s) } else { Option<str>.None },
+        .None => Option<str>.None,
+    }
+
+    let has_local_rocm: bool = (repo_root is .Some) && rootfs_has_python
+    let need_docker_check: bool = !in_container && ((explicit_image is .Some) || !has_local_rocm)
+    let docker_available: bool = if need_docker_check { docker_is_available() } else { false }
+
+    let explicit_owned: Option<str> = match explicit_image {
+        .Some(s) => Option<str>.Some(s.clone()),
+        .None => Option<str>.None,
+    }
+    let probe: BackendProbe = BackendProbe {
+        in_container,
+        explicit_image: explicit_owned,
+        env_image,
+        repo_root,
+        resolved_rootfs,
+        rootfs_has_python,
+        docker_available,
+    }
+    resolve_execution_backend(probe)?
+}
+
+pub fn build_env_with_override(key: str, value: str) -> Vec<str> needs { std.sys.Env } {
+    let entries: Vec<std.sys.EnvEntryBytes> = std.sys.Env.vars_bytes()
+    let out: Vec<str> = Vec.new()
+    for i in 0u64..entries.len() {
+        let k: str = bytes_to_utf8_lossy(entries[i].key.view_of())
+        if k == key {
+            continue
+        }
+        let v: str = bytes_to_utf8_lossy(entries[i].value.view_of())
+        out.push("${k}=${v}")
+    }
+    out.push("${key}=${value}")
+    out
+}
+
+pub fn run_rocm_python_with_backend(
+    backend: ExecutionBackend,
+    script: str,
+) -> std.sys.Output needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { BackendError } {
+    match backend {
+        ExecutionBackend.Native => {
+            let cmd: std.sys.Command = std.sys.command("/opt/venv/bin/python")
+            cmd.args.push("-c")
+            cmd.args.push(script.clone())
+            try {
+                std.sys.Process.run_status(cmd)?
+            } catch {
+                std.sys.IoError { kind, .. } => fail BackendError {
+                    message: "failed to execute /opt/venv/bin/python: ${kind.message()}",
+                },
+            }
+        },
+        ExecutionBackend.RocmRun { repo_root, rootfs } => {
+            let launcher: str = std.path.join(repo_root, "rocm/rocm-run")
+            let cmd: std.sys.Command = std.sys.command(launcher)
+            cmd.env = Option<Vec<str>>.Some(build_env_with_override("ROCM10_ROOT", rootfs))
+            cmd.args.push("python")
+            cmd.args.push("-c")
+            cmd.args.push(script.clone())
+            try {
+                std.sys.Process.run_status(cmd)?
+            } catch {
+                std.sys.IoError { kind, .. } => fail BackendError {
+                    message: "failed to launch ${launcher}: ${kind.message()}",
+                },
+            }
+        },
+        ExecutionBackend.Docker { image } => {
+            let work_dir: str = match current_dir_opt() {
+                .Some(d) => d,
+                .None => ".",
+            }
+            let inner: Vec<str> = Vec.new()
+            inner.push("python")
+            inner.push("-c")
+            inner.push(script.clone())
+            let docker_args: Vec<str> = build_docker_run_args(image, work_dir, false, inner)
+            let cmd: std.sys.Command = std.sys.command("docker")
+            cmd.args = docker_args
+            try {
+                std.sys.Process.run_status(cmd)?
+            } catch {
+                std.sys.IoError { kind, .. } => fail BackendError {
+                    message: "failed to launch docker (${image}): ${kind.message()}",
+                },
+            }
+        },
+    }
+}
+
+pub fn spawn_inherit(cmd: std.sys.Command, err_prefix: str) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Inherit,
+        stdout: std.sys.Stream.Inherit,
+        stderr: std.sys.Stream.Inherit,
+        own_group: false,
+        reset_sigpipe: false,
+    }
+    try {
+        let child: std.sys.IoChild = std.sys.spawn_io(cmd, opts)?
+        let exit: std.sys.Exit = std.sys.IoChild.wait(move child)?
+        exit_to_code(exit)
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            eprintln_str("error: ${err_prefix}: ${kind.message()}")
+            1u8
+        },
+    }
+}
+
+pub struct FlagError {
+    pub message: str,
+}
+
+/// Shared flag parser for `--rootfs`, `--image`, and `--pytorch215`.
+/// Returns `Some(consumed)` when matched, `None` if unrecognized, or fails `FlagError` on missing/empty value.
+pub fn parse_runtime_flag(
+    args: Vec<str>,
+    idx: u64,
+    mut rootfs: Option<str>,
+    mut image: Option<str>,
+) -> Option<u64> fails { FlagError } {
+    let arg: str = args[idx]
+    if arg == "--rootfs" {
+        if idx + 1u64 >= args.len() {
+            fail FlagError { message: "--rootfs requires a path argument" }
+        }
+        rootfs = Option<str>.Some(args[idx + 1u64].clone())
+        return Option<u64>.Some(2u64)
+    }
+    if strip_prefix(arg, "--rootfs=") is .Some(val) {
+        if val.is_empty() {
+            fail FlagError { message: "--rootfs= requires a non-empty path" }
+        }
+        rootfs = Option<str>.Some(val)
+        return Option<u64>.Some(1u64)
+    }
+    if arg == "--image" {
+        if idx + 1u64 >= args.len() {
+            fail FlagError { message: "--image requires an image argument" }
+        }
+        image = Option<str>.Some(args[idx + 1u64].clone())
+        return Option<u64>.Some(2u64)
+    }
+    if strip_prefix(arg, "--image=") is .Some(val) {
+        if val.is_empty() {
+            fail FlagError { message: "--image= requires a non-empty image" }
+        }
+        image = Option<str>.Some(val)
+        return Option<u64>.Some(1u64)
+    }
+    if arg == "--pytorch215" {
+        image = Option<str>.Some(PYTORCH215_DOCKER_IMAGE)
+        return Option<u64>.Some(1u64)
+    }
+    Option<u64>.None
+}

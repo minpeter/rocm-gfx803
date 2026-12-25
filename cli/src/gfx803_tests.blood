@@ -1,0 +1,1319 @@
+namespace gfx803.tests
+
+priv fn svec(items: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for i in 0u64..items.len() {
+        out.push(items[i].clone())
+    }
+    out
+}
+
+priv fn abs_f64(x: f64) -> f64 {
+    if x < 0.0 { -x } else { x }
+}
+
+priv fn write_str(path: str, content: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes: [u8] = content
+    let buf: Vec<u8> = Vec.with_capacity(bytes.len())
+    for i in 0u64..bytes.len() {
+        buf.push(bytes[i])
+    }
+    std.sys.Fs.write(path, buf)?
+}
+
+priv fn make_guard_card(free_mib: u64, total_mib: u64, devcoredump: bool) -> gfx803.sysfs.CardTelemetry {
+    let used: u64 = if total_mib >= free_mib { total_mib - free_mib } else { 0u64 }
+    gfx803.sysfs.CardTelemetry {
+        card: "card0",
+        gpu_name: "AMD Radeon RX 570",
+        pci_id: "1002:67DF",
+        pci_slot: Option<str>.Some("0000:01:00.0"),
+        vram_used_mib: Option<u64>.Some(used),
+        vram_total_mib: Option<u64>.Some(total_mib),
+        vram_free_mib: Option<u64>.Some(free_mib),
+        vram_used_pct: Option<f64>.Some((used.to_f64() / total_mib.to_f64()) * 100.0),
+        gpu_busy_percent: Option<u32>.None,
+        sclk: gfx803.sysfs.DpmClockInfo.empty(),
+        mclk: gfx803.sysfs.DpmClockInfo.empty(),
+        dpm_level: Option<str>.None,
+        temp_c: Option<f64>.None,
+        fan_rpm: Option<u32>.None,
+        power_w: Option<f64>.None,
+        devcoredump,
+        smc_reads_skipped: true,
+    }
+}
+
+priv fn sample_top_snapshot(fault: bool) -> gfx803.top.TopSnapshot {
+    let cards: Vec<gfx803.sysfs.CardTelemetry> = Vec.new()
+    cards.push(gfx803.sysfs.CardTelemetry {
+        card: "card0",
+        gpu_name: "AMD Radeon RX 470/480/570/580/590 (Polaris 10) (polaris10)",
+        pci_id: "1002:67DF",
+        pci_slot: Option<str>.Some("0000:01:00.0"),
+        vram_used_mib: Option<u64>.Some(2048u64),
+        vram_total_mib: Option<u64>.Some(8192u64),
+        vram_free_mib: Option<u64>.Some(6144u64),
+        vram_used_pct: Option<f64>.Some(25.0),
+        gpu_busy_percent: if fault { Option<u32>.None } else { Option<u32>.Some(68u32) },
+        sclk: gfx803.sysfs.DpmClockInfo {
+            active_mhz: if fault { Option<u32>.None } else { Option<u32>.Some(1250u32) },
+            min_mhz: Option<u32>.Some(300u32),
+            max_mhz: Option<u32>.Some(1250u32),
+            states: 8u64,
+        },
+        mclk: gfx803.sysfs.DpmClockInfo {
+            active_mhz: if fault { Option<u32>.None } else { Option<u32>.Some(1750u32) },
+            min_mhz: Option<u32>.Some(300u32),
+            max_mhz: Option<u32>.Some(1750u32),
+            states: 3u64,
+        },
+        dpm_level: if fault { Option<str>.None } else { Option<str>.Some("high") },
+        temp_c: if fault { Option<f64>.None } else { Option<f64>.Some(61.5) },
+        fan_rpm: if fault { Option<u32>.None } else { Option<u32>.Some(1920u32) },
+        power_w: if fault { Option<f64>.None } else { Option<f64>.Some(112.4) },
+        devcoredump: false,
+        smc_reads_skipped: fault,
+    })
+
+    let kernel_health: gfx803.sysfs.KernelFaultStatus = if fault {
+        let rf: Vec<str> = Vec.new()
+        rf.push("last message was failed ret is 0")
+        gfx803.sysfs.KernelFaultStatus {
+            smc_fault: true,
+            ib_test_failed: false,
+            vm_fault: false,
+            baco_reset: false,
+            total_fault_lines: 12u64,
+            recent_faults: rf,
+        }
+    } else {
+        gfx803.sysfs.KernelFaultStatus.clean()
+    }
+
+    gfx803.top.TopSnapshot {
+        timestamp_unix_s: 1796289600u64,
+        cards,
+        kernel_health,
+    }
+}
+
+// =========================================================================
+// main.blood tests
+// =========================================================================
+
+test "format_version_and_help" {
+    assert gfx803.format_version() == "gfx803 0.5.0"
+    let help: str = gfx803.format_help()
+    assert help.contains("gfx803 v0.5.0")
+    assert help.contains("top [--once] [--interval-ms N] [--json]")
+    assert help.contains("guard [--min-free-mib N] [--json]")
+    assert help.contains("tune [--quick|--exhaustive|--check|--export-fdb [OUT]]")
+    assert help.contains("perf [status|high|auto] [--card N] [--json]")
+    assert help.contains("report [--rootfs PATH] [--image IMG|--pytorch215]")
+    assert help.contains("bench [--rootfs PATH] [--image IMG|--pytorch215] [--json]")
+    assert help.contains("info [--rootfs PATH] [--image IMG|--pytorch215]")
+    assert help.contains("doctor [--json] [--strict]")
+    assert help.contains("GFX803_IMAGE")
+}
+
+test "dispatch_version_help_and_unknown" {
+    provide { std.sys.Host } {
+        let rc_ver: u8 = gfx803.dispatch(svec(["version"]))
+        assert rc_ver == 0u8
+        let rc_v: u8 = gfx803.dispatch(svec(["-V"]))
+        assert rc_v == 0u8
+        let rc_help: u8 = gfx803.dispatch(svec(["--help"]))
+        assert rc_help == 0u8
+        let rc_empty: u8 = gfx803.dispatch(Vec.new())
+        assert rc_empty == 0u8
+        let rc_bad: u8 = gfx803.dispatch(svec(["definitely-unknown-cmd"]))
+        assert rc_bad == 2u8
+    }
+}
+
+// =========================================================================
+// util.blood tests
+// =========================================================================
+
+test "parse_kernel_major_minor" {
+    assert gfx803.util.parse_kernel_major_minor("7.0.0-44-generic\n") == Option<(u32, u32)>.Some((7u32, 0u32))
+    assert gfx803.util.parse_kernel_major_minor("6.14.3-arch1") == Option<(u32, u32)>.Some((6u32, 14u32))
+    assert gfx803.util.parse_kernel_major_minor("6.12.21-lts") == Option<(u32, u32)>.Some((6u32, 12u32))
+    assert gfx803.util.parse_kernel_major_minor("invalid") == Option<(u32, u32)>.None
+}
+
+test "parse_aspm_policy" {
+    assert gfx803.util.parse_aspm_policy("[default] performance powersave powersupersave\n") == "[default]"
+    assert gfx803.util.parse_aspm_policy("default performance [powersave] powersupersave") == "[powersave]"
+}
+
+test "json_escape" {
+    assert gfx803.util.json_escape("a\"b\\c\nd") == "a\\\"b\\\\c\\nd"
+}
+
+test "fmt_f64_fixed_formatting" {
+    assert gfx803.util.fmt_f64_fixed(0.0, 2u64) == "0.00"
+    assert gfx803.util.fmt_f64_fixed(4.21, 2u64) == "4.21"
+    assert gfx803.util.fmt_f64_fixed(0.183, 3u64) == "0.183"
+    assert gfx803.util.fmt_f64_fixed(67.42, 1u64) == "67.4"
+    assert gfx803.util.fmt_f64_fixed(183.4, 2u64) == "183.40"
+    assert gfx803.util.fmt_f64_fixed(9.995, 2u64) == "9.99"
+    assert gfx803.util.fmt_f64_fixed(9.996, 2u64) == "10.00"
+    assert gfx803.util.fmt_f64_fixed(-1.25, 2u64) == "-1.25"
+}
+
+test "resolve_docker_image_precedence" {
+    assert gfx803.util.resolve_docker_image(Option<str>.Some("custom/img:1"), Option<str>.Some("env/img:2")) == "custom/img:1"
+    assert gfx803.util.resolve_docker_image(Option<str>.None, Option<str>.Some("env/img:2")) == "env/img:2"
+    assert gfx803.util.resolve_docker_image(Option<str>.Some(""), Option<str>.Some("")) == gfx803.util.DEFAULT_DOCKER_IMAGE
+    assert gfx803.util.resolve_docker_image(Option<str>.None, Option<str>.None) == gfx803.util.DEFAULT_DOCKER_IMAGE
+}
+
+test "resolve_execution_backend_native_priority" {
+    let probe: gfx803.util.BackendProbe = gfx803.util.BackendProbe {
+        in_container: true,
+        explicit_image: Option<str>.Some(gfx803.util.PYTORCH215_DOCKER_IMAGE),
+        env_image: Option<str>.None,
+        repo_root: Option<str>.Some("/repo"),
+        resolved_rootfs: "/home/u/rocm10/rootfs",
+        rootfs_has_python: true,
+        docker_available: true,
+    }
+    let got: gfx803.util.ExecutionBackend = gfx803.util.resolve_execution_backend(probe)?
+    assert got == gfx803.util.ExecutionBackend.Native
+}
+
+test "resolve_execution_backend_explicit_image_and_pytorch215" {
+    let probe: gfx803.util.BackendProbe = gfx803.util.BackendProbe {
+        in_container: false,
+        explicit_image: Option<str>.Some(gfx803.util.PYTORCH215_DOCKER_IMAGE),
+        env_image: Option<str>.Some("env/other:latest"),
+        repo_root: Option<str>.Some("/repo"),
+        resolved_rootfs: "/home/u/rocm10/rootfs",
+        rootfs_has_python: true,
+        docker_available: true,
+    }
+    let got: gfx803.util.ExecutionBackend = gfx803.util.resolve_execution_backend(probe)?
+    assert got == gfx803.util.ExecutionBackend.Docker { image: gfx803.util.PYTORCH215_DOCKER_IMAGE }
+
+    let no_docker: gfx803.util.BackendProbe = gfx803.util.BackendProbe {
+        in_container: false,
+        explicit_image: Option<str>.Some(gfx803.util.PYTORCH215_DOCKER_IMAGE),
+        env_image: Option<str>.Some("env/other:latest"),
+        repo_root: Option<str>.Some("/repo"),
+        resolved_rootfs: "/home/u/rocm10/rootfs",
+        rootfs_has_python: true,
+        docker_available: false,
+    }
+    let failed: bool = try {
+        let _b: gfx803.util.ExecutionBackend = gfx803.util.resolve_execution_backend(no_docker)?
+        false
+    } catch {
+        gfx803.util.BackendError { .. } => true,
+    }
+    assert failed
+}
+
+test "resolve_execution_backend_rocm_run_and_docker_fallback" {
+    let local: gfx803.util.BackendProbe = gfx803.util.BackendProbe {
+        in_container: false,
+        explicit_image: Option<str>.None,
+        env_image: Option<str>.None,
+        repo_root: Option<str>.Some("/work/rocm-gfx803"),
+        resolved_rootfs: "/home/u/rocm10/rootfs",
+        rootfs_has_python: true,
+        docker_available: true,
+    }
+    assert gfx803.util.resolve_execution_backend(local)? == gfx803.util.ExecutionBackend.RocmRun {
+        repo_root: "/work/rocm-gfx803",
+        rootfs: "/home/u/rocm10/rootfs",
+    }
+
+    let zero_clone: gfx803.util.BackendProbe = gfx803.util.BackendProbe {
+        in_container: false,
+        explicit_image: Option<str>.None,
+        env_image: Option<str>.None,
+        repo_root: Option<str>.None,
+        resolved_rootfs: "/home/u/rocm10/rootfs",
+        rootfs_has_python: false,
+        docker_available: true,
+    }
+    assert gfx803.util.resolve_execution_backend(zero_clone)? == gfx803.util.ExecutionBackend.Docker {
+        image: gfx803.util.DEFAULT_DOCKER_IMAGE,
+    }
+
+    let missing_rootfs: gfx803.util.BackendProbe = gfx803.util.BackendProbe {
+        in_container: false,
+        explicit_image: Option<str>.None,
+        env_image: Option<str>.Some("ghcr.io/custom/gfx803:test"),
+        repo_root: Option<str>.Some("/work/rocm-gfx803"),
+        resolved_rootfs: "/home/u/rocm10/rootfs",
+        rootfs_has_python: false,
+        docker_available: true,
+    }
+    assert gfx803.util.resolve_execution_backend(missing_rootfs)? == gfx803.util.ExecutionBackend.Docker {
+        image: "ghcr.io/custom/gfx803:test",
+    }
+
+    let unavailable: gfx803.util.BackendProbe = gfx803.util.BackendProbe {
+        in_container: false,
+        explicit_image: Option<str>.None,
+        env_image: Option<str>.None,
+        repo_root: Option<str>.None,
+        resolved_rootfs: "/home/u/rocm10/rootfs",
+        rootfs_has_python: false,
+        docker_available: false,
+    }
+    let failed: bool = try {
+        let _b: gfx803.util.ExecutionBackend = gfx803.util.resolve_execution_backend(unavailable)?
+        false
+    } catch {
+        gfx803.util.BackendError { .. } => true,
+    }
+    assert failed
+}
+
+test "build_docker_run_args_interactive_and_non_interactive" {
+    let wd: str = "/home/user/project"
+    let verify_cmd: Vec<str> = svec(["verify-gfx803", "--check-r800"])
+    let non_tty: Vec<str> = gfx803.util.build_docker_run_args(gfx803.util.PYTORCH215_DOCKER_IMAGE, wd, false, verify_cmd)
+    let want: Vec<str> = svec([
+        "run",
+        "--rm",
+        "--device=/dev/kfd",
+        "--device=/dev/dri",
+        "--group-add=video",
+        "--group-add=render",
+        "-v",
+        "/home/user/project:/work",
+        "-w",
+        "/work",
+        gfx803.util.PYTORCH215_DOCKER_IMAGE,
+        "verify-gfx803",
+        "--check-r800",
+    ])
+    assert non_tty == want
+
+    let run_cmd: Vec<str> = svec(["python", "train.py"])
+    let tty: Vec<str> = gfx803.util.build_docker_run_args("custom/rocm:tag", wd, true, run_cmd)
+    assert tty[0u64] == "run"
+    assert tty[1u64] == "--rm"
+    assert tty[2u64] == "-it"
+    assert tty[tty.len() - 2u64] == "python"
+    assert tty[tty.len() - 1u64] == "train.py"
+}
+
+// =========================================================================
+// sysfs.blood tests
+// =========================================================================
+
+test "parse_kfd_properties_polaris" {
+    let sample: str = "cpu_cores_count 0\nsimd_count 32\nmem_banks_count 1\ncaches_count 46\ncapability 1\ngfx_target_version 80003\n"
+    let node: gfx803.sysfs.KfdGpuNode = gfx803.sysfs.parse_kfd_properties("1", sample)
+    assert node.node_id == "1"
+    assert node.simd_count == 32u32
+    assert node.gfx_target_version == 80003u32
+}
+
+test "parse_kfd_iolink_flags" {
+    assert gfx803.sysfs.parse_kfd_iolink_flags("type 2\nflags 1\n") == Option<(bool, bool, u32)>.Some((true, true, 1u32))
+    assert gfx803.sysfs.parse_kfd_iolink_flags("flags 5\n") == Option<(bool, bool, u32)>.Some((false, true, 5u32))
+    assert gfx803.sysfs.parse_kfd_iolink_flags("flags 13\n") == Option<(bool, bool, u32)>.Some((false, false, 13u32))
+    assert gfx803.sysfs.parse_kfd_iolink_flags("type 2\n") == Option<(bool, bool, u32)>.None
+}
+
+test "parse_pp_dpm_mclk" {
+    let sample: str = "0: 300Mhz\n1: 1000Mhz *\n2: 1750Mhz\n"
+    assert gfx803.sysfs.parse_pp_dpm_mclk(sample) == (Option<u32>.Some(1750u32), Option<u32>.Some(1000u32))
+}
+
+test "parse_pp_dpm_mclk_mining_vbios" {
+    let sample: str = "0: 300Mhz\n1: 2050Mhz *\n"
+    assert gfx803.sysfs.parse_pp_dpm_mclk(sample) == (Option<u32>.Some(2050u32), Option<u32>.Some(2050u32))
+}
+
+test "parse_pp_dpm_sclk" {
+    let sample: str = "0: 300Mhz *\n1: 588Mhz \n2: 952Mhz \n3: 1046Mhz \n4: 1112Mhz \n5: 1174Mhz \n6: 1215Mhz \n7: 1250Mhz \n"
+    let info: gfx803.sysfs.DpmClockInfo = gfx803.sysfs.parse_pp_dpm_sclk(sample)
+    assert info == gfx803.sysfs.DpmClockInfo {
+        active_mhz: Option<u32>.Some(300u32),
+        min_mhz: Option<u32>.Some(300u32),
+        max_mhz: Option<u32>.Some(1250u32),
+        states: 8u64,
+    }
+
+    let peak: str = "0: 300MHz\n7: 1250MHz *\n"
+    let peak_info: gfx803.sysfs.DpmClockInfo = gfx803.sysfs.parse_pp_dpm_sclk(peak)
+    assert peak_info.active_mhz == Option<u32>.Some(1250u32)
+    assert peak_info.max_mhz == Option<u32>.Some(1250u32)
+    assert peak_info.states == 2u64
+
+    let empty: gfx803.sysfs.DpmClockInfo = gfx803.sysfs.parse_pp_dpm_sclk("")
+    assert empty == gfx803.sysfs.DpmClockInfo.empty()
+}
+
+test "parse_kernel_amdgpu_faults" {
+    let clean: str = "Dec 03 18:00:00 host kernel: amdgpu 0000:01:00.0: initialized cleanly\n"
+    let st_clean: gfx803.sysfs.KernelFaultStatus = gfx803.sysfs.parse_kernel_amdgpu_faults(clean)
+    assert !st_clean.has_any_fault()
+    assert st_clean.summary_label() == "OK"
+
+    let smc: str = "Dec 03 18:23:32 workstation kernel: amdgpu 0000:01:00.0:\n                                    last message was failed ret is 0\n"
+    let st_smc: gfx803.sysfs.KernelFaultStatus = gfx803.sysfs.parse_kernel_amdgpu_faults(smc)
+    assert st_smc.smc_fault
+    assert st_smc.has_any_fault()
+    assert st_smc.summary_label() == "SMC_FAULT"
+    assert st_smc.total_fault_lines == 1u64
+
+    let mixed: str = "amdgpu 0000:01:00.0: amdgpu: IB test failed on gfx (-110)\namdgpu 0000:01:00.0: GPU fault detected: 147 0x00000000 VM fault\namdgpu 0000:01:00.0: BACO reset failed\n"
+    let st_mix: gfx803.sysfs.KernelFaultStatus = gfx803.sysfs.parse_kernel_amdgpu_faults(mixed)
+    assert st_mix.ib_test_failed
+    assert st_mix.vm_fault
+    assert st_mix.baco_reset
+    assert st_mix.total_fault_lines == 3u64
+}
+
+test "read_card_telemetry_synthetic_sysfs" {
+    provide { std.sys.MemFs } {
+        let root: str = "/sys/class/drm"
+        let dev: str = "/sys/class/drm/card0/device"
+        let hwmon: str = "/sys/class/drm/card0/device/hwmon/hwmon3"
+        std.sys.Fs.make_dir_all(hwmon)?
+
+        write_str("${dev}/vendor", "0x1002\n")?
+        write_str("${dev}/device", "0x67df\n")?
+        write_str("${dev}/uevent", "DRIVER=amdgpu\nPCI_ID=1002:67DF\nPCI_SLOT_NAME=0000:01:00.0\n")?
+        write_str("${dev}/mem_info_vram_used", "1073741824\n")?
+        write_str("${dev}/mem_info_vram_total", "8589934592\n")?
+        write_str("${dev}/gpu_busy_percent", "42\n")?
+        write_str("${dev}/power_dpm_force_performance_level", "high\n")?
+        write_str("${dev}/pp_dpm_sclk", "0: 300Mhz\n7: 1250Mhz *\n")?
+        write_str("${dev}/pp_dpm_mclk", "0: 300Mhz\n2: 1750Mhz *\n")?
+        write_str("${hwmon}/temp1_input", "54000\n")?
+        write_str("${hwmon}/fan1_input", "1650\n")?
+        write_str("${hwmon}/power1_average", "78500000\n")?
+
+        let cards: Vec<gfx803.sysfs.DrmCardEntry> = gfx803.sysfs.find_amd_drm_cards_at(root)
+        assert cards.len() == 1u64
+        assert cards[0u64].card == "card0"
+
+        let tel: gfx803.sysfs.CardTelemetry = gfx803.sysfs.read_card_telemetry("card0", dev, Option<str>.Some("polaris10"), false)
+        assert tel.pci_id == "1002:67DF"
+        assert tel.pci_slot == Option<str>.Some("0000:01:00.0")
+        assert tel.gpu_name.contains("Polaris 10")
+        assert tel.vram_used_mib == Option<u64>.Some(1024u64)
+        assert tel.vram_total_mib == Option<u64>.Some(8192u64)
+        assert tel.vram_free_mib == Option<u64>.Some(7168u64)
+        assert tel.gpu_busy_percent == Option<u32>.Some(42u32)
+        assert tel.sclk.active_mhz == Option<u32>.Some(1250u32)
+        assert tel.mclk.active_mhz == Option<u32>.Some(1750u32)
+        assert tel.dpm_level == Option<str>.Some("high")
+        let .Some(tc) = tel.temp_c else { assert false; return }
+        assert abs_f64(tc - 54.0) < 0.000001
+        assert tel.fan_rpm == Option<u32>.Some(1650u32)
+        let .Some(pw) = tel.power_w else { assert false; return }
+        assert abs_f64(pw - 78.5) < 0.000001
+        assert !tel.devcoredump
+        assert !tel.smc_reads_skipped
+
+        std.sys.Fs.remove("${hwmon}/power1_average")?
+        write_str("${hwmon}/power1_input", "31200000\n")?
+        let hw: gfx803.sysfs.HwmonTelemetry = gfx803.sysfs.read_hwmon_telemetry(dev)
+        let .Some(pw2) = hw.power_w else { assert false; return }
+        assert abs_f64(pw2 - 31.2) < 0.000001
+
+        let tel_skip: gfx803.sysfs.CardTelemetry = gfx803.sysfs.read_card_telemetry("card0", dev, Option<str>.Some("polaris10"), true)
+        assert tel_skip.vram_free_mib == Option<u64>.Some(7168u64)
+        assert tel_skip.gpu_busy_percent == Option<u32>.None
+        assert tel_skip.temp_c == Option<f64>.None
+        assert tel_skip.smc_reads_skipped
+    }
+}
+
+// =========================================================================
+// doctor.blood tests
+// =========================================================================
+
+test "format_doctor_text_and_json" {
+    let checks: Vec<gfx803.doctor.CheckResult> = Vec.new()
+    checks.push(gfx803.doctor.CheckResult {
+        status: gfx803.doctor.CheckStatus.Pass,
+        name: "kernel",
+        detail: "Linux 7.0.0-44-generic (supported)",
+    })
+    checks.push(gfx803.doctor.CheckResult {
+        status: gfx803.doctor.CheckStatus.Warn,
+        name: "pcie_aspm",
+        detail: "[powersave]",
+    })
+    let diag: gfx803.doctor.HostDiagnostics = gfx803.doctor.HostDiagnostics {
+        os_name: "Ubuntu 26.04.1 LTS",
+        kernel: "7.0.0-44-generic",
+        checks,
+        pcie_atomics: "32-bit & 64-bit enabled (flags=1)",
+        mclk: "max 1750 MHz",
+        aspm: "[powersave]",
+    }
+    let text: str = gfx803.doctor.format_doctor_text(diag)
+    assert text.contains("=== gfx803 doctor v0.5.0 (Ubuntu 26.04.1 LTS, Linux 7.0.0-44-generic) ===")
+    assert text.contains("[PASS] kernel: Linux 7.0.0-44-generic (supported)")
+    assert text.contains("[WARN] pcie_aspm: [powersave]")
+    assert text.contains("=== Summary: 1 passed, 1 warnings, 0 failed ===")
+
+    let json: str = gfx803.doctor.format_doctor_json(diag)
+    assert json.contains("\"schema\": \"minpeter/rocm-gfx803/cli-doctor-v1\"")
+    assert json.contains("\"cli_version\": \"0.5.0\"")
+    assert json.contains("\"passed\": 1, \"warnings\": 1, \"failed\": 0")
+}
+
+// =========================================================================
+// top.blood tests
+// =========================================================================
+
+test "parse_top_args" {
+    assert gfx803.top.parse_top_args(Vec.new())? == gfx803.top.TopArgs.default_args()
+
+    let parsed: gfx803.top.TopArgs = gfx803.top.parse_top_args(svec([
+        "--once",
+        "--interval-ms",
+        "500",
+        "--card",
+        "card0",
+        "--json",
+    ]))?
+    assert parsed.once
+    assert parsed.interval_ms == 500u64
+    assert parsed.card == Option<str>.Some("card0")
+    assert parsed.as_json
+
+    let eq: gfx803.top.TopArgs = gfx803.top.parse_top_args(svec(["--interval-ms=250", "--card=card1"]))?
+    assert eq.interval_ms == 250u64
+    assert eq.card == Option<str>.Some("card1")
+
+    let help: gfx803.top.TopArgs = gfx803.top.parse_top_args(svec(["--help"]))?
+    assert help.help
+
+    let bad_cases: Vec<Vec<str>> = Vec.new()
+    bad_cases.push(svec(["--interval-ms", "10"]))
+    bad_cases.push(svec(["--interval-ms=abc"]))
+    bad_cases.push(svec(["--interval-ms"]))
+    bad_cases.push(svec(["--card="]))
+    bad_cases.push(svec(["--unknown"]))
+    for i in 0u64..bad_cases.len() {
+        let is_err: bool = try {
+            let _a: gfx803.top.TopArgs = gfx803.top.parse_top_args(bad_cases[i])?
+            false
+        } catch {
+            gfx803.util.FlagError { .. } => true,
+        }
+        assert is_err
+    }
+}
+
+test "format_vram_bar" {
+    assert gfx803.top.format_vram_bar(0u64, 8192u64, 10u64) == "[----------]"
+    assert gfx803.top.format_vram_bar(4096u64, 8192u64, 10u64) == "[#####-----]"
+    assert gfx803.top.format_vram_bar(8192u64, 8192u64, 10u64) == "[##########]"
+    assert gfx803.top.format_vram_bar(9000u64, 8192u64, 10u64) == "[##########]"
+}
+
+test "format_top_text_and_json_healthy" {
+    let snap: gfx803.top.TopSnapshot = sample_top_snapshot(false)
+    let text: str = gfx803.top.format_top_text(snap)
+    assert text.contains("gfx803 top v0.5.0")
+    assert text.contains("amdgpu health: OK")
+    assert text.contains("1002:67DF")
+    assert text.contains("2048 / 8192 MiB (25.0% used, 6144 MiB free)")
+    assert text.contains("68%")
+    assert text.contains("1250 / 1250 MHz")
+    assert text.contains("1750 / 1750 MHz")
+    assert text.contains("61.5 C")
+    assert text.contains("1920 RPM")
+    assert text.contains("112.4 W")
+
+    let json: str = gfx803.top.format_top_json(snap)
+    assert json.contains("\"schema\": \"minpeter/rocm-gfx803/cli-top-v1\"")
+    assert json.contains("\"cli_version\": \"0.5.0\"")
+    assert json.contains("\"status\": \"ok\"")
+    assert json.contains("\"used_mib\": 2048, \"total_mib\": 8192, \"free_mib\": 6144, \"used_percent\": 25.0")
+    assert json.contains("\"gpu_busy_percent\": 68")
+    assert json.contains("\"dpm_level\": \"high\"")
+    assert json.contains("\"temp_c\": 61.5")
+    assert json.contains("\"fan_rpm\": 1920")
+    assert json.contains("\"power_w\": 112.4")
+}
+
+test "format_top_text_and_json_smc_fault" {
+    let snap: gfx803.top.TopSnapshot = sample_top_snapshot(true)
+    let text: str = gfx803.top.format_top_text(snap)
+    assert text.contains("amdgpu health: SMC_FAULT")
+    assert text.contains("unavailable (SMC fault)")
+    assert text.contains("last message was failed ret is 0")
+
+    let json: str = gfx803.top.format_top_json(snap)
+    assert json.contains("\"status\": \"fault\"")
+    assert json.contains("\"smc_fault\": true")
+    assert json.contains("\"smc_reads_skipped\": true")
+    assert json.contains("\"gpu_busy_percent\": null")
+}
+
+// =========================================================================
+// guard.blood tests
+// =========================================================================
+
+test "parse_guard_args" {
+    let def: gfx803.guard.GuardArgs = gfx803.guard.parse_guard_args(Vec.new())?
+    assert def.min_free_mib == 2048u64
+    assert !def.as_json
+
+    let p: gfx803.guard.GuardArgs = gfx803.guard.parse_guard_args(svec(["--min-free-mib", "4096", "--json"]))?
+    assert p.min_free_mib == 4096u64
+    assert p.as_json
+
+    let eq: gfx803.guard.GuardArgs = gfx803.guard.parse_guard_args(svec(["--min-free-mib=1024"]))?
+    assert eq.min_free_mib == 1024u64
+
+    let help: gfx803.guard.GuardArgs = gfx803.guard.parse_guard_args(svec(["-h"]))?
+    assert help.help
+
+    let bad_cases: Vec<Vec<str>> = Vec.new()
+    bad_cases.push(svec(["--min-free-mib"]))
+    bad_cases.push(svec(["--min-free-mib=nope"]))
+    bad_cases.push(svec(["--bogus"]))
+    for i in 0u64..bad_cases.len() {
+        let is_err: bool = try {
+            let _a: gfx803.guard.GuardArgs = gfx803.guard.parse_guard_args(bad_cases[i])?
+            false
+        } catch {
+            gfx803.util.FlagError { .. } => true,
+        }
+        assert is_err
+    }
+}
+
+test "scan_gpu_processes_synthetic_proc" {
+    provide { std.sys.MemFs } {
+        let root: str = "/proc_synth"
+
+        // PID 100: qemu-system matched by comm/cmdline
+        std.sys.Fs.make_dir_all("${root}/100/fd")?
+        write_str("${root}/100/comm", "qemu-system-x86\n")?
+        write_str("${root}/100/cmdline", "/usr/bin/qemu-system-x86_64\0-vga\0virtio\0")?
+
+        // PID 200: python holding /dev/kfd fd
+        std.sys.Fs.make_dir_all("${root}/200/fd")?
+        write_str("${root}/200/comm", "python3\n")?
+        write_str("${root}/200/cmdline", "python3\0train.py\0")?
+        std.sys.Fs.symlink("/dev/kfd", "${root}/200/fd/3")?
+
+        // PID 300: unrelated bash process (must NOT be flagged)
+        std.sys.Fs.make_dir_all("${root}/300/fd")?
+        write_str("${root}/300/comm", "bash\n")?
+        write_str("${root}/300/cmdline", "/bin/bash\0")?
+
+        // PID 301: earlyoom mentioning qemu-system in --avoid regex (must NOT be flagged)
+        std.sys.Fs.make_dir_all("${root}/301/fd")?
+        write_str("${root}/301/comm", "earlyoom\n")?
+        write_str("${root}/301/cmdline", "/usr/bin/earlyoom\0--avoid\0(qemu-system-x86)\0")?
+
+        // PID 302: python running mcp-for-blender (must NOT be flagged as blender 3D app)
+        std.sys.Fs.make_dir_all("${root}/302/fd")?
+        write_str("${root}/302/comm", "python\n")?
+        write_str("${root}/302/cmdline", "/usr/bin/python\0/opt/bin/mcp-for-blender\0")?
+
+        // PID 305: python running vLLM server (MUST be flagged)
+        std.sys.Fs.make_dir_all("${root}/305/fd")?
+        write_str("${root}/305/comm", "python3\n")?
+        write_str("${root}/305/cmdline", "python3\0-m\0vllm.entrypoints.openai.api_server\0")?
+
+        // PID 400: self_pid (must be skipped even if matching)
+        std.sys.Fs.make_dir_all("${root}/400/fd")?
+        write_str("${root}/400/comm", "ollama\n")?
+
+        let found: Vec<gfx803.guard.GpuProcessInfo> = gfx803.guard.scan_gpu_processes_at(root, 400u32)
+        assert found.len() == 3u64
+        assert found[0u64].pid == 100u32
+        assert found[0u64].reason.contains("proc:qemu-system")
+        assert found[1u64].pid == 200u32
+        assert found[1u64].reason.contains("fd:/dev/kfd")
+        assert found[2u64].pid == 305u32
+        assert found[2u64].reason.contains("proc:vllm")
+    }
+}
+
+test "evaluate_guard_safe_and_unsafe_paths" {
+    let safe_cards: Vec<gfx803.sysfs.CardTelemetry> = Vec.new()
+    safe_cards.push(make_guard_card(7000u64, 8192u64, false))
+    let safe_rep: gfx803.guard.GuardReport = gfx803.guard.evaluate_guard(
+        2048u64,
+        move safe_cards,
+        Vec.new(),
+        gfx803.sysfs.KernelFaultStatus.clean(),
+    )
+    assert safe_rep.safe
+    assert safe_rep.exit_code == 0u8
+    assert safe_rep.findings.is_empty()
+    let json: str = gfx803.guard.format_guard_json(safe_rep)
+    assert json.contains("\"schema\": \"minpeter/rocm-gfx803/cli-guard-v1\"")
+    assert json.contains("\"safe\": true")
+    assert json.contains("\"exit_code\": 0")
+
+    let unsafe_cards: Vec<gfx803.sysfs.CardTelemetry> = Vec.new()
+    unsafe_cards.push(make_guard_card(1024u64, 8192u64, true))
+    let procs: Vec<gfx803.guard.GpuProcessInfo> = Vec.new()
+    procs.push(gfx803.guard.GpuProcessInfo {
+        pid: 4242u32,
+        comm: "llama-server",
+        cmdline: "llama-server -m model.gguf",
+        reason: "proc:llama-server, fd:/dev/dri/renderD128",
+    })
+    let rf: Vec<str> = Vec.new()
+    rf.push("last message was failed ret is 0")
+    let kh: gfx803.sysfs.KernelFaultStatus = gfx803.sysfs.KernelFaultStatus {
+        smc_fault: true,
+        ib_test_failed: false,
+        vm_fault: false,
+        baco_reset: false,
+        total_fault_lines: 5u64,
+        recent_faults: rf,
+    }
+    let unsafe_rep: gfx803.guard.GuardReport = gfx803.guard.evaluate_guard(
+        2048u64,
+        move unsafe_cards,
+        move procs,
+        move kh,
+    )
+    assert !unsafe_rep.safe
+    assert unsafe_rep.exit_code == 2u8
+    assert unsafe_rep.findings.len() == 4u64
+    let has_sdpa_rec: bool = false
+    for i in 0u64..unsafe_rep.recommendations.len() {
+        if unsafe_rep.recommendations[i].contains("GFX803_SDPA_AUTOLOAD=1") {
+            has_sdpa_rec = true
+        }
+    }
+    assert has_sdpa_rec
+
+    let text: str = gfx803.guard.format_guard_text(unsafe_rep)
+    assert text.contains("UNSAFE")
+    assert text.contains("GFX803_SDPA_AUTOLOAD=1")
+    assert text.contains("llama-server")
+    assert text.contains("devcoredump")
+    assert text.contains("SMC_FAULT")
+
+    let ujson: str = gfx803.guard.format_guard_json(unsafe_rep)
+    assert ujson.contains("\"safe\": false")
+    assert ujson.contains("\"exit_code\": 2")
+    assert ujson.contains("\"smc_fault\": true")
+    assert ujson.contains("\"devcoredump\": true")
+    assert ujson.contains("GFX803_SDPA_AUTOLOAD=1")
+}
+
+// =========================================================================
+// perf.blood tests
+// =========================================================================
+
+test "parse_perf_args_valid" {
+    assert gfx803.perf.parse_perf_args(Vec.new())? == gfx803.perf.PerfArgs.default_args()
+
+    let status_json: gfx803.perf.PerfArgs = gfx803.perf.parse_perf_args(svec(["status", "--json"]))?
+    assert status_json.action == gfx803.perf.PerfAction.Status
+    assert status_json.as_json
+    assert status_json.card == Option<str>.None
+
+    let just_json: gfx803.perf.PerfArgs = gfx803.perf.parse_perf_args(svec(["--json"]))?
+    assert just_json.action == gfx803.perf.PerfAction.Status
+    assert just_json.as_json
+
+    let high: gfx803.perf.PerfArgs = gfx803.perf.parse_perf_args(svec(["high", "--card", "card0"]))?
+    assert high.action == gfx803.perf.PerfAction.High
+    assert high.card == Option<str>.Some("card0")
+    assert !high.as_json
+
+    let auto_eq: gfx803.perf.PerfArgs = gfx803.perf.parse_perf_args(svec(["--card=card1", "auto"]))?
+    assert auto_eq.action == gfx803.perf.PerfAction.Auto
+    assert auto_eq.card == Option<str>.Some("card1")
+
+    let help: gfx803.perf.PerfArgs = gfx803.perf.parse_perf_args(svec(["--help"]))?
+    assert help.help
+}
+
+test "parse_perf_args_errors" {
+    let bad_cases: Vec<Vec<str>> = Vec.new()
+    bad_cases.push(svec(["high", "auto"]))
+    bad_cases.push(svec(["status", "high"]))
+    bad_cases.push(svec(["--card"]))
+    bad_cases.push(svec(["--card="]))
+    bad_cases.push(svec(["turbo"]))
+    for i in 0u64..bad_cases.len() {
+        let is_err: bool = try {
+            let _a: gfx803.perf.PerfArgs = gfx803.perf.parse_perf_args(bad_cases[i])?
+            false
+        } catch {
+            gfx803.util.FlagError { .. } => true,
+        }
+        assert is_err
+    }
+}
+
+test "format_perf_table_and_json" {
+    let profiles: Vec<gfx803.perf.GpuPerfProfile> = Vec.new()
+    profiles.push(gfx803.perf.GpuPerfProfile {
+        card: "card0",
+        device_id: "0x67df",
+        level: "auto",
+        sclk: gfx803.sysfs.DpmClockInfo {
+            active_mhz: Option<u32>.Some(300u32),
+            min_mhz: Option<u32>.Some(300u32),
+            max_mhz: Option<u32>.Some(1250u32),
+            states: 8u64,
+        },
+        mclk: gfx803.sysfs.DpmClockInfo {
+            active_mhz: Option<u32>.Some(300u32),
+            min_mhz: Option<u32>.Some(300u32),
+            max_mhz: Option<u32>.Some(1750u32),
+            states: 3u64,
+        },
+        writable: false,
+    })
+
+    let table: str = gfx803.perf.format_perf_table(profiles)
+    assert table.contains("gfx803 perf v0.5.0")
+    assert table.contains("card0")
+    assert table.contains("0x67df")
+    assert table.contains("300 / 1250 MHz")
+    assert table.contains("300 / 1750 MHz")
+    assert table.contains("no (root)")
+    assert table.contains("sudo gfx803 perf high")
+
+    let json: str = gfx803.perf.format_perf_json(profiles)
+    assert json.contains("\"schema\": \"minpeter/rocm-gfx803/cli-perf-v1\"")
+    assert json.contains("\"cli_version\": \"0.5.0\"")
+    assert json.contains("\"card\": \"card0\"")
+    assert json.contains("\"power_dpm_force_performance_level\": \"auto\"")
+    assert json.contains("\"active_mhz\": 300, \"min_mhz\": 300, \"max_mhz\": 1250, \"states\": 8")
+    assert json.contains("\"active_mhz\": 300, \"min_mhz\": 300, \"max_mhz\": 1750, \"states\": 3")
+    assert json.contains("\"writable\": false")
+
+    let missing: Vec<gfx803.perf.GpuPerfProfile> = Vec.new()
+    missing.push(gfx803.perf.GpuPerfProfile {
+        card: "card1",
+        device_id: "0x67ef",
+        level: "high",
+        sclk: gfx803.sysfs.DpmClockInfo.empty(),
+        mclk: gfx803.sysfs.DpmClockInfo.empty(),
+        writable: true,
+    })
+    let json_null: str = gfx803.perf.format_perf_json(missing)
+    assert json_null.contains("\"active_mhz\": null, \"min_mhz\": null, \"max_mhz\": null, \"states\": 0")
+    let table_high: str = gfx803.perf.format_perf_table(missing)
+    assert !table_high.contains("Tip: run `sudo gfx803 perf high`")
+}
+
+test "format_perf_permission_error" {
+    let msg: str = gfx803.perf.format_perf_permission_error(
+        "card0",
+        "/sys/class/drm/card0/device/power_dpm_force_performance_level",
+        "high",
+    )
+    assert msg.contains("permission denied")
+    assert msg.contains("sudo gfx803 perf high")
+    assert msg.contains("99-amdgpu-dpm.rules")
+    assert msg.contains("power_dpm_force_performance_level")
+}
+
+test "write_dpm_level_synthetic_host_file" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("gfx803-dpm-test-")?
+        let path: str = std.path.join(tmp.path(), "power_dpm_force_performance_level")
+        let ok_write: bool = try {
+            write_str(path, "auto\n")?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        let err: Option<str> = if ok_write {
+            gfx803.perf.write_dpm_level("card0", path, "high")
+        } else {
+            Option<str>.Some("setup failed")
+        }
+        let got: Option<str> = if ok_write {
+            gfx803.util.read_trimmed(path)
+        } else {
+            Option<str>.None
+        }
+        std.r#test.TempDir.close(move tmp)?
+        assert ok_write
+        assert err == Option<str>.None
+        assert got == Option<str>.Some("high")
+    }
+}
+
+// =========================================================================
+// runtime.blood tests
+// =========================================================================
+
+test "parse_run_args" {
+    let r1: gfx803.runtime.RunArgs = gfx803.runtime.parse_run_args(svec(["--pytorch215", "python", "-c", "import torch"]))?
+    assert r1.image == Option<str>.Some(gfx803.util.PYTORCH215_DOCKER_IMAGE)
+    assert r1.cmd == svec(["python", "-c", "import torch"])
+    assert !r1.help
+
+    let r2: gfx803.runtime.RunArgs = gfx803.runtime.parse_run_args(svec([
+        "--image=ghcr.io/minpeter/rocm-gfx803:dev",
+        "--",
+        "python",
+        "--help",
+    ]))?
+    assert r2.image == Option<str>.Some("ghcr.io/minpeter/rocm-gfx803:dev")
+    assert r2.cmd == svec(["python", "--help"])
+
+    let r3: gfx803.runtime.RunArgs = gfx803.runtime.parse_run_args(svec(["python", "--help"]))?
+    assert !r3.help
+    assert r3.cmd == svec(["python", "--help"])
+
+    let r4: gfx803.runtime.RunArgs = gfx803.runtime.parse_run_args(svec(["--help"]))?
+    assert r4.help
+
+    let bad_img: bool = try {
+        let _r: gfx803.runtime.RunArgs = gfx803.runtime.parse_run_args(svec(["--image"]))?
+        false
+    } catch {
+        gfx803.util.FlagError { .. } => true,
+    }
+    assert bad_img
+
+    let bad_rf: bool = try {
+        let _r: gfx803.runtime.RunArgs = gfx803.runtime.parse_run_args(svec(["--rootfs"]))?
+        false
+    } catch {
+        gfx803.util.FlagError { .. } => true,
+    }
+    assert bad_rf
+}
+
+test "parse_verify_args" {
+    let v1: gfx803.runtime.VerifyArgs = gfx803.runtime.parse_verify_args(svec([
+        "--pytorch215",
+        "--check-r800",
+        "--json",
+        "out.json",
+    ]))?
+    assert v1.image == Option<str>.Some(gfx803.util.PYTORCH215_DOCKER_IMAGE)
+    assert v1.pass_args == svec(["--check-r800", "--json", "out.json"])
+
+    let v2: gfx803.runtime.VerifyArgs = gfx803.runtime.parse_verify_args(svec([
+        "--check-r800",
+        "--rootfs=/tmp/rf",
+        "--image",
+        "my/img:1",
+    ]))?
+    assert v2.rootfs == Option<str>.Some("/tmp/rf")
+    assert v2.image == Option<str>.Some("my/img:1")
+    assert v2.pass_args == svec(["--check-r800"])
+
+    let bad_img: bool = try {
+        let _v: gfx803.runtime.VerifyArgs = gfx803.runtime.parse_verify_args(svec(["--image="]))?
+        false
+    } catch {
+        gfx803.util.FlagError { .. } => true,
+    }
+    assert bad_img
+
+    let bad_rf: bool = try {
+        let _v: gfx803.runtime.VerifyArgs = gfx803.runtime.parse_verify_args(svec(["--rootfs"]))?
+        false
+    } catch {
+        gfx803.util.FlagError { .. } => true,
+    }
+    assert bad_rf
+}
+
+// =========================================================================
+// tune.blood tests
+// =========================================================================
+
+test "parse_tune_args" {
+    assert gfx803.tune.parse_tune_args(Vec.new())? == gfx803.tune.TuneArgs.default_args()
+
+    let q: gfx803.tune.TuneArgs = gfx803.tune.parse_tune_args(svec(["--quick", "--dtypes", "fp16", "--cu=32"]))?
+    assert q.quick
+    assert !q.exhaustive
+    assert q.dtypes == Option<str>.Some("fp16")
+    assert q.cu == Option<str>.Some("32")
+    assert gfx803.tune.build_tune_script_args(q) == svec(["--quick", "--dtypes", "fp16", "--cu", "32"])
+
+    let chk: gfx803.tune.TuneArgs = gfx803.tune.parse_tune_args(svec(["--check", "--rootfs", "/tmp/rf"]))?
+    assert chk.check
+    assert gfx803.tune.build_tune_script_args(chk) == svec(["--check", "--rootfs", "/tmp/rf"])
+
+    let exh: gfx803.tune.TuneArgs = gfx803.tune.parse_tune_args(svec(["--exhaustive"]))?
+    assert exh.exhaustive
+    assert gfx803.tune.build_tune_script_args(exh) == svec(["--exhaustive"])
+
+    let exp1: gfx803.tune.TuneArgs = gfx803.tune.parse_tune_args(svec(["--export-fdb"]))?
+    assert exp1.export_fdb
+    assert exp1.export_out == Option<str>.None
+
+    let exp2: gfx803.tune.TuneArgs = gfx803.tune.parse_tune_args(svec(["--export-fdb", "/tmp/out.fdb.txt"]))?
+    assert exp2.export_fdb
+    assert exp2.export_out == Option<str>.Some("/tmp/out.fdb.txt")
+
+    let exp3: gfx803.tune.TuneArgs = gfx803.tune.parse_tune_args(svec(["--export-fdb=/tmp/eq.fdb.txt"]))?
+    assert exp3.export_fdb
+    assert exp3.export_out == Option<str>.Some("/tmp/eq.fdb.txt")
+
+    assert gfx803.tune.parse_tune_args(svec(["--help"]))?.help
+
+    let bad_cases: Vec<Vec<str>> = Vec.new()
+    bad_cases.push(svec(["--export-fdb="]))
+    bad_cases.push(svec(["--rootfs"]))
+    bad_cases.push(svec(["--bogus"]))
+    for i in 0u64..bad_cases.len() {
+        let is_err: bool = try {
+            let _t: gfx803.tune.TuneArgs = gfx803.tune.parse_tune_args(bad_cases[i])?
+            false
+        } catch {
+            gfx803.util.FlagError { .. } => true,
+        }
+        assert is_err
+    }
+}
+
+test "discover_ufdb_and_export_args" {
+    provide { std.sys.MemFs } {
+        let dir: str = "/miopen_test"
+        std.sys.Fs.make_dir_all(dir)?
+        write_str("${dir}/gfx803_32.HIP.ufdb.txt", "k=s:1.0,0,alg\n")?
+        write_str("${dir}/gfx803_36.HIP.ufdb.txt", "k=s:1.0,0,alg\n")?
+        write_str("${dir}/other.txt", "ignore\n")?
+
+        let inputs: Vec<str> = gfx803.tune.discover_ufdb_files_in(dir)
+        assert inputs.len() == 2u64
+        assert inputs[0u64].ends_with("gfx803_32.HIP.ufdb.txt")
+
+        let default_out: str = gfx803.tune.derive_default_fdb_output(dir, inputs)
+        assert default_out.ends_with("gfx803_32.HIP.fdb.txt")
+
+        let args: Vec<str> = gfx803.tune.build_export_fdb_args(
+            "/repo/rocm/miopen-db/ufdb_to_fdb.py",
+            inputs,
+            default_out,
+        )
+        assert args[0u64] == "/repo/rocm/miopen-db/ufdb_to_fdb.py"
+        assert args[args.len() - 2u64] == "-o"
+        assert args[args.len() - 1u64] == default_out
+    }
+}
+
+// =========================================================================
+// info.blood tests
+// =========================================================================
+
+test "parse_info_args" {
+    let parsed: gfx803.info.InfoArgs = gfx803.info.parse_info_args(svec(["--rootfs", "/home/u/rocm10/rootfs-pr13"]))?
+    assert parsed.rootfs == Option<str>.Some("/home/u/rocm10/rootfs-pr13")
+    assert parsed.image == Option<str>.None
+    assert !parsed.help
+
+    let eq: gfx803.info.InfoArgs = gfx803.info.parse_info_args(svec(["--rootfs=/tmp/r", "--image", "my/rocm:v1"]))?
+    assert eq.rootfs == Option<str>.Some("/tmp/r")
+    assert eq.image == Option<str>.Some("my/rocm:v1")
+
+    let pt: gfx803.info.InfoArgs = gfx803.info.parse_info_args(svec(["--pytorch215"]))?
+    assert pt.image == Option<str>.Some(gfx803.util.PYTORCH215_DOCKER_IMAGE)
+
+    let bad_cases: Vec<Vec<str>> = Vec.new()
+    bad_cases.push(svec(["--rootfs"]))
+    bad_cases.push(svec(["--image"]))
+    bad_cases.push(svec(["--bogus"]))
+    for i in 0u64..bad_cases.len() {
+        let is_err: bool = try {
+            let _a: gfx803.info.InfoArgs = gfx803.info.parse_info_args(bad_cases[i])?
+            false
+        } catch {
+            gfx803.util.FlagError { .. } => true,
+        }
+        assert is_err
+    }
+}
+
+test "parse_and_format_info" {
+    let raw: str = "GFX803_INFO:device=AMD Radeon RX 570 Series\nGFX803_INFO:torch=2.14.0+gitd70fd61\nGFX803_INFO:hip=7.16.26385\nGFX803_INFO:triton=3.8.0+git675c5987\nGFX803_INFO:onnxruntime=1.29.0+gfx803\nGFX803_INFO:vllm=0.29.0+gfx803\nGFX803_INFO:gfx803_ops=0.1.0 (loaded)\nGFX803_INFO:r800_addrlib=enabled (imageSupport=1, /opt/rocr-r800/lib)\n"
+    let rt: gfx803.info.RuntimeInfo = gfx803.info.parse_info_output(raw)
+    assert rt.device_name == Option<str>.Some("AMD Radeon RX 570 Series")
+    assert rt.torch == "2.14.0+gitd70fd61"
+    assert rt.vllm == "0.29.0+gfx803"
+    assert rt.r800_addrlib.contains("imageSupport=1")
+
+    let summary: str = gfx803.info.format_info_summary(
+        gfx803.info.InfoHostSummary {
+            host_os: "Ubuntu 26.04.1 LTS",
+            kernel: "7.0.0-44-generic",
+            gpu_summary: "AMD Radeon RX 570 Series (polaris10, gfx803, 128 SIMDs)",
+            vram_summary: "8192 MiB total (500 MiB used, 7692 MiB free, card0)",
+            runtime_location: "/home/u/rocm10/rootfs-pr13",
+        },
+        Option<gfx803.info.RuntimeInfo>.Some(rt),
+    )
+    assert summary.contains("gfx803 info v0.5.0")
+    assert summary.contains("ONNX Runtime  : 1.29.0+gfx803")
+    assert summary.contains("r800 addrlib  : enabled (imageSupport=1")
+
+    let offline: str = gfx803.info.format_info_summary(
+        gfx803.info.InfoHostSummary {
+            host_os: "Ubuntu 26.04.1 LTS",
+            kernel: "7.0.0-44-generic",
+            gpu_summary: "polaris10",
+            vram_summary: "8192 MiB",
+            runtime_location: "/tmp/none",
+        },
+        Option<gfx803.info.RuntimeInfo>.None,
+    )
+    assert offline.contains("ROCm 10.1     : unavailable")
+}
+
+// =========================================================================
+// bench.blood tests
+// =========================================================================
+
+test "parse_bench_args_valid" {
+    let parsed: gfx803.bench.BenchArgs = gfx803.bench.parse_bench_args(svec(["--rootfs", "/tmp/rf", "--json"]))?
+    assert parsed == gfx803.bench.BenchArgs {
+        rootfs: Option<str>.Some("/tmp/rf"),
+        image: Option<str>.None,
+        as_json: true,
+        help: false,
+    }
+
+    let eq: gfx803.bench.BenchArgs = gfx803.bench.parse_bench_args(svec(["--rootfs=/opt/rf", "--pytorch215"]))?
+    assert eq.rootfs == Option<str>.Some("/opt/rf")
+    assert eq.image == Option<str>.Some(gfx803.util.PYTORCH215_DOCKER_IMAGE)
+    assert !eq.as_json
+
+    let img: gfx803.bench.BenchArgs = gfx803.bench.parse_bench_args(svec(["--image=custom/img:dev"]))?
+    assert img.image == Option<str>.Some("custom/img:dev")
+
+    let help: gfx803.bench.BenchArgs = gfx803.bench.parse_bench_args(svec(["--help"]))?
+    assert help.help
+}
+
+test "parse_bench_args_errors" {
+    let bad_cases: Vec<Vec<str>> = Vec.new()
+    bad_cases.push(svec(["--rootfs"]))
+    bad_cases.push(svec(["--rootfs="]))
+    bad_cases.push(svec(["--image"]))
+    bad_cases.push(svec(["--image="]))
+    bad_cases.push(svec(["--unknown"]))
+    for i in 0u64..bad_cases.len() {
+        let is_err: bool = try {
+            let _a: gfx803.bench.BenchArgs = gfx803.bench.parse_bench_args(bad_cases[i])?
+            false
+        } catch {
+            gfx803.util.FlagError { .. } => true,
+        }
+        assert is_err
+    }
+}
+
+test "parse_bench_v2_output_and_formatting" {
+    let raw: str = "some stray warning line\nGFX803_BENCH:device=AMD Radeon RX 570 Series\nGFX803_BENCH:torch=2.14.0+gitd70fd61\nGFX803_BENCH:hip=7.16.26385\nGFX803_BENCH:fp16_tflops=4.2100\nGFX803_BENCH:fp16_ms=4.0800\nGFX803_BENCH:fp32_tflops=3.9500\nGFX803_BENCH:fp32_ms=4.3500\nGFX803_BENCH:gemv_ms=0.1830\nGFX803_BENCH:gemv_gbs=183.4000\nGFX803_BENCH:splitk_tflops=3.3000\nGFX803_BENCH:splitk_ms=0.3250\nGFX803_BENCH:flash_attn_ms=11.2000\nGFX803_BENCH:flash_attn_peak_mib=16.00\nGFX803_BENCH:flash_attn_tflops=1.5300\nGFX803_BENCH:h2d_gbs=10.2500\nGFX803_BENCH:h2d_ms=1.6400\nGFX803_BENCH:d2h_gbs=1.6100\nGFX803_BENCH:d2h_ms=10.4100\nGFX803_BENCH:topk_us=67.42\nGFX803_BENCH:topk_ok=true\n"
+    let res: gfx803.bench.BenchResult = gfx803.bench.parse_bench_output(raw)?
+    assert res.device == "AMD Radeon RX 570 Series"
+    assert res.topk_ok
+    assert abs_f64(res.fp16_tflops - 4.21) < 0.000001
+    assert res.gemv_1x4096_fp16 == Option<gfx803.bench.GemvBench>.Some(gfx803.bench.GemvBench {
+        ms: 0.183,
+        gb_per_s: 183.4,
+    })
+    assert res.splitk_256x256x8192_fp16 == Option<gfx803.bench.SplitKBench>.Some(gfx803.bench.SplitKBench {
+        tflops: 3.3,
+        latency_ms: 0.325,
+    })
+    assert res.flash_attn_4096_causal_fp16 == Option<gfx803.bench.FlashAttnBench>.Some(gfx803.bench.FlashAttnBench {
+        latency_ms: 11.2,
+        peak_mib: 16.0,
+        tflops: 1.53,
+    })
+
+    let json: str = gfx803.bench.format_bench_json(res, "Ubuntu 26.04.1 LTS", "7.0.0-44-generic")
+    assert json.contains("\"schema\": \"minpeter/rocm-gfx803/cli-bench-v2\"")
+    assert json.contains("\"cli_version\": \"0.5.0\"")
+    assert json.contains("\"hgemm_2048_fp16\": { \"tflops\": 4.21, \"latency_ms\": 4.08 }")
+    assert json.contains("\"gemv_1x4096_fp16\": { \"ms\": 0.183, \"gb_per_s\": 183.40 }")
+    assert json.contains("\"splitk_256x256x8192_fp16\": { \"tflops\": 3.30, \"latency_ms\": 0.325 }")
+    assert json.contains("\"flash_attn_4096_causal_fp16\": { \"latency_ms\": 11.20, \"peak_mib\": 16.0, \"tflops\": 1.53 }")
+    assert json.contains("\"topk_2x4_k2\": { \"latency_us\": 67.4, \"correct\": true }")
+
+    let table: str = gfx803.bench.format_bench_table(res, "7.0.0-44-generic")
+    assert table.contains("FP16 HGEMM (2048^3)")
+    assert table.contains("FP16 GEMV (1x4096 -> 4096)")
+    assert table.contains("183.40 GB/s")
+    assert table.contains("FP16 Split-K (256x256x8192)")
+    assert table.contains("3.30 TFLOPS")
+    assert table.contains("FP16 FlashAttn (L=4096 causal)")
+    assert table.contains("1.53 TF | 16.0 MiB")
+    assert table.contains("torch.topk ([2, 4] k=2)")
+    assert table.contains("PASS")
+}
+
+test "parse_bench_output_missing_field" {
+    let incomplete: str = "GFX803_BENCH:device=RX570\n"
+    let is_err: bool = try {
+        let _r: gfx803.bench.BenchResult = gfx803.bench.parse_bench_output(incomplete)?
+        false
+    } catch {
+        gfx803.bench.BenchParseError { .. } => true,
+    }
+    assert is_err
+}
+
+// =========================================================================
+// report.blood tests
+// =========================================================================
+
+test "parse_report_args" {
+    let p1: gfx803.report.ReportArgs = gfx803.report.parse_report_args(svec(["--rootfs", "/tmp/rf"]))?
+    assert p1.rootfs == Option<str>.Some("/tmp/rf")
+    assert p1.image == Option<str>.None
+    assert !p1.help
+
+    let p2: gfx803.report.ReportArgs = gfx803.report.parse_report_args(svec(["--pytorch215"]))?
+    assert p2.image == Option<str>.Some(gfx803.util.PYTORCH215_DOCKER_IMAGE)
+
+    let p3: gfx803.report.ReportArgs = gfx803.report.parse_report_args(svec(["--image", gfx803.util.DEFAULT_DOCKER_IMAGE]))?
+    assert p3.image == Option<str>.Some(gfx803.util.DEFAULT_DOCKER_IMAGE)
+
+    let p4: gfx803.report.ReportArgs = gfx803.report.parse_report_args(svec(["--help"]))?
+    assert p4.help
+
+    let bad_cases: Vec<Vec<str>> = Vec.new()
+    bad_cases.push(svec(["--image"]))
+    bad_cases.push(svec(["--rootfs="]))
+    bad_cases.push(svec(["--nope"]))
+    for i in 0u64..bad_cases.len() {
+        let is_err: bool = try {
+            let _a: gfx803.report.ReportArgs = gfx803.report.parse_report_args(bad_cases[i])?
+            false
+        } catch {
+            gfx803.util.FlagError { .. } => true,
+        }
+        assert is_err
+    }
+}
+
+test "format_hardware_report_markdown_complete_and_offline" {
+    let rt: gfx803.info.RuntimeInfo = gfx803.info.RuntimeInfo {
+        device_name: Option<str>.Some("AMD Radeon RX 570 Series"),
+        torch: "2.14.0+gitd70fd61",
+        hip: "7.16.26385",
+        triton: "3.8.0",
+        onnxruntime: "1.29.0+gfx803",
+        vllm: "0.29.0+gfx803",
+        gfx803_ops: "0.1.0 (loaded)",
+        r800_addrlib: "enabled (imageSupport=1, /opt/rocr-r800/lib)",
+    }
+    let bench_ok: gfx803.bench.BenchResult = gfx803.bench.BenchResult {
+        device: "AMD Radeon RX 570 Series",
+        torch_version: "2.14.0+gitd70fd61",
+        hip_version: "7.16.26385",
+        fp16_tflops: 4.21,
+        fp16_ms: 4.08,
+        fp32_tflops: 3.95,
+        fp32_ms: 4.35,
+        gemv_1x4096_fp16: Option<gfx803.bench.GemvBench>.Some(gfx803.bench.GemvBench {
+            ms: 0.183,
+            gb_per_s: 183.4,
+        }),
+        splitk_256x256x8192_fp16: Option<gfx803.bench.SplitKBench>.Some(gfx803.bench.SplitKBench {
+            tflops: 3.30,
+            latency_ms: 0.325,
+        }),
+        flash_attn_4096_causal_fp16: Option<gfx803.bench.FlashAttnBench>.Some(gfx803.bench.FlashAttnBench {
+            latency_ms: 11.20,
+            peak_mib: 16.0,
+            tflops: 1.53,
+        }),
+        h2d_gbs: 8.30,
+        h2d_ms: 2.02,
+        d2h_gbs: 1.68,
+        d2h_ms: 9.99,
+        topk_us: 64.4,
+        topk_ok: true,
+    }
+    let data: gfx803.report.HardwareReportData = gfx803.report.HardwareReportData {
+        os: "Ubuntu 26.04.1 LTS",
+        kernel: "7.0.0-44-generic",
+        gpu: "AMD Radeon RX 570 Series (polaris10, gfx803, 128 SIMDs)",
+        vram: "8192 MiB total (506 MiB used, 7686 MiB free, card0)",
+        pcie_atomics: "32-bit & 64-bit enabled (flags=1)",
+        mclk: "max 1750 MHz, active 300 MHz (<= 1750 MHz)",
+        aspm: "[default]",
+        doctor_summary: "7 passed, 0 warnings, 0 failed",
+        runtime: "/home/minpeter/rocm10/rootfs",
+        runtime_info: Option<gfx803.info.RuntimeInfo>.Some(rt),
+        bench: Option<gfx803.bench.BenchResult>.Some(bench_ok),
+    }
+
+    let md: str = gfx803.report.format_hardware_report(data)
+    assert md.starts_with("### AMD Polaris (gfx803) Hardware Verification Report")
+    assert md.contains("gfx803 report v0.5.0")
+    assert md.contains("| FP16 HGEMM (`2048^3`) | 4.21 TFLOPS | 4.08 ms |")
+    assert md.contains("| FP16 GEMV (`1x4096 -> 4096`) | 183.40 GB/s | 0.183 ms |")
+    assert md.contains("| FP16 Split-K (`256x256x8192`) | 3.30 TFLOPS | 0.325 ms |")
+    assert md.contains("| FP16 FlashAttn (`L=4096` causal) | 1.53 TFLOPS (16.0 MiB) | 11.20 ms |")
+    assert md.contains("| `torch.topk` (`[2, 4] k=2`) | PASS | 64.4 us |")
+    assert md.ends_with("Submit at: ${gfx803.util.HARDWARE_REPORT_ISSUE_URL}")
+
+    let bench_fail: gfx803.bench.BenchResult = gfx803.bench.BenchResult {
+        device: "AMD Radeon RX 570 Series",
+        torch_version: "2.14.0+gitd70fd61",
+        hip_version: "7.16.26385",
+        fp16_tflops: 4.21,
+        fp16_ms: 4.08,
+        fp32_tflops: 3.95,
+        fp32_ms: 4.35,
+        gemv_1x4096_fp16: Option<gfx803.bench.GemvBench>.None,
+        splitk_256x256x8192_fp16: Option<gfx803.bench.SplitKBench>.None,
+        flash_attn_4096_causal_fp16: Option<gfx803.bench.FlashAttnBench>.None,
+        h2d_gbs: 8.30,
+        h2d_ms: 2.02,
+        d2h_gbs: 1.68,
+        d2h_ms: 9.99,
+        topk_us: 64.4,
+        topk_ok: false,
+    }
+    let fail_data: gfx803.report.HardwareReportData = gfx803.report.HardwareReportData {
+        os: "Ubuntu 26.04.1 LTS",
+        kernel: "7.0.0-44-generic",
+        gpu: "AMD Radeon RX 570 Series (polaris10, gfx803, 128 SIMDs)",
+        vram: "8192 MiB total (506 MiB used, 7686 MiB free, card0)",
+        pcie_atomics: "32-bit & 64-bit enabled (flags=1)",
+        mclk: "max 1750 MHz, active 300 MHz (<= 1750 MHz)",
+        aspm: "[default]",
+        doctor_summary: "7 passed, 0 warnings, 0 failed",
+        runtime: "/home/minpeter/rocm10/rootfs",
+        runtime_info: Option<gfx803.info.RuntimeInfo>.None,
+        bench: Option<gfx803.bench.BenchResult>.Some(bench_fail),
+    }
+    let md_fail: str = gfx803.report.format_hardware_report(fail_data)
+    assert md_fail.contains("| `torch.topk` (`[2, 4] k=2`) | FAIL | 64.4 us |")
+
+    let offline_data: gfx803.report.HardwareReportData = gfx803.report.HardwareReportData {
+        os: "Ubuntu 26.04.1 LTS",
+        kernel: "7.0.0-44-generic",
+        gpu: "AMD Radeon RX 570 Series (polaris10, gfx803, 128 SIMDs)",
+        vram: "8192 MiB total (506 MiB used, 7686 MiB free, card0)",
+        pcie_atomics: "32-bit & 64-bit enabled (flags=1)",
+        mclk: "max 1750 MHz, active 300 MHz (<= 1750 MHz)",
+        aspm: "[default]",
+        doctor_summary: "7 passed, 0 warnings, 0 failed",
+        runtime: "/home/minpeter/rocm10/rootfs",
+        runtime_info: Option<gfx803.info.RuntimeInfo>.None,
+        bench: Option<gfx803.bench.BenchResult>.None,
+    }
+    let md_off: str = gfx803.report.format_hardware_report(offline_data)
+    assert md_off.contains("| PyTorch | `unavailable` |")
+    assert md_off.contains("Live benchmark unavailable")
+}

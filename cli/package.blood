@@ -1,0 +1,5 @@
+Package {
+    name: "gfx803"
+    version: "0.5.0"
+    entry: "gfx803.main"
+}

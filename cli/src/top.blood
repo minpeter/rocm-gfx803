@@ -1,0 +1,468 @@
+namespace gfx803.top
+
+pub const DEFAULT_TOP_INTERVAL_MS: u64 = 1000u64
+pub const MIN_TOP_INTERVAL_MS: u64 = 50u64
+
+@derive(std.Eq, std.Show)
+pub struct TopArgs {
+    pub once: bool,
+    pub interval_ms: u64,
+    pub as_json: bool,
+    pub card: Option<str>,
+    pub help: bool,
+}
+
+pub fn TopArgs.default_args() -> TopArgs {
+    TopArgs {
+        once: false,
+        interval_ms: DEFAULT_TOP_INTERVAL_MS,
+        as_json: false,
+        card: Option<str>.None,
+        help: false,
+    }
+}
+
+pub fn parse_top_args(args: Vec<str>) -> TopArgs fails { gfx803.util.FlagError } {
+    let parsed: TopArgs = TopArgs.default_args()
+    let i: u64 = 0u64
+    while i < args.len() {
+        let arg: str = args[i]
+        if arg == "--once" {
+            parsed.once = true
+            i = i + 1u64
+        } else if arg == "--json" {
+            parsed.as_json = true
+            i = i + 1u64
+        } else if arg == "--interval-ms" {
+            if i + 1u64 >= args.len() {
+                fail gfx803.util.FlagError { message: "--interval-ms requires a positive integer (ms)" }
+            }
+            let raw: str = args[i + 1u64]
+            let .Some(val) = gfx803.util.parse_u64_opt(raw) else {
+                fail gfx803.util.FlagError { message: "invalid --interval-ms value: '${raw}'" }
+            }
+            if val < MIN_TOP_INTERVAL_MS {
+                fail gfx803.util.FlagError {
+                    message: "--interval-ms must be at least ${gfx803.util.u64_to_str(MIN_TOP_INTERVAL_MS)} ms",
+                }
+            }
+            parsed.interval_ms = val
+            i = i + 2u64
+        } else if gfx803.util.strip_prefix(arg, "--interval-ms=") is .Some(raw) {
+            let .Some(val) = gfx803.util.parse_u64_opt(raw) else {
+                fail gfx803.util.FlagError { message: "invalid --interval-ms value: '${raw}'" }
+            }
+            if val < MIN_TOP_INTERVAL_MS {
+                fail gfx803.util.FlagError {
+                    message: "--interval-ms must be at least ${gfx803.util.u64_to_str(MIN_TOP_INTERVAL_MS)} ms",
+                }
+            }
+            parsed.interval_ms = val
+            i = i + 1u64
+        } else if arg == "--card" {
+            if i + 1u64 >= args.len() {
+                fail gfx803.util.FlagError { message: "--card requires a DRM card name (e.g. card0)" }
+            }
+            let val: str = args[i + 1u64]
+            if val.is_empty() {
+                fail gfx803.util.FlagError { message: "--card requires a non-empty card name" }
+            }
+            parsed.card = Option<str>.Some(val.clone())
+            i = i + 2u64
+        } else if gfx803.util.strip_prefix(arg, "--card=") is .Some(val) {
+            if val.is_empty() {
+                fail gfx803.util.FlagError { message: "--card= requires a non-empty card name" }
+            }
+            parsed.card = Option<str>.Some(val)
+            i = i + 1u64
+        } else if arg == "-h" || arg == "--help" {
+            parsed.help = true
+            return parsed
+        } else {
+            fail gfx803.util.FlagError { message: "unknown argument: ${arg}" }
+        }
+    }
+    parsed
+}
+
+pub struct TopSnapshot {
+    pub timestamp_unix_s: u64,
+    pub cards: Vec<gfx803.sysfs.CardTelemetry>,
+    pub kernel_health: gfx803.sysfs.KernelFaultStatus,
+}
+
+pub fn format_vram_bar(used_mib: u64, total_mib: u64, width: u64) -> str {
+    if width == 0u64 {
+        return ""
+    }
+    let filled: u64 = if total_mib == 0u64 {
+        0u64
+    } else {
+        let clamped_used: u64 = if used_mib < total_mib { used_mib } else { total_mib }
+        let ratio: f64 = clamped_used.to_f64() / total_mib.to_f64()
+        let raw: u64 = (ratio * width.to_f64() + 0.5).to_u64()
+        if raw > width { width } else { raw }
+    }
+    let empty: u64 = if width >= filled { width - filled } else { 0u64 }
+    "[${gfx803.util.repeat_str("#", filled)}${gfx803.util.repeat_str("-", empty)}]"
+}
+
+priv fn format_clock_short(info: gfx803.sysfs.DpmClockInfo, smc_skipped: bool) -> str {
+    match info.active_mhz {
+        .Some(a) => match info.max_mhz {
+            .Some(m) => "${gfx803.util.u32_to_str(a)} / ${gfx803.util.u32_to_str(m)} MHz",
+            .None => "${gfx803.util.u32_to_str(a)} MHz",
+        },
+        .None => match info.max_mhz {
+            .Some(m) => "? / ${gfx803.util.u32_to_str(m)} MHz",
+            .None => if smc_skipped { "unavailable (SMC fault)" } else { "n/a" },
+        },
+    }
+}
+
+pub fn format_top_text(snap: TopSnapshot) -> str {
+    let any_devcoredump: bool = false
+    for i in 0u64..snap.cards.len() {
+        if snap.cards[i].devcoredump {
+            any_devcoredump = true
+        }
+    }
+    let health_label: str = if snap.kernel_health.has_any_fault() || any_devcoredump {
+        if any_devcoredump && !snap.kernel_health.has_any_fault() {
+            "DEVCOREDUMP"
+        } else {
+            snap.kernel_health.summary_label()
+        }
+    } else {
+        "OK"
+    }
+
+    let out: std.text.Builder = std.text.Builder.with_capacity(512u64)
+    out.push_str("=== gfx803 top v")
+    out.push_str(gfx803.util.CLI_VERSION)
+    out.push_str(" | amdgpu health: ")
+    out.push_str(health_label)
+    out.push_str(" ===\n")
+
+    if snap.cards.is_empty() {
+        out.push_str("No AMD (0x1002) DRM cards detected under /sys/class/drm/.\n")
+    } else {
+        for i in 0u64..snap.cards.len() {
+            let c: gfx803.sysfs.CardTelemetry = snap.cards[i]
+            let slot_str: str = match c.pci_slot {
+                .Some(s) => " @ ${s}",
+                .None => "",
+            }
+            out.push_str("\n[")
+            out.push_str(c.card)
+            out.push_str("] ")
+            out.push_str(c.gpu_name)
+            out.push_str(" (PCI ")
+            out.push_str(c.pci_id)
+            out.push_str(slot_str)
+            out.push_str(")\n")
+
+            let vram_line: str = "unavailable"
+            if c.vram_used_mib is .Some(u) {
+                if c.vram_total_mib is .Some(t) {
+                    if c.vram_free_mib is .Some(f) {
+                        if c.vram_used_pct is .Some(pct) {
+                            let bar: str = format_vram_bar(u, t, 24u64)
+                            vram_line = "${bar} ${gfx803.util.u64_to_str(u)} / ${gfx803.util.u64_to_str(t)} MiB (${gfx803.util.fmt_f64_fixed(pct, 1u64)}% used, ${gfx803.util.u64_to_str(f)} MiB free)"
+                        }
+                    }
+                }
+            }
+
+            let busy_str: str = match c.gpu_busy_percent {
+                .Some(b) => "${gfx803.util.u32_to_str(b)}%",
+                .None => if c.smc_reads_skipped { "unavailable (SMC fault)" } else { "n/a" },
+            }
+            let dpm_str: str = match c.dpm_level {
+                .Some(lvl) => lvl,
+                .None => if c.smc_reads_skipped { "unavailable (SMC fault)" } else { "n/a" },
+            }
+            let temp_str: str = match c.temp_c {
+                .Some(t) => "${gfx803.util.fmt_f64_fixed(t, 1u64)} C",
+                .None => if c.smc_reads_skipped { "n/a (SMC fault)" } else { "n/a" },
+            }
+            let fan_str: str = match c.fan_rpm {
+                .Some(r) => "${gfx803.util.u32_to_str(r)} RPM",
+                .None => "n/a",
+            }
+            let power_str: str = match c.power_w {
+                .Some(w) => "${gfx803.util.fmt_f64_fixed(w, 1u64)} W",
+                .None => "n/a",
+            }
+
+            out.push_str("  VRAM        : ")
+            out.push_str(vram_line)
+            out.push_str("\n")
+            out.push_str("  GPU Busy    : ")
+            out.push_str(gfx803.util.pad_right(busy_str, 24u64))
+            out.push_str(" DPM Level : ")
+            out.push_str(dpm_str)
+            out.push_str("\n")
+            out.push_str("  SCLK        : ")
+            out.push_str(gfx803.util.pad_right(format_clock_short(c.sclk, c.smc_reads_skipped), 24u64))
+            out.push_str(" MCLK      : ")
+            out.push_str(format_clock_short(c.mclk, c.smc_reads_skipped))
+            out.push_str("\n")
+            out.push_str("  Temp / Fan  : ")
+            out.push_str(gfx803.util.pad_right(temp_str, 12u64))
+            out.push_str(" / ")
+            out.push_str(gfx803.util.pad_right(fan_str, 9u64))
+            out.push_str(" Power     : ")
+            out.push_str(power_str)
+            out.push_str("\n")
+            if c.devcoredump {
+                out.push_str("  Devcoredump : PRESENT (/sys/class/drm/<card>/device/devcoredump/data)\n")
+            }
+        }
+    }
+
+    if snap.kernel_health.has_any_fault() {
+        out.push_str("\n[WARN] amdgpu fault/BACO signals detected (smc_fault=")
+        out.push_bool(snap.kernel_health.smc_fault)
+        out.push_str(", ib_test_failed=")
+        out.push_bool(snap.kernel_health.ib_test_failed)
+        out.push_str(", vm_fault=")
+        out.push_bool(snap.kernel_health.vm_fault)
+        out.push_str(", baco_reset=")
+        out.push_bool(snap.kernel_health.baco_reset)
+        out.push_str(", matches=")
+        out.push_u64(snap.kernel_health.total_fault_lines)
+        out.push_str("):\n")
+        for i in 0u64..snap.kernel_health.recent_faults.len() {
+            out.push_str("  - ")
+            out.push_str(snap.kernel_health.recent_faults[i])
+            out.push_str("\n")
+        }
+    }
+
+    out.finish()
+}
+
+pub fn format_top_json(snap: TopSnapshot) -> str {
+    let any_devcoredump: bool = false
+    for i in 0u64..snap.cards.len() {
+        if snap.cards[i].devcoredump {
+            any_devcoredump = true
+        }
+    }
+    let health_status: str = if snap.kernel_health.has_any_fault() || any_devcoredump {
+        if any_devcoredump && !snap.kernel_health.has_any_fault() {
+            "devcoredump"
+        } else {
+            "fault"
+        }
+    } else {
+        "ok"
+    }
+
+    let out: std.text.Builder = std.text.Builder.with_capacity(1024u64)
+    out.push_str("{\n")
+    out.push_str("  \"schema\": \"minpeter/rocm-gfx803/cli-top-v1\",\n")
+    out.push_str("  \"cli_version\": \"")
+    out.push_str(gfx803.util.CLI_VERSION)
+    out.push_str("\",\n")
+    out.push_str("  \"timestamp_unix_s\": ")
+    out.push_u64(snap.timestamp_unix_s)
+    out.push_str(",\n")
+    out.push_str("  \"amdgpu_health\": {\n")
+    out.push_str("    \"status\": \"")
+    out.push_str(health_status)
+    out.push_str("\",\n")
+    out.push_str("    \"label\": \"")
+    out.push_str(snap.kernel_health.summary_label())
+    out.push_str("\",\n")
+    out.push_str("    \"smc_fault\": ")
+    out.push_bool(snap.kernel_health.smc_fault)
+    out.push_str(",\n")
+    out.push_str("    \"ib_test_failed\": ")
+    out.push_bool(snap.kernel_health.ib_test_failed)
+    out.push_str(",\n")
+    out.push_str("    \"vm_fault\": ")
+    out.push_bool(snap.kernel_health.vm_fault)
+    out.push_str(",\n")
+    out.push_str("    \"baco_reset\": ")
+    out.push_bool(snap.kernel_health.baco_reset)
+    out.push_str(",\n")
+    out.push_str("    \"devcoredump\": ")
+    out.push_bool(any_devcoredump)
+    out.push_str(",\n")
+    out.push_str("    \"recent_fault_count\": ")
+    out.push_u64(snap.kernel_health.total_fault_lines)
+    out.push_str(",\n")
+    out.push_str("    \"recent_faults\": [")
+    for i in 0u64..snap.kernel_health.recent_faults.len() {
+        out.push_str("\"")
+        out.push_str(gfx803.util.json_escape(snap.kernel_health.recent_faults[i]))
+        out.push_str("\"")
+        if i + 1u64 < snap.kernel_health.recent_faults.len() {
+            out.push_str(", ")
+        }
+    }
+    out.push_str("]\n  },\n  \"cards\": [")
+    if snap.cards.is_empty() {
+        out.push_str("]\n}")
+        return out.finish()
+    }
+    out.push_str("\n")
+    for i in 0u64..snap.cards.len() {
+        let c: gfx803.sysfs.CardTelemetry = snap.cards[i]
+        out.push_str("    {\n")
+        out.push_str("      \"card\": \"")
+        out.push_str(gfx803.util.json_escape(c.card))
+        out.push_str("\",\n")
+        out.push_str("      \"gpu_name\": \"")
+        out.push_str(gfx803.util.json_escape(c.gpu_name))
+        out.push_str("\",\n")
+        out.push_str("      \"pci_id\": \"")
+        out.push_str(gfx803.util.json_escape(c.pci_id))
+        out.push_str("\",\n")
+        out.push_str("      \"pci_slot\": ")
+        out.push_str(gfx803.util.opt_str_json(c.pci_slot))
+        out.push_str(",\n")
+        out.push_str("      \"vram\": { \"used_mib\": ")
+        out.push_str(gfx803.util.opt_u64_json(c.vram_used_mib))
+        out.push_str(", \"total_mib\": ")
+        out.push_str(gfx803.util.opt_u64_json(c.vram_total_mib))
+        out.push_str(", \"free_mib\": ")
+        out.push_str(gfx803.util.opt_u64_json(c.vram_free_mib))
+        out.push_str(", \"used_percent\": ")
+        out.push_str(gfx803.util.opt_f64_json(c.vram_used_pct, 1u64))
+        out.push_str(" },\n")
+        out.push_str("      \"gpu_busy_percent\": ")
+        out.push_str(gfx803.util.opt_u32_json(c.gpu_busy_percent))
+        out.push_str(",\n")
+        out.push_str("      \"dpm_level\": ")
+        out.push_str(gfx803.util.opt_str_json(c.dpm_level))
+        out.push_str(",\n")
+        out.push_str("      \"sclk\": { \"active_mhz\": ")
+        out.push_str(gfx803.util.opt_u32_json(c.sclk.active_mhz))
+        out.push_str(", \"max_mhz\": ")
+        out.push_str(gfx803.util.opt_u32_json(c.sclk.max_mhz))
+        out.push_str(" },\n")
+        out.push_str("      \"mclk\": { \"active_mhz\": ")
+        out.push_str(gfx803.util.opt_u32_json(c.mclk.active_mhz))
+        out.push_str(", \"max_mhz\": ")
+        out.push_str(gfx803.util.opt_u32_json(c.mclk.max_mhz))
+        out.push_str(" },\n")
+        out.push_str("      \"temp_c\": ")
+        out.push_str(gfx803.util.opt_f64_json(c.temp_c, 1u64))
+        out.push_str(",\n")
+        out.push_str("      \"fan_rpm\": ")
+        out.push_str(gfx803.util.opt_u32_json(c.fan_rpm))
+        out.push_str(",\n")
+        out.push_str("      \"power_w\": ")
+        out.push_str(gfx803.util.opt_f64_json(c.power_w, 1u64))
+        out.push_str(",\n")
+        out.push_str("      \"devcoredump\": ")
+        out.push_bool(c.devcoredump)
+        out.push_str(",\n")
+        out.push_str("      \"smc_reads_skipped\": ")
+        out.push_bool(c.smc_reads_skipped)
+        out.push_str("\n    }")
+        if i + 1u64 < snap.cards.len() {
+            out.push_str(",")
+        }
+        out.push_str("\n")
+    }
+    out.push_str("  ]\n}")
+    out.finish()
+}
+
+priv fn collect_top_snapshot(card_filter: Option<str>) -> TopSnapshot needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let wall_ns: i64 = std.sys.Clock.wall().ns
+    let timestamp_unix_s: u64 = if wall_ns > 0i64 { (wall_ns / 1000000000i64).to_u64() } else { 0u64 }
+
+    // Check kernel health FIRST so we avoid poking SMC mailbox sysfs files if the GPU SMC is wedged.
+    let kernel_health: gfx803.sysfs.KernelFaultStatus = gfx803.sysfs.probe_kernel_amdgpu_faults()
+    let skip_smc: bool = kernel_health.smc_fault
+
+    let kfd_nodes: Vec<gfx803.sysfs.KfdGpuNode> = gfx803.sysfs.discover_kfd_gpu_nodes()
+    let all_drm: Vec<gfx803.sysfs.DrmCardEntry> = gfx803.sysfs.find_amd_drm_cards()
+    let drm_cards: Vec<gfx803.sysfs.DrmCardEntry> = Vec.new()
+    for i in 0u64..all_drm.len() {
+        let keep: bool = match card_filter {
+            .Some(wanted) => all_drm[i].card == wanted,
+            .None => true,
+        }
+        if keep {
+            drm_cards.push(gfx803.sysfs.DrmCardEntry {
+                card: all_drm[i].card.clone(),
+                dev_path: all_drm[i].dev_path.clone(),
+            })
+        }
+    }
+
+    let cards: Vec<gfx803.sysfs.CardTelemetry> = Vec.new()
+    for idx in 0u64..drm_cards.len() {
+        let kfd_name: Option<str> = if idx < kfd_nodes.len() {
+            Option<str>.Some(kfd_nodes[idx].marketing_name.clone())
+        } else {
+            Option<str>.None
+        }
+        cards.push(gfx803.sysfs.read_card_telemetry(
+            drm_cards[idx].card,
+            drm_cards[idx].dev_path,
+            kfd_name,
+            skip_smc,
+        ))
+    }
+
+    TopSnapshot {
+        timestamp_unix_s,
+        cards,
+        kernel_health,
+    }
+}
+
+pub fn run_subcommand_top(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let parsed: TopArgs = try {
+        parse_top_args(args)?
+    } catch {
+        gfx803.util.FlagError { message } => {
+            gfx803.util.eprintln_str("gfx803 top: ${message}\nUsage: gfx803 top [--once] [--interval-ms N] [--card cardN] [--json]")
+            return 2u8
+        },
+    }
+    if parsed.help {
+        gfx803.util.println_stdout("Usage: gfx803 top [--once] [--interval-ms N] [--card cardN] [--json]")
+        gfx803.util.println_stdout("Zero-dependency real-time Polaris GPU monitor via Linux sysfs & hwmon (no rocm-smi or /dev/kfd ioctl).")
+        gfx803.util.println_stdout("Options:")
+        gfx803.util.println_stdout("  --once             Print one snapshot and exit 0")
+        gfx803.util.println_stdout("  --interval-ms N    Refresh interval in milliseconds (default: 1000, min: 50)")
+        gfx803.util.println_stdout("  --card cardN       Monitor a specific AMD DRM card (default: all 0x1002 cards)")
+        gfx803.util.println_stdout("  --json             Emit machine-readable JSON (schema: minpeter/rocm-gfx803/cli-top-v1)")
+        return 0u8
+    }
+
+    let is_tty: bool = std.sys.Stdio.is_tty(1i32)
+
+    loop {
+        let snap: TopSnapshot = collect_top_snapshot(parsed.card)
+        let rendered: str = if parsed.as_json {
+            format_top_json(snap)
+        } else {
+            format_top_text(snap)
+        }
+
+        let buf: std.text.Builder = std.text.Builder.with_capacity(rendered.len() + 16u64)
+        if !parsed.once && is_tty && !parsed.as_json {
+            buf.push_str("\x1b[2J\x1b[H")
+        }
+        buf.push_str(rendered)
+        buf.push_str("\n")
+        if !gfx803.util.write_stdout_or_broken_pipe(buf.finish()) {
+            // Broken pipe (e.g. piped into `head`) — exit cleanly.
+            return 0u8
+        }
+
+        if parsed.once {
+            return 0u8
+        }
+        std.sys.Clock.sleep(std.time.millis(parsed.interval_ms.to_i64()))
+    }
+}

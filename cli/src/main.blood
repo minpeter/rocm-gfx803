@@ -1,0 +1,110 @@
+namespace gfx803
+
+pub fn format_version() -> str {
+    "gfx803 ${gfx803.util.CLI_VERSION}"
+}
+
+pub fn format_help() -> str {
+    let out: std.text.Builder = std.text.Builder.with_capacity(1800u64)
+    out.push_str("gfx803 v")
+    out.push_str(gfx803.util.CLI_VERSION)
+    out.push_str(" — Zero-dependency Blood CLI for AMD Polaris (gfx803) ROCm 10.1\n\n")
+    out.push_str("USAGE:\n")
+    out.push_str("  gfx803 <COMMAND> [OPTIONS]\n\n")
+    out.push_str("COMMANDS:\n")
+    out.push_str("  doctor [--json] [--strict]                  Inspect Linux kernel, /dev/kfd, PCIe AtomicOps, VRAM, MCLK, ASPM, rootfs\n")
+    out.push_str("  top [--once] [--interval-ms N] [--json]     Real-time sysfs/hwmon Polaris GPU monitor (no rocm-smi or /dev/kfd ioctl)\n")
+    out.push_str("  guard [--min-free-mib N] [--json]           Shared-GPU safety preflight (VRAM headroom, /proc contention, devcoredump, amdgpu faults)\n")
+    out.push_str("  perf [status|high|auto] [--card N] [--json] Inspect or set GPU DPM performance level and SCLK/MCLK clocks\n")
+    out.push_str("  tune [--quick|--exhaustive|--check|--export-fdb [OUT]]\n")
+    out.push_str("                                              Audit/warmup MIOpen FindDB or export user .ufdb.txt to system .fdb.txt\n")
+    out.push_str("  info [--rootfs PATH] [--image IMG|--pytorch215]\n")
+    out.push_str("                                              Show host OS/kernel, Polaris GPU/VRAM, and ROCm 10.1 runtime versions\n")
+    out.push_str("  bench [--rootfs PATH] [--image IMG|--pytorch215] [--json]\n")
+    out.push_str("                                              Run Polaris v2 GPU benchmark (HGEMM, SGEMM, GEMV, Split-K, FlashAttn, H2D/D2H, topk)\n")
+    out.push_str("  report [--rootfs PATH] [--image IMG|--pytorch215]\n")
+    out.push_str("                                              Generate a GitHub Markdown hardware verification report (doctor + info + bench)\n")
+    out.push_str("  run [--rootfs PATH] [--image IMG|--pytorch215] <cmd...>\n")
+    out.push_str("                                              Launch any command inside ROCm 10.1 (native, rocm-run, or Docker fallback)\n")
+    out.push_str("  verify [--rootfs PATH] [--image IMG|--pytorch215] [args...]\n")
+    out.push_str("                                              Run the full 18-check hardware + ROCm 10.1 + r800 verification suite\n")
+    out.push_str("  pull [--image R] [--tag T] [--dest DIR]     Pull turnkey OCI rootfs without a Docker daemon\n")
+    out.push_str("  examples [--list|--all|NAME]                List or execute real-world live GPU example workloads\n")
+    out.push_str("  version                                     Print CLI version\n")
+    out.push_str("  help                                        Show this help message\n\n")
+    out.push_str("ENVIRONMENT:\n")
+    out.push_str("  ROCM10_ROOT       Local OCI rootfs path (default: ~/rocm10/rootfs)\n")
+    out.push_str("  GFX803_IMAGE      Default Docker fallback image (default: ")
+    out.push_str(gfx803.util.DEFAULT_DOCKER_IMAGE)
+    out.push_str(")\n")
+    out.push_str("  ROCM_GFX803_REPO  Explicit path to cloned rocm-gfx803 repository")
+    out.finish()
+}
+
+priv fn slice_tail(args: Vec<str>, start: u64) -> Vec<str> {
+    let rest: Vec<str> = Vec.new()
+    for i in start..args.len() {
+        rest.push(args[i].clone())
+    }
+    rest
+}
+
+pub fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if args.is_empty() {
+        gfx803.util.println_stdout(format_help())
+        return 0u8
+    }
+    let cmd: str = args[0u64]
+    let rest: Vec<str> = slice_tail(args, 1u64)
+
+    if cmd == "doctor" {
+        let as_json: bool = false
+        let strict: bool = false
+        for i in 0u64..rest.len() {
+            if rest[i] == "--json" {
+                as_json = true
+            } else if rest[i] == "--strict" {
+                strict = true
+            }
+        }
+        gfx803.doctor.run_doctor(gfx803.doctor.DoctorOptions { as_json, strict })
+    } else if cmd == "top" {
+        gfx803.top.run_subcommand_top(rest)
+    } else if cmd == "guard" {
+        gfx803.guard.run_subcommand_guard(rest)
+    } else if cmd == "perf" {
+        gfx803.perf.run_subcommand_perf(rest)
+    } else if cmd == "tune" {
+        gfx803.tune.run_subcommand_tune(rest)
+    } else if cmd == "info" {
+        gfx803.info.run_subcommand_info(rest)
+    } else if cmd == "bench" {
+        gfx803.bench.run_subcommand_bench(rest)
+    } else if cmd == "report" {
+        gfx803.report.run_subcommand_report(rest)
+    } else if cmd == "run" {
+        gfx803.runtime.run_subcommand_rocm_run(rest)
+    } else if cmd == "verify" {
+        gfx803.runtime.run_subcommand_verify(rest)
+    } else if cmd == "pull" {
+        gfx803.runtime.run_subcommand_pull(rest)
+    } else if cmd == "examples" {
+        gfx803.runtime.run_subcommand_examples(rest)
+    } else if cmd == "version" || cmd == "--version" || cmd == "-V" {
+        gfx803.util.println_stdout(format_version())
+        0u8
+    } else if cmd == "help" || cmd == "--help" || cmd == "-h" {
+        gfx803.util.println_stdout(format_help())
+        0u8
+    } else {
+        gfx803.util.eprintln_str("Unknown command: ${cmd}\nRun `gfx803 help` for usage.")
+        2u8
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args: Vec<str> = std.os.args()
+        dispatch(args)
+    }
+}

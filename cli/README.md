@@ -62,8 +62,10 @@ cargo fmt --manifest-path cli/Cargo.toml --check
 cargo clippy --manifest-path cli/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path cli/Cargo.toml
 cargo build --manifest-path cli/Cargo.toml --release
-# Output: cli/target/release/gfx803 (~595 KB, zero external crates)
+# Output: cli/target/release/gfx803 (~532 KB stripped, zero external crates)
 ```
+
+> **Experimental Blood Port (Archived on `feat/blood-port-rocm-gfx803`):** A 100%-parity pure-Blood (`blood 0.0.22`) port of all 12 modules (`cli/src/*.blood`, 43 unit tests, 41/41 parity checks) is preserved on this branch alongside the Rust baseline for benchmarking and future Blood 1.0+ re-evaluation. Production builds and releases remain on Rust. See [`docs/BLOOD_PORT_EVALUATION.md`](../docs/BLOOD_PORT_EVALUATION.md) and `make -C cli parity` / `make -C cli bench`.
 
 ## Commands (`v0.5.0`)
 

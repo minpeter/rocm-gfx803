@@ -1,0 +1,274 @@
+namespace gfx803.tune
+
+@derive(std.Eq, std.Show)
+pub struct TuneArgs {
+    pub quick: bool,
+    pub exhaustive: bool,
+    pub check: bool,
+    pub export_fdb: bool,
+    pub export_out: Option<str>,
+    pub rootfs: Option<str>,
+    pub dtypes: Option<str>,
+    pub cu: Option<str>,
+    pub seed_db: Option<str>,
+    pub help: bool,
+}
+
+pub fn TuneArgs.default_args() -> TuneArgs {
+    TuneArgs {
+        quick: false,
+        exhaustive: false,
+        check: false,
+        export_fdb: false,
+        export_out: Option<str>.None,
+        rootfs: Option<str>.None,
+        dtypes: Option<str>.None,
+        cu: Option<str>.None,
+        seed_db: Option<str>.None,
+        help: false,
+    }
+}
+
+pub fn parse_tune_args(args: Vec<str>) -> TuneArgs fails { gfx803.util.FlagError } {
+    let parsed: TuneArgs = TuneArgs.default_args()
+    let i: u64 = 0u64
+    while i < args.len() {
+        let arg: str = args[i]
+        if arg == "--quick" {
+            parsed.quick = true
+            i = i + 1u64
+        } else if arg == "--exhaustive" {
+            parsed.exhaustive = true
+            i = i + 1u64
+        } else if arg == "--check" {
+            parsed.check = true
+            i = i + 1u64
+        } else if arg == "--export-fdb" {
+            parsed.export_fdb = true
+            if i + 1u64 < args.len() && !args[i + 1u64].starts_with("-") {
+                parsed.export_out = Option<str>.Some(args[i + 1u64].clone())
+                i = i + 2u64
+            } else {
+                i = i + 1u64
+            }
+        } else if gfx803.util.strip_prefix(arg, "--export-fdb=") is .Some(val) {
+            if val.is_empty() {
+                fail gfx803.util.FlagError { message: "--export-fdb= requires a non-empty output path" }
+            }
+            parsed.export_fdb = true
+            parsed.export_out = Option<str>.Some(val)
+            i = i + 1u64
+        } else if arg == "-o" || arg == "--output" {
+            if i + 1u64 >= args.len() {
+                fail gfx803.util.FlagError { message: "--output requires a file path" }
+            }
+            parsed.export_out = Option<str>.Some(args[i + 1u64].clone())
+            i = i + 2u64
+        } else if arg == "--rootfs" {
+            if i + 1u64 >= args.len() {
+                fail gfx803.util.FlagError { message: "--rootfs requires a path argument" }
+            }
+            parsed.rootfs = Option<str>.Some(args[i + 1u64].clone())
+            i = i + 2u64
+        } else if gfx803.util.strip_prefix(arg, "--rootfs=") is .Some(val) {
+            if val.is_empty() {
+                fail gfx803.util.FlagError { message: "--rootfs= requires a non-empty path" }
+            }
+            parsed.rootfs = Option<str>.Some(val)
+            i = i + 1u64
+        } else if arg == "--dtypes" {
+            if i + 1u64 >= args.len() {
+                fail gfx803.util.FlagError { message: "--dtypes requires a value (e.g. fp16,fp32)" }
+            }
+            parsed.dtypes = Option<str>.Some(args[i + 1u64].clone())
+            i = i + 2u64
+        } else if gfx803.util.strip_prefix(arg, "--dtypes=") is .Some(val) {
+            if val.is_empty() {
+                fail gfx803.util.FlagError { message: "--dtypes= requires a non-empty value" }
+            }
+            parsed.dtypes = Option<str>.Some(val)
+            i = i + 1u64
+        } else if arg == "--cu" {
+            if i + 1u64 >= args.len() {
+                fail gfx803.util.FlagError { message: "--cu requires an integer (e.g. 32 or 36)" }
+            }
+            parsed.cu = Option<str>.Some(args[i + 1u64].clone())
+            i = i + 2u64
+        } else if gfx803.util.strip_prefix(arg, "--cu=") is .Some(val) {
+            if val.is_empty() {
+                fail gfx803.util.FlagError { message: "--cu= requires a non-empty value" }
+            }
+            parsed.cu = Option<str>.Some(val)
+            i = i + 1u64
+        } else if arg == "--seed-db" {
+            if i + 1u64 >= args.len() {
+                fail gfx803.util.FlagError { message: "--seed-db requires a file path" }
+            }
+            parsed.seed_db = Option<str>.Some(args[i + 1u64].clone())
+            i = i + 2u64
+        } else if gfx803.util.strip_prefix(arg, "--seed-db=") is .Some(val) {
+            if val.is_empty() {
+                fail gfx803.util.FlagError { message: "--seed-db= requires a non-empty file path" }
+            }
+            parsed.seed_db = Option<str>.Some(val)
+            i = i + 1u64
+        } else if arg == "-h" || arg == "--help" {
+            parsed.help = true
+            return parsed
+        } else {
+            fail gfx803.util.FlagError { message: "unknown argument: ${arg}" }
+        }
+    }
+    parsed
+}
+
+pub fn build_tune_script_args(parsed: TuneArgs) -> Vec<str> {
+    let args: Vec<str> = Vec.new()
+    if parsed.check {
+        args.push("--check")
+    }
+    if parsed.quick {
+        args.push("--quick")
+    }
+    if parsed.exhaustive {
+        args.push("--exhaustive")
+    }
+    if parsed.rootfs is .Some(rf) {
+        args.push("--rootfs")
+        args.push(rf.clone())
+    }
+    if parsed.dtypes is .Some(dt) {
+        args.push("--dtypes")
+        args.push(dt.clone())
+    }
+    if parsed.cu is .Some(cu) {
+        args.push("--cu")
+        args.push(cu.clone())
+    }
+    if parsed.seed_db is .Some(seed) {
+        args.push("--seed-db")
+        args.push(seed.clone())
+    }
+    args
+}
+
+pub fn discover_ufdb_files_in(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let files: Vec<str> = Vec.new()
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(dir)?
+    } catch {
+        std.sys.IoError { .. } => return files,
+    }
+    for i in 0u64..entries.len() {
+        let name: str = entries[i].name
+        if name.starts_with("gfx803_") && name.ends_with(".ufdb.txt") {
+            files.push(std.path.join(dir, name))
+        }
+    }
+    files
+}
+
+pub fn derive_default_fdb_output(user_db_dir: str, inputs: Vec<str>) -> str {
+    if !inputs.is_empty() {
+        let name_opt: Option<str> = try {
+            Option<str>.Some(std.path.file_name(inputs[0u64])?)
+        } catch {
+            std.NotFound {} => Option<str>.None,
+        }
+        if name_opt is .Some(name) {
+            if gfx803.util.strip_suffix(name, ".ufdb.txt") is .Some(stem) {
+                return std.path.join(user_db_dir, "${stem}.fdb.txt")
+            }
+        }
+    }
+    std.path.join(user_db_dir, "gfx803_32.HIP.fdb.txt")
+}
+
+pub fn build_export_fdb_args(script: str, inputs: Vec<str>, output: str) -> Vec<str> {
+    let args: Vec<str> = Vec.new()
+    args.push(script.clone())
+    for i in 0u64..inputs.len() {
+        args.push(inputs[i].clone())
+    }
+    args.push("-o")
+    args.push(output.clone())
+    args
+}
+
+priv fn default_miopen_user_db_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("MIOPEN_USER_DB_PATH") is .Some(v) {
+        if !v.is_empty() {
+            return v
+        }
+    }
+    let home: str = match std.sys.Env.var("HOME") {
+        .Some(h) => h,
+        .None => "/root",
+    }
+    std.path.join(home, ".config/miopen")
+}
+
+pub fn run_subcommand_tune(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let parsed: TuneArgs = try {
+        parse_tune_args(args)?
+    } catch {
+        gfx803.util.FlagError { message } => {
+            gfx803.util.eprintln_str("gfx803 tune: ${message}\nUsage: gfx803 tune [--quick|--exhaustive|--check|--export-fdb [OUT]]")
+            return 2u8
+        },
+    }
+    if parsed.help {
+        gfx803.util.println_stdout("Usage: gfx803 tune [--quick|--exhaustive|--check|--export-fdb [OUT]]")
+        gfx803.util.println_stdout("MIOpen FindDB audit, persistent warmup/tuning, and .ufdb.txt -> .fdb.txt export for Polaris (gfx803).")
+        gfx803.util.println_stdout("Options:")
+        gfx803.util.println_stdout("  --check              Audit MIOpen DB files, caches, and env (dry-run, zero GPU compute)")
+        gfx803.util.println_stdout("  --quick              Tune a compact subset of shapes for fast smoke-warmup")
+        gfx803.util.println_stdout("  --exhaustive         Use SEARCH_DB_UPDATE (deep kernel search; slower)")
+        gfx803.util.println_stdout("  --export-fdb [OUT]   Convert ~/.config/miopen/gfx803_*.ufdb.txt to system .fdb.txt via ufdb_to_fdb.py")
+        gfx803.util.println_stdout("  --rootfs PATH        Forward --rootfs to rocm/tune-miopen-gfx803.sh")
+        gfx803.util.println_stdout("  --dtypes LIST        Forward --dtypes (e.g. fp16,fp32)")
+        gfx803.util.println_stdout("  --cu N               Override detected Polaris CU count (e.g. 32 or 36)")
+        gfx803.util.println_stdout("  --seed-db FILE       Optional gfx803_*.HIP.fdb.txt to import")
+        return 0u8
+    }
+
+    let .Some(repo) = gfx803.util.find_repo_root() else {
+        gfx803.util.eprintln_str("gfx803 tune: could not locate rocm-gfx803 repo (set ROCM_GFX803_REPO to your clone)")
+        return 1u8
+    }
+
+    if parsed.export_fdb {
+        let converter: str = std.path.join(repo, "rocm/miopen-db/ufdb_to_fdb.py")
+        if !gfx803.util.path_exists_follow(converter) {
+            gfx803.util.eprintln_str("gfx803 tune: converter script not found at ${converter}")
+            return 1u8
+        }
+        let user_db_dir: str = default_miopen_user_db_dir()
+        let inputs: Vec<str> = discover_ufdb_files_in(user_db_dir)
+        if inputs.is_empty() {
+            gfx803.util.eprintln_str("gfx803 tune: no gfx803_*.ufdb.txt files found in ${user_db_dir} (run `gfx803 tune --quick` first)")
+            return 1u8
+        }
+        let output: str = match parsed.export_out {
+            .Some(o) => o.clone(),
+            .None => derive_default_fdb_output(user_db_dir, inputs),
+        }
+        let py_args: Vec<str> = build_export_fdb_args(converter, inputs, output)
+        let cmd: std.sys.Command = std.sys.command("python3")
+        cmd.args = py_args
+        return gfx803.util.spawn_inherit(cmd, "gfx803 tune: failed to run ${converter}")
+    }
+
+    let script: str = std.path.join(repo, "rocm/tune-miopen-gfx803.sh")
+    if !gfx803.util.path_exists_follow(script) {
+        gfx803.util.eprintln_str("gfx803 tune: script not found at ${script}")
+        return 1u8
+    }
+    let script_args: Vec<str> = build_tune_script_args(parsed)
+    let cmd: std.sys.Command = std.sys.command("bash")
+    cmd.args.push(script.clone())
+    for i in 0u64..script_args.len() {
+        cmd.args.push(script_args[i].clone())
+    }
+    gfx803.util.spawn_inherit(cmd, "gfx803 tune: failed to run ${script}")
+}

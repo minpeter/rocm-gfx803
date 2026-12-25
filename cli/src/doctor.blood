@@ -1,0 +1,411 @@
+namespace gfx803.doctor
+
+@derive(std.Eq, std.Show, Copy)
+pub enum CheckStatus {
+    Pass,
+    Warn,
+    Fail,
+}
+
+pub fn CheckStatus.as_str(s: CheckStatus) -> str {
+    match s {
+        CheckStatus.Pass => "pass",
+        CheckStatus.Warn => "warn",
+        CheckStatus.Fail => "fail",
+    }
+}
+
+pub fn CheckStatus.label(s: CheckStatus) -> str {
+    match s {
+        CheckStatus.Pass => "PASS",
+        CheckStatus.Warn => "WARN",
+        CheckStatus.Fail => "FAIL",
+    }
+}
+
+pub struct CheckResult {
+    pub status: CheckStatus,
+    pub name: str,
+    pub detail: str,
+}
+
+pub struct HostDiagnostics {
+    pub os_name: str,
+    pub kernel: str,
+    pub checks: Vec<CheckResult>,
+    pub pcie_atomics: str,
+    pub mclk: str,
+    pub aspm: str,
+}
+
+pub fn collect_host_diagnostics() -> HostDiagnostics needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let kernel: str = match gfx803.util.read_trimmed("/proc/sys/kernel/osrelease") {
+        .Some(k) => k,
+        .None => "unknown",
+    }
+    let os_name: str = gfx803.util.parse_os_pretty_name()
+    let checks: Vec<CheckResult> = Vec.new()
+    let pcie_atomics: str = "unavailable"
+    let mclk: str = "unavailable"
+    let aspm: str = "unavailable"
+
+    // 1. Kernel compatibility
+    match gfx803.util.parse_kernel_major_minor(kernel) {
+        .Some((major, minor)) => {
+            if major == 6u32 && (minor == 13u32 || minor == 14u32) {
+                checks.push(CheckResult {
+                    status: CheckStatus.Fail,
+                    name: "Linux kernel",
+                    detail: "${kernel} — known amdgpu/KFD regression on 6.13-6.14 (use 6.12 LTS, >=6.15.8, or 7.0 + h2d-staged-copy)",
+                })
+            } else if major >= 7u32 {
+                checks.push(CheckResult {
+                    status: CheckStatus.Pass,
+                    name: "Linux kernel",
+                    detail: "${kernel} (use PR #13 native h2d-staged-copy or GPU_PINNED_MIN_XFER_SIZE=4096)",
+                })
+            } else {
+                checks.push(CheckResult {
+                    status: CheckStatus.Pass,
+                    name: "Linux kernel",
+                    detail: kernel.clone(),
+                })
+            }
+        },
+        .None => {
+            checks.push(CheckResult {
+                status: CheckStatus.Warn,
+                name: "Linux kernel",
+                detail: "could not parse release: ${kernel}",
+            })
+        },
+    }
+
+    // 2. /dev/kfd & /dev/dri/renderD* access
+    let kfd_ok: bool = gfx803.util.is_rw("/dev/kfd")
+    let rw_renders: Vec<str> = Vec.new()
+    let dri_entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list("/dev/dri")?
+    } catch {
+        std.sys.IoError { .. } => Vec.new(),
+    }
+    for i in 0u64..dri_entries.len() {
+        let name: str = dri_entries[i].name
+        if name.starts_with("renderD") {
+            let full: str = std.path.join("/dev/dri", name)
+            if gfx803.util.is_rw(full) {
+                rw_renders.push(full)
+            }
+        }
+    }
+    let joined_renders: str = std.text.join(rw_renders, ", ")
+    if kfd_ok && !rw_renders.is_empty() {
+        checks.push(CheckResult {
+            status: CheckStatus.Pass,
+            name: "Device access",
+            detail: "/dev/kfd and ${joined_renders} readable/writable",
+        })
+    } else {
+        let kfd_s: str = if kfd_ok { "true" } else { "false" }
+        checks.push(CheckResult {
+            status: CheckStatus.Fail,
+            name: "Device access",
+            detail: "kfd_rw=${kfd_s}, render_rw=[${joined_renders}] — add user to render & video groups",
+        })
+    }
+
+    // 3. KFD topology & Polaris gfx803 + PCIe AtomicOps
+    let gpu_nodes: Vec<gfx803.sysfs.KfdGpuNode> = gfx803.sysfs.discover_kfd_gpu_nodes()
+    if gpu_nodes.is_empty() {
+        checks.push(CheckResult {
+            status: CheckStatus.Fail,
+            name: "KFD GPU topology",
+            detail: "no GPU nodes with simd_count > 0 under /sys/class/kfd/kfd/topology/nodes",
+        })
+    } else {
+        for idx in 0u64..gpu_nodes.len() {
+            let node: gfx803.sysfs.KfdGpuNode = gpu_nodes[idx]
+            let is_gfx803: bool = node.gfx_target_version == 80003u32 || node.gfx_target_version == 80300u32
+            let a32: bool = false
+            let a64: bool = false
+            let flags_desc: str = "io_links/0 unavailable"
+            if node.iolink_flags is .Some(f) {
+                a32 = (f & 4u32) == 0u32
+                a64 = (f & 8u32) == 0u32
+                flags_desc = "flags=${gfx803.util.u32_to_str(f)}"
+            }
+            let atomics: bool = a32 && a64
+            if idx == 0u64 {
+                pcie_atomics = if atomics {
+                    "32-bit & 64-bit enabled (${flags_desc})"
+                } else {
+                    "MISSING (${flags_desc})"
+                }
+            }
+            let st: CheckStatus = if is_gfx803 && atomics {
+                CheckStatus.Pass
+            } else if atomics {
+                CheckStatus.Warn
+            } else {
+                CheckStatus.Fail
+            }
+            let atomics_label: str = if atomics {
+                "32-bit & 64-bit enabled"
+            } else {
+                "MISSING (check BIOS/VFIO single-function .0)"
+            }
+            checks.push(CheckResult {
+                status: st,
+                name: "KFD node${node.node_id} (${node.marketing_name})",
+                detail: "gfx_target_version=${gfx803.util.u32_to_str(node.gfx_target_version)}, simd_count=${gfx803.util.u32_to_str(node.simd_count)}, PCIe_AtomicOps=${atomics_label} (${flags_desc})",
+            })
+        }
+    }
+
+    // 4. AMD DRM card VRAM & MCLK (mining VBIOS > 1750 MHz detection)
+    let cards: Vec<gfx803.sysfs.DrmCardEntry> = gfx803.sysfs.find_amd_drm_cards()
+    if cards.is_empty() {
+        checks.push(CheckResult {
+            status: CheckStatus.Warn,
+            name: "AMD DRM sysfs",
+            detail: "no 0x1002 AMD card found under /sys/class/drm/card*",
+        })
+    } else {
+        for idx in 0u64..cards.len() {
+            let card: str = cards[idx].card
+            let dev: str = cards[idx].dev_path
+            if gfx803.util.read_trimmed(std.path.join(dev, "pp_dpm_mclk")) is .Some(mclk_raw) {
+                let (max_mhz, active_mhz) = gfx803.sysfs.parse_pp_dpm_mclk(mclk_raw)
+                if max_mhz is .Some(max_v) {
+                    let st: CheckStatus = if max_v <= 1750u32 { CheckStatus.Pass } else { CheckStatus.Warn }
+                    let act: str = match active_mhz {
+                        .Some(m) => ", active ${gfx803.util.u32_to_str(m)} MHz",
+                        .None => "",
+                    }
+                    let suffix: str = if max_v > 1750u32 {
+                        " (>1750 MHz: possible mining VBIOS, watch for VRAM ECC/stability)"
+                    } else {
+                        " (<= 1750 MHz)"
+                    }
+                    let mclk_detail: str = "max ${gfx803.util.u32_to_str(max_v)} MHz${act}${suffix}"
+                    if idx == 0u64 {
+                        mclk = mclk_detail.clone()
+                    }
+                    checks.push(CheckResult {
+                        status: st,
+                        name: "VRAM MCLK (${card})",
+                        detail: mclk_detail,
+                    })
+                }
+            }
+            let used: Option<u64> = match gfx803.util.read_trimmed(std.path.join(dev, "mem_info_vram_used")) {
+                .Some(s) => gfx803.util.parse_u64_opt(s),
+                .None => Option<u64>.None,
+            }
+            let total: Option<u64> = match gfx803.util.read_trimmed(std.path.join(dev, "mem_info_vram_total")) {
+                .Some(s) => gfx803.util.parse_u64_opt(s),
+                .None => Option<u64>.None,
+            }
+            if used is .Some(u) {
+                if total is .Some(t) {
+                    let u_mib: u64 = u / (1024u64 * 1024u64)
+                    let t_mib: u64 = t / (1024u64 * 1024u64)
+                    let free_mib: u64 = if t_mib >= u_mib { t_mib - u_mib } else { 0u64 }
+                    checks.push(CheckResult {
+                        status: CheckStatus.Pass,
+                        name: "VRAM (${card})",
+                        detail: "${gfx803.util.u64_to_str(u_mib)} MiB used / ${gfx803.util.u64_to_str(t_mib)} MiB total (${gfx803.util.u64_to_str(free_mib)} MiB free)",
+                    })
+                }
+            }
+        }
+    }
+
+    // 5. PCIe ASPM policy
+    if gfx803.util.read_trimmed("/sys/module/pcie_aspm/parameters/policy") is .Some(aspm_raw) {
+        let active: str = gfx803.util.parse_aspm_policy(aspm_raw)
+        aspm = active.clone()
+        let warn: bool = active == "[powersave]" || active == "[powersupersave]"
+        checks.push(CheckResult {
+            status: if warn { CheckStatus.Warn } else { CheckStatus.Pass },
+            name: "PCIe ASPM policy",
+            detail: if warn {
+                "${active} — consider pcie_aspm=off if experiencing Polaris GPU hangs"
+            } else {
+                active
+            },
+        })
+    }
+
+    // 6. Runtime installation status (ROCm 10.1 rootfs, r800 ROCr, Docker)
+    let rootfs: str = gfx803.util.default_rootfs()
+    if gfx803.util.is_in_container() {
+        let r800_present: bool = gfx803.util.path_exists_follow("/opt/rocr-r800/lib/libhsa-runtime64.so")
+        let r800_s: str = if r800_present { "true" } else { "false" }
+        checks.push(CheckResult {
+            status: CheckStatus.Pass,
+            name: "ROCm 10.1 runtime",
+            detail: "in-container (/opt/rocm + /opt/venv, r800_addrlib=${r800_s})",
+        })
+    } else if gfx803.util.path_exists_lstat(std.path.join(rootfs, "opt/venv/bin/python")) {
+        let home: str = match std.sys.Env.var("HOME") {
+            .Some(h) => h,
+            .None => "",
+        }
+        let r800_in_rootfs: bool = gfx803.util.path_exists_lstat(std.path.join(rootfs, "opt/rocr-r800/lib/libhsa-runtime64.so"))
+        let r800_in_home: bool = gfx803.util.path_exists_lstat(std.path.join(home, "rocm10/rocr-gfx803/lib/libhsa-runtime64.so"))
+        let r800_s: str = if r800_in_rootfs || r800_in_home { "true" } else { "false" }
+        checks.push(CheckResult {
+            status: CheckStatus.Pass,
+            name: "ROCm 10.1 rootfs",
+            detail: "${rootfs} (r800_addrlib=${r800_s})",
+        })
+    } else {
+        let docker_ok: bool = gfx803.util.docker_is_available()
+        let docker_s: str = if docker_ok { "true" } else { "false" }
+        checks.push(CheckResult {
+            status: CheckStatus.Warn,
+            name: "ROCm 10.1 rootfs",
+            detail: "${rootfs} not found (docker_available=${docker_s}); run `gfx803 pull` or rely on automatic Docker fallback (${gfx803.util.DEFAULT_DOCKER_IMAGE})",
+        })
+    }
+
+    // 7. /dev/kfd metadata check (diagnostic aid)
+    let _kfd_meta: bool = gfx803.util.path_exists_follow("/dev/kfd")
+
+    HostDiagnostics {
+        os_name,
+        kernel,
+        checks,
+        pcie_atomics,
+        mclk,
+        aspm,
+    }
+}
+
+pub fn format_doctor_json(diag: HostDiagnostics) -> str {
+    let passed: u64 = 0u64
+    let warnings: u64 = 0u64
+    let failed: u64 = 0u64
+    for i in 0u64..diag.checks.len() {
+        match diag.checks[i].status {
+            CheckStatus.Pass => passed = passed + 1u64,
+            CheckStatus.Warn => warnings = warnings + 1u64,
+            CheckStatus.Fail => failed = failed + 1u64,
+        }
+    }
+
+    let out: std.text.Builder = std.text.Builder.with_capacity(1024u64)
+    out.push_str("{\n")
+    out.push_str("  \"schema\": \"minpeter/rocm-gfx803/cli-doctor-v1\",\n")
+    out.push_str("  \"cli_version\": \"")
+    out.push_str(gfx803.util.CLI_VERSION)
+    out.push_str("\",\n")
+    out.push_str("  \"host\": {\n")
+    out.push_str("    \"os\": \"")
+    out.push_str(gfx803.util.json_escape(diag.os_name))
+    out.push_str("\",\n")
+    out.push_str("    \"kernel\": \"")
+    out.push_str(gfx803.util.json_escape(diag.kernel))
+    out.push_str("\",\n")
+    out.push_str("    \"arch\": \"")
+    out.push_str(gfx803.util.host_arch())
+    out.push_str("\"\n")
+    out.push_str("  },\n")
+    out.push_str("  \"summary\": { \"passed\": ")
+    out.push_u64(passed)
+    out.push_str(", \"warnings\": ")
+    out.push_u64(warnings)
+    out.push_str(", \"failed\": ")
+    out.push_u64(failed)
+    out.push_str(" },\n")
+    out.push_str("  \"checks\": [\n")
+    for i in 0u64..diag.checks.len() {
+        let c: CheckResult = diag.checks[i]
+        out.push_str("    { \"status\": \"")
+        out.push_str(c.status.as_str())
+        out.push_str("\", \"check\": \"")
+        out.push_str(gfx803.util.json_escape(c.name))
+        out.push_str("\", \"detail\": \"")
+        out.push_str(gfx803.util.json_escape(c.detail))
+        out.push_str("\" }")
+        if i + 1u64 < diag.checks.len() {
+            out.push_str(",")
+        }
+        out.push_str("\n")
+    }
+    out.push_str("  ]\n")
+    out.push_str("}")
+    out.finish()
+}
+
+pub fn format_doctor_text(diag: HostDiagnostics) -> str {
+    let passed: u64 = 0u64
+    let warnings: u64 = 0u64
+    let failed: u64 = 0u64
+    for i in 0u64..diag.checks.len() {
+        match diag.checks[i].status {
+            CheckStatus.Pass => passed = passed + 1u64,
+            CheckStatus.Warn => warnings = warnings + 1u64,
+            CheckStatus.Fail => failed = failed + 1u64,
+        }
+    }
+
+    let out: std.text.Builder = std.text.Builder.with_capacity(512u64)
+    out.push_str("=== gfx803 doctor v")
+    out.push_str(gfx803.util.CLI_VERSION)
+    out.push_str(" (")
+    out.push_str(diag.os_name)
+    out.push_str(", Linux ")
+    out.push_str(diag.kernel)
+    out.push_str(") ===\n")
+    for i in 0u64..diag.checks.len() {
+        let c: CheckResult = diag.checks[i]
+        out.push_str("[")
+        out.push_str(c.status.label())
+        out.push_str("] ")
+        out.push_str(c.name)
+        out.push_str(": ")
+        out.push_str(c.detail)
+        out.push_str("\n")
+    }
+    out.push_str("=== Summary: ")
+    out.push_u64(passed)
+    out.push_str(" passed, ")
+    out.push_u64(warnings)
+    out.push_str(" warnings, ")
+    out.push_u64(failed)
+    out.push_str(" failed ===")
+    out.finish()
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub struct DoctorOptions {
+    pub as_json: bool,
+    pub strict: bool,
+}
+
+pub fn run_doctor(opts: DoctorOptions) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let diag: HostDiagnostics = collect_host_diagnostics()
+    let warnings: u64 = 0u64
+    let failed: u64 = 0u64
+    for i in 0u64..diag.checks.len() {
+        match diag.checks[i].status {
+            CheckStatus.Warn => warnings = warnings + 1u64,
+            CheckStatus.Fail => failed = failed + 1u64,
+            CheckStatus.Pass => {},
+        }
+    }
+
+    if opts.as_json {
+        gfx803.util.println_stdout(format_doctor_json(diag))
+    } else {
+        gfx803.util.println_stdout(format_doctor_text(diag))
+    }
+
+    if failed > 0u64 || (opts.strict && warnings > 0u64) {
+        1u8
+    } else {
+        0u8
+    }
+}

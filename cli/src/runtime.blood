@@ -1,0 +1,350 @@
+namespace gfx803.runtime
+
+@derive(std.Eq, std.Show)
+pub struct RunArgs {
+    pub rootfs: Option<str>,
+    pub image: Option<str>,
+    pub help: bool,
+    pub cmd: Vec<str>,
+}
+
+pub fn RunArgs.default_args() -> RunArgs {
+    RunArgs {
+        rootfs: Option<str>.None,
+        image: Option<str>.None,
+        help: false,
+        cmd: Vec.new(),
+    }
+}
+
+pub fn parse_run_args(args: Vec<str>) -> RunArgs fails { gfx803.util.FlagError } {
+    let parsed: RunArgs = RunArgs.default_args()
+    let i: u64 = 0u64
+    while i < args.len() {
+        if gfx803.util.parse_runtime_flag(args, i, mut parsed.rootfs, mut parsed.image)? is .Some(step) {
+            i = i + step
+            continue
+        }
+        let arg: str = args[i]
+        if arg == "-h" || arg == "--help" {
+            parsed.help = true
+            return parsed
+        } else if arg == "--" {
+            for j in (i + 1u64)..args.len() {
+                parsed.cmd.push(args[j].clone())
+            }
+            break
+        } else {
+            for j in i..args.len() {
+                parsed.cmd.push(args[j].clone())
+            }
+            break
+        }
+    }
+    parsed
+}
+
+pub fn run_subcommand_rocm_run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let parsed: RunArgs = try {
+        parse_run_args(args)?
+    } catch {
+        gfx803.util.FlagError { message } => {
+            gfx803.util.eprintln_str("gfx803 run: ${message}\nUsage: gfx803 run [--rootfs PATH] [--image IMG | --pytorch215] [--] [command...]")
+            return 2u8
+        },
+    }
+    if parsed.help {
+        gfx803.util.println_stdout("Usage: gfx803 run [--rootfs PATH] [--image IMG | --pytorch215] [--] [command...]")
+        gfx803.util.println_stdout("Launch a command (or interactive shell) inside ROCm 10.1 (native, rocm/rocm-run, or Docker fallback).")
+        return 0u8
+    }
+
+    let backend: gfx803.util.ExecutionBackend = try {
+        gfx803.util.probe_execution_backend(parsed.rootfs, parsed.image)?
+    } catch {
+        gfx803.util.BackendError { message } => {
+            gfx803.util.eprintln_str("gfx803 run: ${message}")
+            return 1u8
+        },
+    }
+
+    match backend {
+        gfx803.util.ExecutionBackend.Native => {
+            if parsed.cmd.is_empty() {
+                gfx803.util.eprintln_str("Usage: gfx803 run [--rootfs PATH] [--image IMG | --pytorch215] [--] <command...>")
+                return 2u8
+            }
+            let prog: str = parsed.cmd[0u64].clone()
+            let cmd: std.sys.Command = std.sys.command(prog)
+            for i in 1u64..parsed.cmd.len() {
+                cmd.args.push(parsed.cmd[i].clone())
+            }
+            gfx803.util.spawn_inherit(cmd, "gfx803 run: failed to execute ${prog}")
+        },
+        gfx803.util.ExecutionBackend.RocmRun { repo_root, rootfs } => {
+            let launcher: str = std.path.join(repo_root, "rocm/rocm-run")
+            let cmd: std.sys.Command = std.sys.command(launcher)
+            cmd.env = Option<Vec<str>>.Some(gfx803.util.build_env_with_override("ROCM10_ROOT", rootfs))
+            for i in 0u64..parsed.cmd.len() {
+                cmd.args.push(parsed.cmd[i].clone())
+            }
+            gfx803.util.spawn_inherit(cmd, "gfx803 run: failed to launch ${launcher}")
+        },
+        gfx803.util.ExecutionBackend.Docker { image } => {
+            let work_dir: str = match gfx803.util.current_dir_opt() {
+                .Some(d) => d,
+                .None => ".",
+            }
+            let interactive_tty: bool = std.sys.Stdio.is_tty(0i32)
+            let docker_args: Vec<str> = gfx803.util.build_docker_run_args(image, work_dir, interactive_tty, parsed.cmd)
+            let cmd: std.sys.Command = std.sys.command("docker")
+            cmd.args = docker_args
+            gfx803.util.spawn_inherit(cmd, "gfx803 run: failed to launch docker (${image})")
+        },
+    }
+}
+
+@derive(std.Eq, std.Show)
+pub struct VerifyArgs {
+    pub rootfs: Option<str>,
+    pub image: Option<str>,
+    pub pass_args: Vec<str>,
+}
+
+pub fn VerifyArgs.default_args() -> VerifyArgs {
+    VerifyArgs {
+        rootfs: Option<str>.None,
+        image: Option<str>.None,
+        pass_args: Vec.new(),
+    }
+}
+
+pub fn parse_verify_args(args: Vec<str>) -> VerifyArgs fails { gfx803.util.FlagError } {
+    let parsed: VerifyArgs = VerifyArgs.default_args()
+    let i: u64 = 0u64
+    while i < args.len() {
+        if gfx803.util.parse_runtime_flag(args, i, mut parsed.rootfs, mut parsed.image)? is .Some(step) {
+            i = i + step
+            continue
+        }
+        let arg: str = args[i]
+        if arg == "--" {
+            for j in (i + 1u64)..args.len() {
+                parsed.pass_args.push(args[j].clone())
+            }
+            break
+        } else {
+            parsed.pass_args.push(arg.clone())
+            i = i + 1u64
+        }
+    }
+    parsed
+}
+
+pub fn run_subcommand_verify(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let parsed: VerifyArgs = try {
+        parse_verify_args(args)?
+    } catch {
+        gfx803.util.FlagError { message } => {
+            gfx803.util.eprintln_str("gfx803 verify: ${message}\nUsage: gfx803 verify [--rootfs PATH] [--image IMG | --pytorch215] [verify-gfx803 args...]")
+            return 2u8
+        },
+    }
+
+    let backend_opt: Option<gfx803.util.ExecutionBackend> = Option<gfx803.util.ExecutionBackend>.None
+    let backend_err: str = ""
+    try {
+        backend_opt = Option<gfx803.util.ExecutionBackend>.Some(
+            gfx803.util.probe_execution_backend(parsed.rootfs, parsed.image)?
+        )
+    } catch {
+        gfx803.util.BackendError { message } => {
+            backend_err = message
+        },
+    }
+
+    let .Some(backend) = backend_opt else {
+        let wants_host_only_or_help: bool = false
+        for i in 0u64..parsed.pass_args.len() {
+            let a: str = parsed.pass_args[i]
+            if a == "--host-only" || a == "-h" || a == "--help" {
+                wants_host_only_or_help = true
+            }
+        }
+        if wants_host_only_or_help {
+            if gfx803.util.find_repo_root() is .Some(repo_root) {
+                let script: str = std.path.join(repo_root, "rocm/verify-gfx803.sh")
+                let cmd: std.sys.Command = std.sys.command("bash")
+                cmd.args.push(script.clone())
+                for i in 0u64..parsed.pass_args.len() {
+                    cmd.args.push(parsed.pass_args[i].clone())
+                }
+                return gfx803.util.spawn_inherit(cmd, "gfx803 verify: failed to run ${script}")
+            }
+        }
+        gfx803.util.eprintln_str("gfx803 verify: ${backend_err}")
+        return 1u8
+    }
+
+    match backend {
+        gfx803.util.ExecutionBackend.Native => {
+            let bin: str = if gfx803.util.path_exists_follow("/usr/local/bin/verify-gfx803") {
+                "/usr/local/bin/verify-gfx803"
+            } else {
+                "verify-gfx803"
+            }
+            let cmd: std.sys.Command = std.sys.command(bin)
+            for i in 0u64..parsed.pass_args.len() {
+                cmd.args.push(parsed.pass_args[i].clone())
+            }
+            gfx803.util.spawn_inherit(cmd, "gfx803 verify")
+        },
+        gfx803.util.ExecutionBackend.RocmRun { repo_root, rootfs } => {
+            let script: str = std.path.join(repo_root, "rocm/verify-gfx803.sh")
+            let cmd: std.sys.Command = std.sys.command("bash")
+            cmd.env = Option<Vec<str>>.Some(gfx803.util.build_env_with_override("ROCM10_ROOT", rootfs))
+            cmd.args.push(script.clone())
+            for i in 0u64..parsed.pass_args.len() {
+                cmd.args.push(parsed.pass_args[i].clone())
+            }
+            gfx803.util.spawn_inherit(cmd, "gfx803 verify: failed to run ${script}")
+        },
+        gfx803.util.ExecutionBackend.Docker { image } => {
+            let work_dir: str = match gfx803.util.current_dir_opt() {
+                .Some(d) => d,
+                .None => ".",
+            }
+            let inner_cmd: Vec<str> = Vec.new()
+            inner_cmd.push("verify-gfx803")
+            for i in 0u64..parsed.pass_args.len() {
+                inner_cmd.push(parsed.pass_args[i].clone())
+            }
+            let docker_args: Vec<str> = gfx803.util.build_docker_run_args(image, work_dir, false, inner_cmd)
+            let cmd: std.sys.Command = std.sys.command("docker")
+            cmd.args = docker_args
+            gfx803.util.spawn_inherit(cmd, "gfx803 verify: failed to launch docker (${image})")
+        },
+    }
+}
+
+pub fn run_subcommand_pull(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let repo_img: str = "minpeter/rocm-gfx803"
+    let tag: str = "latest"
+    let dest: str = gfx803.util.default_rootfs()
+    let i: u64 = 0u64
+    while i < args.len() {
+        let arg: str = args[i]
+        if arg == "--image" && i + 1u64 < args.len() {
+            repo_img = args[i + 1u64].clone()
+            i = i + 2u64
+        } else if arg == "--tag" && i + 1u64 < args.len() {
+            tag = args[i + 1u64].clone()
+            i = i + 2u64
+        } else if arg == "--dest" && i + 1u64 < args.len() {
+            dest = args[i + 1u64].clone()
+            i = i + 2u64
+        } else if arg == "-h" || arg == "--help" {
+            gfx803.util.println_stdout("Usage: gfx803 pull [--image minpeter/rocm-gfx803] [--tag latest] [--dest ~/rocm10/rootfs]")
+            return 0u8
+        } else {
+            gfx803.util.eprintln_str("gfx803 pull: unknown argument: ${arg}")
+            return 2u8
+        }
+    }
+    let .Some(repo) = gfx803.util.find_repo_root() else {
+        gfx803.util.eprintln_str("gfx803 pull: could not locate rocm-gfx803 repo (set ROCM_GFX803_REPO)")
+        return 1u8
+    }
+    let oci_pull: str = std.path.join(repo, "rocm/oci_pull.py")
+    let cmd: std.sys.Command = std.sys.command("python3")
+    cmd.args.push(oci_pull.clone())
+    cmd.args.push(repo_img)
+    cmd.args.push(tag)
+    cmd.args.push(dest)
+    gfx803.util.spawn_inherit(cmd, "gfx803 pull: failed to run ${oci_pull}")
+}
+
+priv fn path_file_name_opt(p: str) -> Option<str> {
+    try {
+        Option<str>.Some(std.path.file_name(p)?)
+    } catch {
+        std.NotFound {} => Option<str>.None,
+    }
+}
+
+pub fn run_subcommand_examples(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let .Some(repo) = gfx803.util.find_repo_root() else {
+        gfx803.util.eprintln_str("gfx803 examples: could not locate rocm-gfx803 repo (set ROCM_GFX803_REPO)")
+        return 1u8
+    }
+    let ex_dir: str = std.path.join(repo, "examples")
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(ex_dir)?
+    } catch {
+        std.sys.IoError { .. } => {
+            gfx803.util.eprintln_str("gfx803 examples: directory not found at ${ex_dir}")
+            return 1u8
+        },
+    }
+
+    let scripts: Vec<str> = Vec.new()
+    for i in 0u64..entries.len() {
+        let name: str = entries[i].name
+        if name.ends_with(".py") {
+            scripts.push(std.path.join(ex_dir, name))
+        }
+    }
+
+    if args.is_empty() || args[0u64] == "--list" || args[0u64] == "list" {
+        gfx803.util.println_stdout("Available gfx803 live GPU examples (${ex_dir}):")
+        for i in 0u64..scripts.len() {
+            if path_file_name_opt(scripts[i]) is .Some(fname) {
+                gfx803.util.println_stdout("  - ${fname}")
+            }
+        }
+        gfx803.util.println_stdout("\nRun one:  gfx803 examples 01_cnn_amp_training.py")
+        gfx803.util.println_stdout("Run all:  gfx803 examples --all")
+        return 0u8
+    }
+
+    let targets: Vec<str> = Vec.new()
+    if args[0u64] == "--all" || args[0u64] == "all" {
+        for i in 0u64..scripts.len() {
+            targets.push(scripts[i].clone())
+        }
+    } else {
+        let needle: str = args[0u64]
+        for i in 0u64..scripts.len() {
+            if path_file_name_opt(scripts[i]) is .Some(fname) {
+                if fname == needle || fname.contains(needle) {
+                    targets.push(scripts[i].clone())
+                }
+            }
+        }
+        if targets.is_empty() {
+            gfx803.util.eprintln_str("gfx803 examples: no example matching '${needle}'")
+            return 1u8
+        }
+    }
+
+    let failures: u64 = 0u64
+    for i in 0u64..targets.len() {
+        let script: str = targets[i]
+        gfx803.util.println_stdout("\n=== Running ${script} ===")
+        let run_args: Vec<str> = Vec.new()
+        run_args.push("python")
+        run_args.push(script.clone())
+        let code: u8 = run_subcommand_rocm_run(run_args)
+        if code != 0u8 {
+            failures = failures + 1u64
+        }
+    }
+    if failures > 0u64 {
+        gfx803.util.eprintln_str("\n=== Examples failed: ${gfx803.util.u64_to_str(failures)}/${gfx803.util.u64_to_str(targets.len())} ===")
+        1u8
+    } else {
+        let n_s: str = gfx803.util.u64_to_str(targets.len())
+        gfx803.util.println_stdout("\n=== All ${n_s}/${n_s} examples PASSED ===")
+        0u8
+    }
+}

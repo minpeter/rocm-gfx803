@@ -82,7 +82,9 @@ torch/work/
 torch/logs/
 torch/third_party/
 
-# Rust CLI build output
+# CLI build outputs (Blood & Rust)
+cli/.blood/
+cli/target-blood/
 cli/target/
 
 # Standalone SGEMM shim build output

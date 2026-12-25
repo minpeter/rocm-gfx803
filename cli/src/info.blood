@@ -1,0 +1,296 @@
+namespace gfx803.info
+
+@derive(std.Eq, std.Show)
+pub struct InfoArgs {
+    pub rootfs: Option<str>,
+    pub image: Option<str>,
+    pub help: bool,
+}
+
+pub fn InfoArgs.default_args() -> InfoArgs {
+    InfoArgs {
+        rootfs: Option<str>.None,
+        image: Option<str>.None,
+        help: false,
+    }
+}
+
+pub fn parse_info_args(args: Vec<str>) -> InfoArgs fails { gfx803.util.FlagError } {
+    let parsed: InfoArgs = InfoArgs.default_args()
+    let i: u64 = 0u64
+    while i < args.len() {
+        if gfx803.util.parse_runtime_flag(args, i, mut parsed.rootfs, mut parsed.image)? is .Some(step) {
+            i = i + step
+            continue
+        }
+        let arg: str = args[i]
+        if arg == "-h" || arg == "--help" {
+            parsed.help = true
+            return parsed
+        } else {
+            fail gfx803.util.FlagError { message: "unknown argument: ${arg}" }
+        }
+    }
+    parsed
+}
+
+@derive(std.Eq, std.Show)
+pub struct RuntimeInfo {
+    pub device_name: Option<str>,
+    pub torch: str,
+    pub hip: str,
+    pub triton: str,
+    pub onnxruntime: str,
+    pub vllm: str,
+    pub gfx803_ops: str,
+    pub r800_addrlib: str,
+}
+
+pub fn parse_info_output(stdout: str) -> RuntimeInfo {
+    let info: RuntimeInfo = RuntimeInfo {
+        device_name: Option<str>.None,
+        torch: "not installed",
+        hip: "unknown",
+        triton: "not installed",
+        onnxruntime: "not installed",
+        vllm: "not installed",
+        gfx803_ops: "not installed",
+        r800_addrlib: "unknown",
+    }
+    let ls: Vec<str> = std.text.lines(stdout)
+    for i in 0u64..ls.len() {
+        let trimmed: str = ls[i].trim()
+        let .Some(rest) = gfx803.util.strip_prefix(trimmed, "GFX803_INFO:") else {
+            continue
+        }
+        let pair_opt: Option<std.text.Pair> = try {
+            Option<std.text.Pair>.Some(std.text.split_once(rest, "=")?)
+        } catch {
+            std.NotFound {} => Option<std.text.Pair>.None,
+        }
+        let .Some(pair) = pair_opt else {
+            continue
+        }
+        let key: str = pair.before
+        let val: str = pair.after
+        if key == "device" && !val.is_empty() {
+            info.device_name = Option<str>.Some(val.clone())
+        } else if key == "torch" {
+            info.torch = val.clone()
+        } else if key == "hip" {
+            info.hip = val.clone()
+        } else if key == "triton" {
+            info.triton = val.clone()
+        } else if key == "onnxruntime" {
+            info.onnxruntime = val.clone()
+        } else if key == "vllm" {
+            info.vllm = val.clone()
+        } else if key == "gfx803_ops" {
+            info.gfx803_ops = val.clone()
+        } else if key == "r800_addrlib" {
+            info.r800_addrlib = val.clone()
+        }
+    }
+    info
+}
+
+pub struct InfoHostSummary {
+    pub host_os: str,
+    pub kernel: str,
+    pub gpu_summary: str,
+    pub vram_summary: str,
+    pub runtime_location: str,
+}
+
+pub fn format_info_summary(
+    host: InfoHostSummary,
+    runtime: Option<RuntimeInfo>,
+) -> str {
+    let out: std.text.Builder = std.text.Builder.with_capacity(512u64)
+    out.push_str("=== gfx803 info v")
+    out.push_str(gfx803.util.CLI_VERSION)
+    out.push_str(" ===\nHost OS       : ")
+    out.push_str(host.host_os)
+    out.push_str(" (")
+    out.push_str(gfx803.util.host_arch())
+    out.push_str(")\nKernel        : ")
+    out.push_str(host.kernel)
+    out.push_str("\nPolaris GPU   : ")
+    out.push_str(host.gpu_summary)
+    out.push_str("\nVRAM          : ")
+    out.push_str(host.vram_summary)
+    out.push_str("\nRuntime       : ")
+    out.push_str(host.runtime_location)
+    if runtime is .Some(rt) {
+        out.push_str("\nPyTorch       : ")
+        out.push_str(rt.torch)
+        out.push_str("\nHIP           : ")
+        out.push_str(rt.hip)
+        out.push_str("\nTriton        : ")
+        out.push_str(rt.triton)
+        out.push_str("\nONNX Runtime  : ")
+        out.push_str(rt.onnxruntime)
+        out.push_str("\nvLLM          : ")
+        out.push_str(rt.vllm)
+        out.push_str("\ngfx803_ops    : ")
+        out.push_str(rt.gfx803_ops)
+        out.push_str("\nr800 addrlib  : ")
+        out.push_str(rt.r800_addrlib)
+    } else {
+        out.push_str("\nROCm 10.1     : unavailable (run `gfx803 pull`, pass `--rootfs PATH`, or install Docker)")
+    }
+    out.finish()
+}
+
+pub const INFO_PYTHON_SCRIPT: str = r#"
+import ctypes
+import importlib.metadata as md
+import os
+
+def pkg_ver(candidates, import_name=None):
+    for name in candidates:
+        try:
+            return md.version(name)
+        except md.PackageNotFoundError:
+            pass
+    if import_name:
+        try:
+            m = __import__(import_name)
+            return getattr(m, "__version__", "installed")
+        except Exception:
+            pass
+    return "not installed"
+
+torch_ver = pkg_ver(["torch"])
+hip_ver = "unknown"
+dev_name = ""
+try:
+    import torch
+    torch_ver = torch.__version__
+    hip_ver = getattr(torch.version, "hip", None) or "unknown"
+    if torch.cuda.is_available():
+        dev_name = torch.cuda.get_device_name(0)
+except Exception:
+    pass
+
+triton_ver = pkg_ver(["triton"], "triton")
+ort_ver = pkg_ver(["onnxruntime-migraphx", "onnxruntime-rocm", "onnxruntime"], "onnxruntime")
+vllm_ver = pkg_ver(["vllm"])
+
+ops_ver = pkg_ver(["gfx803-ops", "gfx803_ops"])
+try:
+    import gfx803_ops  # noqa: F401
+    if ops_ver == "not installed":
+        ops_ver = "loaded (source)"
+    else:
+        ops_ver = f"{ops_ver} (loaded)"
+except Exception:
+    pass
+
+r800_status = "unknown"
+try:
+    hip = ctypes.CDLL("libamdhip64.so")
+    val = ctypes.c_int(0)
+    # hipDeviceAttributeImageSupport = 10014 in ROCm HIP runtime API
+    rc = hip.hipDeviceGetAttribute(ctypes.byref(val), 10014, 0)
+    r800_lib = "/opt/rocr-r800/lib"
+    ld_path = os.environ.get("LD_LIBRARY_PATH", "")
+    has_r800_dir = r800_lib in ld_path or os.path.exists(f"{r800_lib}/libhsa-runtime64.so")
+    if rc == 0 and val.value == 1:
+        r800_status = f"enabled (imageSupport=1, {r800_lib})" if has_r800_dir else "enabled (imageSupport=1)"
+    elif rc == 0:
+        r800_status = f"disabled (imageSupport={val.value})"
+    else:
+        r800_status = f"probe failed (hipError={rc})"
+except Exception as e:
+    r800_status = f"unavailable ({e})"
+
+print(f"GFX803_INFO:device={dev_name}")
+print(f"GFX803_INFO:torch={torch_ver}")
+print(f"GFX803_INFO:hip={hip_ver}")
+print(f"GFX803_INFO:triton={triton_ver}")
+print(f"GFX803_INFO:onnxruntime={ort_ver}")
+print(f"GFX803_INFO:vllm={vllm_ver}")
+print(f"GFX803_INFO:gfx803_ops={ops_ver}")
+print(f"GFX803_INFO:r800_addrlib={r800_status}")
+"#
+
+pub fn run_subcommand_info(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let parsed: InfoArgs = try {
+        parse_info_args(args)?
+    } catch {
+        gfx803.util.FlagError { message } => {
+            gfx803.util.eprintln_str("gfx803 info: ${message}\nUsage: gfx803 info [--rootfs PATH] [--image IMG | --pytorch215]")
+            return 2u8
+        },
+    }
+    if parsed.help {
+        gfx803.util.println_stdout("Usage: gfx803 info [--rootfs PATH] [--image IMG | --pytorch215]")
+        gfx803.util.println_stdout("Print a compact summary of host OS/kernel, Polaris GPU + VRAM, and ROCm 10.1 runtime versions.")
+        return 0u8
+    }
+
+    let kernel: str = match gfx803.util.read_trimmed("/proc/sys/kernel/osrelease") {
+        .Some(k) => k,
+        .None => "unknown",
+    }
+    let os_name: str = gfx803.util.parse_os_pretty_name()
+
+    let backend_opt: Option<gfx803.util.ExecutionBackend> = Option<gfx803.util.ExecutionBackend>.None
+    let backend_err: str = ""
+    try {
+        backend_opt = Option<gfx803.util.ExecutionBackend>.Some(
+            gfx803.util.probe_execution_backend(parsed.rootfs, parsed.image)?
+        )
+    } catch {
+        gfx803.util.BackendError { message } => {
+            backend_err = message
+        },
+    }
+
+    let runtime_location: str = match backend_opt {
+        .Some(b) => b.display_location(),
+        .None => gfx803.util.resolve_rootfs_path(parsed.rootfs),
+    }
+
+    let runtime: Option<RuntimeInfo> = Option<RuntimeInfo>.None
+    if backend_opt is .Some(backend) {
+        try {
+            let out: std.sys.Output = gfx803.util.run_rocm_python_with_backend(backend, INFO_PYTHON_SCRIPT)?
+            if gfx803.util.exit_is_success(out.status) {
+                runtime = Option<RuntimeInfo>.Some(parse_info_output(out.stdout))
+            } else {
+                let err_t: str = out.stderr.trim()
+                if !err_t.is_empty() {
+                    gfx803.util.eprintln_str("gfx803 info: warning: runtime probe failed: ${err_t}")
+                }
+            }
+        } catch {
+            gfx803.util.BackendError { message } => {
+                gfx803.util.eprintln_str("gfx803 info: warning: ${message}")
+            },
+        }
+    } else {
+        gfx803.util.eprintln_str("gfx803 info: warning: ${backend_err}")
+    }
+
+    let dev_name: Option<str> = match runtime {
+        .Some(rt) => match rt.device_name {
+            .Some(d) => Option<str>.Some(d.clone()),
+            .None => Option<str>.None,
+        },
+        .None => Option<str>.None,
+    }
+    let (gpu_summary, vram_summary) = gfx803.sysfs.summarize_host_gpu_and_vram(dev_name)
+    gfx803.util.println_stdout(format_info_summary(
+        InfoHostSummary {
+            host_os: os_name,
+            kernel,
+            gpu_summary,
+            vram_summary,
+            runtime_location,
+        },
+        runtime,
+    ))
+    0u8
+}

@@ -1,0 +1,620 @@
+namespace gfx803.sysfs
+
+pub struct KfdGpuNode {
+    pub node_id: str,
+    pub gfx_target_version: u32,
+    pub simd_count: u32,
+    pub iolink_flags: Option<u32>,
+    pub marketing_name: str,
+}
+
+pub fn KfdGpuNode.default_with_id(node_id: str) -> KfdGpuNode {
+    KfdGpuNode {
+        node_id: node_id.clone(),
+        gfx_target_version: 0u32,
+        simd_count: 0u32,
+        iolink_flags: Option<u32>.None,
+        marketing_name: "",
+    }
+}
+
+pub fn parse_kfd_properties(node_id: str, content: str) -> KfdGpuNode {
+    let node: KfdGpuNode = KfdGpuNode.default_with_id(node_id)
+    let ls: Vec<str> = std.text.lines(content)
+    for i in 0u64..ls.len() {
+        let parts: Vec<str> = std.text.split_whitespace(ls[i])
+        if parts.len() < 2u64 {
+            continue
+        }
+        let key: str = parts[0u64]
+        let val: str = parts[1u64]
+        if key == "gfx_target_version" {
+            if gfx803.util.parse_u32_opt(val) is .Some(v) {
+                node.gfx_target_version = v
+            }
+        } else if key == "simd_count" {
+            if gfx803.util.parse_u32_opt(val) is .Some(v) {
+                node.simd_count = v
+            }
+        }
+    }
+    node
+}
+
+/// Parses KFD `io_links/*/properties` `flags` field.
+/// In Linux `amdkfd`: bit 2 (0x4) = NO_ATOMICS_32_BIT, bit 3 (0x8) = NO_ATOMICS_64_BIT.
+/// Returns `(atomics_32_ok, atomics_64_ok, raw_flags)`.
+pub fn parse_kfd_iolink_flags(content: str) -> Option<(bool, bool, u32)> {
+    let ls: Vec<str> = std.text.lines(content)
+    for i in 0u64..ls.len() {
+        let parts: Vec<str> = std.text.split_whitespace(ls[i])
+        if parts.len() >= 2u64 && parts[0u64] == "flags" {
+            if gfx803.util.parse_u32_opt(parts[1u64]) is .Some(val) {
+                return Option<(bool, bool, u32)>.Some(((val & 4u32) == 0u32, (val & 8u32) == 0u32, val))
+            }
+        }
+    }
+    Option<(bool, bool, u32)>.None
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub struct DpmClockInfo {
+    pub active_mhz: Option<u32>,
+    pub min_mhz: Option<u32>,
+    pub max_mhz: Option<u32>,
+    pub states: u64,
+}
+
+pub fn DpmClockInfo.empty() -> DpmClockInfo {
+    DpmClockInfo {
+        active_mhz: Option<u32>.None,
+        min_mhz: Option<u32>.None,
+        max_mhz: Option<u32>.None,
+        states: 0u64,
+    }
+}
+
+/// Parses `/sys/class/drm/card*/device/pp_dpm_sclk` (or `pp_dpm_mclk`) into `DpmClockInfo`.
+pub fn parse_pp_dpm_sclk(content: str) -> DpmClockInfo {
+    let info: DpmClockInfo = DpmClockInfo.empty()
+    let ls: Vec<str> = std.text.lines(content)
+    for i in 0u64..ls.len() {
+        let trimmed: str = ls[i].trim()
+        if trimmed.is_empty() {
+            continue
+        }
+        let is_active: bool = trimmed.ends_with("*")
+        let toks: Vec<str> = std.text.split_whitespace(trimmed)
+        for j in 0u64..toks.len() {
+            let tok: str = toks[j]
+            let num_opt: Option<str> = match gfx803.util.strip_suffix(tok, "Mhz") {
+                .Some(s) => Option<str>.Some(s),
+                .None => gfx803.util.strip_suffix(tok, "MHz"),
+            }
+            if num_opt is .Some(num_str) {
+                if gfx803.util.parse_u32_opt(num_str) is .Some(mhz) {
+                    info.states = info.states + 1u64
+                    info.min_mhz = match info.min_mhz {
+                        .Some(cur) => Option<u32>.Some(if mhz < cur { mhz } else { cur }),
+                        .None => Option<u32>.Some(mhz),
+                    }
+                    info.max_mhz = match info.max_mhz {
+                        .Some(cur) => Option<u32>.Some(if mhz > cur { mhz } else { cur }),
+                        .None => Option<u32>.Some(mhz),
+                    }
+                    if is_active {
+                        info.active_mhz = Option<u32>.Some(mhz)
+                    }
+                }
+            }
+        }
+    }
+    info
+}
+
+/// Parses `/sys/class/drm/card*/device/pp_dpm_mclk` and returns `(max_mhz, active_mhz)`.
+pub fn parse_pp_dpm_mclk(content: str) -> (Option<u32>, Option<u32>) {
+    let info: DpmClockInfo = parse_pp_dpm_sclk(content)
+    (info.max_mhz, info.active_mhz)
+}
+
+pub struct DrmCardEntry {
+    pub card: str,
+    pub dev_path: str,
+}
+
+pub fn discover_kfd_gpu_nodes_at(base: str) -> Vec<KfdGpuNode> needs { std.sys.Fs } {
+    let nodes: Vec<KfdGpuNode> = Vec.new()
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(base)?
+    } catch {
+        std.sys.IoError { .. } => return nodes,
+    }
+    for i in 0u64..entries.len() {
+        let name: str = entries[i].name
+        let dir: str = std.path.join(base, name)
+        let .Some(props) = gfx803.util.read_text_opt(std.path.join(dir, "properties")) else {
+            continue
+        }
+        let node: KfdGpuNode = parse_kfd_properties(name, props)
+        if node.simd_count > 0u32 {
+            node.marketing_name = match gfx803.util.read_trimmed(std.path.join(dir, "name")) {
+                .Some(n) => n,
+                .None => "",
+            }
+            if gfx803.util.read_text_opt(std.path.join(dir, "io_links/0/properties")) is .Some(iolink_props) {
+                if parse_kfd_iolink_flags(iolink_props) is .Some((_, _, flags)) {
+                    node.iolink_flags = Option<u32>.Some(flags)
+                }
+            }
+            nodes.push(node)
+        }
+    }
+    nodes
+}
+
+pub fn discover_kfd_gpu_nodes() -> Vec<KfdGpuNode> needs { std.sys.Fs } {
+    discover_kfd_gpu_nodes_at("/sys/class/kfd/kfd/topology/nodes")
+}
+
+pub fn find_amd_drm_cards_at(drm_root: str) -> Vec<DrmCardEntry> needs { std.sys.Fs } {
+    let cards: Vec<DrmCardEntry> = Vec.new()
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(drm_root)?
+    } catch {
+        std.sys.IoError { .. } => return cards,
+    }
+    for i in 0u64..entries.len() {
+        let name: str = entries[i].name
+        if !name.starts_with("card") || name.contains("-") {
+            continue
+        }
+        let dev: str = std.path.join(std.path.join(drm_root, name), "device")
+        if gfx803.util.read_trimmed(std.path.join(dev, "vendor")) is .Some(vendor) {
+            if vendor == "0x1002" {
+                cards.push(DrmCardEntry { card: name.clone(), dev_path: dev })
+            }
+        }
+    }
+    cards
+}
+
+pub fn find_amd_drm_cards() -> Vec<DrmCardEntry> needs { std.sys.Fs } {
+    find_amd_drm_cards_at("/sys/class/drm")
+}
+
+pub fn polaris_pci_name(device_id: str) -> str {
+    let lower: str = std.text.ascii_lower_str(device_id)
+    if lower == "0x67df" {
+        "AMD Radeon RX 470/480/570/580/590 (Polaris 10)"
+    } else if lower == "0x67ef" {
+        "AMD Radeon RX 460/560 (Polaris 11)"
+    } else if lower == "0x67ff" {
+        "AMD Radeon RX 560 (Polaris 21)"
+    } else if lower == "0x699f" {
+        "AMD Radeon RX 550 (Polaris 12)"
+    } else if lower == "0x67c0" || lower == "0x67c4" || lower == "0x67c7" {
+        "AMD Radeon Pro WX 7100/5100 (Polaris 10)"
+    } else if lower == "0x67e0" || lower == "0x67e3" || lower == "0x67e8" {
+        "AMD Radeon Pro WX 4100/4130 (Polaris 11)"
+    } else {
+        "AMD Radeon GPU"
+    }
+}
+
+pub fn parse_uevent_field(content: str, key: str) -> Option<str> {
+    let prefix: str = "${key}="
+    let ls: Vec<str> = std.text.lines(content)
+    for i in 0u64..ls.len() {
+        if gfx803.util.strip_prefix(ls[i], prefix) is .Some(val) {
+            let trimmed: str = val.trim()
+            if !trimmed.is_empty() {
+                return Option<str>.Some(trimmed.clone())
+            }
+        }
+    }
+    Option<str>.None
+}
+
+@derive(Copy)
+pub struct HwmonTelemetry {
+    pub temp_c: Option<f64>,
+    pub fan_rpm: Option<u32>,
+    pub power_w: Option<f64>,
+}
+
+pub fn HwmonTelemetry.empty() -> HwmonTelemetry {
+    HwmonTelemetry {
+        temp_c: Option<f64>.None,
+        fan_rpm: Option<u32>.None,
+        power_w: Option<f64>.None,
+    }
+}
+
+/// Reads temperature (`temp1_input` mC), fan speed (`fan1_input` RPM), and power draw
+/// (`power1_average` or fallback `power1_input` in uW) from `dev/hwmon/hwmon*`.
+pub fn read_hwmon_telemetry(dev: str) -> HwmonTelemetry needs { std.sys.Fs } {
+    let out: HwmonTelemetry = HwmonTelemetry.empty()
+    let hwmon_root: str = std.path.join(dev, "hwmon")
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(hwmon_root)?
+    } catch {
+        std.sys.IoError { .. } => return out,
+    }
+    for i in 0u64..entries.len() {
+        let dir: str = std.path.join(hwmon_root, entries[i].name)
+        if out.temp_c is .None {
+            if gfx803.util.read_trimmed(std.path.join(dir, "temp1_input")) is .Some(raw) {
+                if gfx803.util.parse_i64_opt(raw) is .Some(millideg) {
+                    out.temp_c = Option<f64>.Some(millideg.to_f64() / 1000.0)
+                }
+            }
+        }
+        if out.fan_rpm is .None {
+            if gfx803.util.read_trimmed(std.path.join(dir, "fan1_input")) is .Some(raw) {
+                if gfx803.util.parse_u32_opt(raw) is .Some(rpm) {
+                    out.fan_rpm = Option<u32>.Some(rpm)
+                }
+            }
+        }
+        if out.power_w is .None {
+            let raw_pw: Option<str> = match gfx803.util.read_trimmed(std.path.join(dir, "power1_average")) {
+                .Some(s) => Option<str>.Some(s),
+                .None => gfx803.util.read_trimmed(std.path.join(dir, "power1_input")),
+            }
+            if raw_pw is .Some(raw) {
+                if gfx803.util.parse_u64_opt(raw) is .Some(uw) {
+                    out.power_w = Option<f64>.Some(uw.to_f64() / 1000000.0)
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn has_devcoredump(dev: str) -> bool needs { std.sys.Fs } {
+    gfx803.util.path_exists_follow(std.path.join(dev, "devcoredump/data"))
+}
+
+@derive(std.Eq, std.Show)
+pub struct KernelFaultStatus {
+    pub smc_fault: bool,
+    pub ib_test_failed: bool,
+    pub vm_fault: bool,
+    pub baco_reset: bool,
+    pub total_fault_lines: u64,
+    pub recent_faults: Vec<str>,
+}
+
+pub fn KernelFaultStatus.clean() -> KernelFaultStatus {
+    KernelFaultStatus {
+        smc_fault: false,
+        ib_test_failed: false,
+        vm_fault: false,
+        baco_reset: false,
+        total_fault_lines: 0u64,
+        recent_faults: Vec.new(),
+    }
+}
+
+pub fn KernelFaultStatus.has_any_fault(st: KernelFaultStatus) -> bool {
+    st.smc_fault || st.ib_test_failed || st.vm_fault || st.baco_reset
+}
+
+pub fn KernelFaultStatus.summary_label(st: KernelFaultStatus) -> str {
+    if st.smc_fault {
+        "SMC_FAULT"
+    } else if st.ib_test_failed {
+        "IB_TEST_FAILED"
+    } else if st.vm_fault {
+        "VM_FAULT"
+    } else if st.baco_reset {
+        "BACO_RESET"
+    } else {
+        "OK"
+    }
+}
+
+priv fn vec_contains_str(xs: Vec<str>, target: str) -> bool {
+    for i in 0u64..xs.len() {
+        if xs[i] == target {
+            return true
+        }
+    }
+    false
+}
+
+/// Parses kernel log output (`journalctl -k` or `dmesg`) for Polaris `amdgpu` SMC/BACO/IB/VM faults.
+pub fn parse_kernel_amdgpu_faults(log: str) -> KernelFaultStatus {
+    let status: KernelFaultStatus = KernelFaultStatus.clean()
+    let ls: Vec<str> = std.text.lines(log)
+    let prev_is_amdgpu: bool = false
+
+    for i in 0u64..ls.len() {
+        let trimmed: str = ls[i].trim()
+        let lower: str = std.text.ascii_lower_str(trimmed)
+        let mentions_amdgpu: bool = lower.contains("amdgpu")
+        // Note: Linux 7.0 amdgpu prints `amdgpu 0000:01:00.0:\n    last message was failed ret is 0`
+        // across two lines, so allow continuation lines immediately following an amdgpu header.
+        let relevant: bool = mentions_amdgpu || prev_is_amdgpu
+        prev_is_amdgpu = mentions_amdgpu
+
+        if !relevant {
+            continue
+        }
+
+        let matched: bool = false
+        if lower.contains("last message was failed")
+            || lower.contains("failed to send message")
+            || (lower.contains("smc") && lower.contains("failed"))
+        {
+            status.smc_fault = true
+            matched = true
+        }
+        if lower.contains("ib test failed") || lower.contains("ring test failed") {
+            status.ib_test_failed = true
+            matched = true
+        }
+        if lower.contains("vm fault")
+            || lower.contains("gpu fault detected")
+            || lower.contains("page fault")
+        {
+            status.vm_fault = true
+            matched = true
+        }
+        if (lower.contains("baco") && (lower.contains("fail") || lower.contains("reset")))
+            || lower.contains("gpu reset failed")
+            || lower.contains("gpu recovery")
+        {
+            status.baco_reset = true
+            matched = true
+        }
+
+        if matched {
+            status.total_fault_lines = status.total_fault_lines + 1u64
+            let entry: str = trimmed.clone()
+            if status.recent_faults.len() < 5u64 && !vec_contains_str(status.recent_faults, entry) {
+                status.recent_faults.push(entry)
+            }
+        }
+    }
+
+    status
+}
+
+/// Probes recent kernel messages for `amdgpu` fault signals without touching `/dev/kfd` or the GPU.
+pub fn probe_kernel_amdgpu_faults() -> KernelFaultStatus needs { std.sys.Process } {
+    let jcmd: std.sys.Command = std.sys.command("journalctl")
+    jcmd.args.push("-k")
+    jcmd.args.push("-n")
+    jcmd.args.push("120")
+    jcmd.args.push("--no-pager")
+    let j_opt: Option<KernelFaultStatus> = try {
+        let out: std.sys.Output = std.sys.Process.run_status(jcmd)?
+        if gfx803.util.exit_is_success(out.status) {
+            Option<KernelFaultStatus>.Some(parse_kernel_amdgpu_faults(out.stdout))
+        } else {
+            Option<KernelFaultStatus>.None
+        }
+    } catch {
+        std.sys.IoError { .. } => Option<KernelFaultStatus>.None,
+    }
+    if j_opt is .Some(st) {
+        return st
+    }
+
+    let dcmd: std.sys.Command = std.sys.command("dmesg")
+    let d_opt: Option<KernelFaultStatus> = try {
+        let out: std.sys.Output = std.sys.Process.run_status(dcmd)?
+        if gfx803.util.exit_is_success(out.status) {
+            let ls: Vec<str> = std.text.lines(out.stdout)
+            let start: u64 = if ls.len() > 120u64 { ls.len() - 120u64 } else { 0u64 }
+            let buf: std.text.Builder = std.text.Builder.new()
+            for i in start..ls.len() {
+                if i > start {
+                    buf.push_str("\n")
+                }
+                buf.push_str(ls[i])
+            }
+            Option<KernelFaultStatus>.Some(parse_kernel_amdgpu_faults(buf.finish()))
+        } else {
+            Option<KernelFaultStatus>.None
+        }
+    } catch {
+        std.sys.IoError { .. } => Option<KernelFaultStatus>.None,
+    }
+    if d_opt is .Some(st) {
+        return st
+    }
+
+    KernelFaultStatus.clean()
+}
+
+pub struct CardTelemetry {
+    pub card: str,
+    pub gpu_name: str,
+    pub pci_id: str,
+    pub pci_slot: Option<str>,
+    pub vram_used_mib: Option<u64>,
+    pub vram_total_mib: Option<u64>,
+    pub vram_free_mib: Option<u64>,
+    pub vram_used_pct: Option<f64>,
+    pub gpu_busy_percent: Option<u32>,
+    pub sclk: DpmClockInfo,
+    pub mclk: DpmClockInfo,
+    pub dpm_level: Option<str>,
+    pub temp_c: Option<f64>,
+    pub fan_rpm: Option<u32>,
+    pub power_w: Option<f64>,
+    pub devcoredump: bool,
+    pub smc_reads_skipped: bool,
+}
+
+/// Reads telemetry for a single DRM card from sysfs.
+/// When `skip_smc_reads` is true (e.g. active SMC/BACO fault detected in kernel log),
+/// only driver-memory sysfs files (PCI ID, VRAM, devcoredump) are read so the CLI
+/// never blocks in D-state waiting on a wedged SMC mailbox.
+pub fn read_card_telemetry(
+    card: str,
+    dev: str,
+    kfd_name: Option<str>,
+    skip_smc_reads: bool,
+) -> CardTelemetry needs { std.sys.Fs } {
+    let device_id: str = match gfx803.util.read_trimmed(std.path.join(dev, "device")) {
+        .Some(s) => s,
+        .None => "unknown",
+    }
+    let uevent: Option<str> = gfx803.util.read_text_opt(std.path.join(dev, "uevent"))
+    let pci_slot: Option<str> = match uevent {
+        .Some(u) => parse_uevent_field(u, "PCI_SLOT_NAME"),
+        .None => Option<str>.None,
+    }
+    let pci_id_opt: Option<str> = match uevent {
+        .Some(u) => parse_uevent_field(u, "PCI_ID"),
+        .None => Option<str>.None,
+    }
+    let pci_id: str = match pci_id_opt {
+        .Some(v) => v,
+        .None => {
+            let trimmed_id: str = match gfx803.util.strip_prefix(device_id, "0x") {
+                .Some(rest) => rest,
+                .None => device_id.clone(),
+            }
+            "1002:${trimmed_id}"
+        },
+    }
+
+    let product: Option<str> = match gfx803.util.read_trimmed(std.path.join(dev, "product_name")) {
+        .Some(p) => if !p.is_empty() { Option<str>.Some(p) } else { Option<str>.None },
+        .None => Option<str>.None,
+    }
+    let kfd_clean: Option<str> = match kfd_name {
+        .Some(k) => if !k.is_empty() { Option<str>.Some(k.clone()) } else { Option<str>.None },
+        .None => Option<str>.None,
+    }
+    let gpu_name: str = match product {
+        .Some(p) => p,
+        .None => match kfd_clean {
+            .Some(kfd) => "${polaris_pci_name(device_id)} (${kfd})",
+            .None => polaris_pci_name(device_id),
+        },
+    }
+
+    let vram_used_bytes: Option<u64> = match gfx803.util.read_trimmed(std.path.join(dev, "mem_info_vram_used")) {
+        .Some(s) => gfx803.util.parse_u64_opt(s),
+        .None => Option<u64>.None,
+    }
+    let vram_total_bytes: Option<u64> = match gfx803.util.read_trimmed(std.path.join(dev, "mem_info_vram_total")) {
+        .Some(s) => gfx803.util.parse_u64_opt(s),
+        .None => Option<u64>.None,
+    }
+
+    let vram_used_mib: Option<u64> = Option<u64>.None
+    let vram_total_mib: Option<u64> = Option<u64>.None
+    let vram_free_mib: Option<u64> = Option<u64>.None
+    let vram_used_pct: Option<f64> = Option<f64>.None
+    if vram_used_bytes is .Some(u) {
+        if vram_total_bytes is .Some(t) {
+            let u_mib: u64 = u / (1024u64 * 1024u64)
+            let t_mib: u64 = t / (1024u64 * 1024u64)
+            let f_mib: u64 = if t_mib >= u_mib { t_mib - u_mib } else { 0u64 }
+            let pct: f64 = if t > 0u64 { (u.to_f64() / t.to_f64()) * 100.0 } else { 0.0 }
+            vram_used_mib = Option<u64>.Some(u_mib)
+            vram_total_mib = Option<u64>.Some(t_mib)
+            vram_free_mib = Option<u64>.Some(f_mib)
+            vram_used_pct = Option<f64>.Some(pct)
+        }
+    }
+
+    let devcoredump: bool = has_devcoredump(dev)
+
+    let gpu_busy_percent: Option<u32> = Option<u32>.None
+    let sclk: DpmClockInfo = DpmClockInfo.empty()
+    let mclk: DpmClockInfo = DpmClockInfo.empty()
+    let dpm_level: Option<str> = Option<str>.None
+    let hwmon: HwmonTelemetry = HwmonTelemetry.empty()
+
+    if !skip_smc_reads {
+        gpu_busy_percent = match gfx803.util.read_trimmed(std.path.join(dev, "gpu_busy_percent")) {
+            .Some(s) => gfx803.util.parse_u32_opt(s),
+            .None => Option<u32>.None,
+        }
+        if gfx803.util.read_trimmed(std.path.join(dev, "pp_dpm_sclk")) is .Some(s) {
+            sclk = parse_pp_dpm_sclk(s)
+        }
+        if gfx803.util.read_trimmed(std.path.join(dev, "pp_dpm_mclk")) is .Some(s) {
+            mclk = parse_pp_dpm_sclk(s)
+        }
+        dpm_level = gfx803.util.read_trimmed(std.path.join(dev, "power_dpm_force_performance_level"))
+        hwmon = read_hwmon_telemetry(dev)
+    }
+
+    CardTelemetry {
+        card: card.clone(),
+        gpu_name,
+        pci_id,
+        pci_slot,
+        vram_used_mib,
+        vram_total_mib,
+        vram_free_mib,
+        vram_used_pct,
+        gpu_busy_percent,
+        sclk,
+        mclk,
+        dpm_level,
+        temp_c: hwmon.temp_c,
+        fan_rpm: hwmon.fan_rpm,
+        power_w: hwmon.power_w,
+        devcoredump,
+        smc_reads_skipped: skip_smc_reads,
+    }
+}
+
+pub fn summarize_host_gpu_and_vram(runtime_device_name: Option<str>) -> (str, str) needs { std.sys.Fs } {
+    let nodes: Vec<KfdGpuNode> = discover_kfd_gpu_nodes()
+    let gpu_summary: str = if nodes.len() > 0u64 {
+        let node: KfdGpuNode = nodes[0u64]
+        let arch: str = if node.gfx_target_version == 80003u32 || node.gfx_target_version == 80300u32 {
+            "gfx803"
+        } else {
+            "gfx_target=${gfx803.util.u32_to_str(node.gfx_target_version)}"
+        }
+        let simds: str = gfx803.util.u32_to_str(node.simd_count)
+        match runtime_device_name {
+            .Some(name) => {
+                if !name.is_empty() {
+                    "${name} (${node.marketing_name}, ${arch}, ${simds} SIMDs)"
+                } else {
+                    "${node.marketing_name} (${arch}, ${simds} SIMDs)"
+                }
+            },
+            .None => "${node.marketing_name} (${arch}, ${simds} SIMDs)",
+        }
+    } else {
+        match runtime_device_name {
+            .Some(name) => name.clone(),
+            .None => "none detected",
+        }
+    }
+
+    let cards: Vec<DrmCardEntry> = find_amd_drm_cards()
+    let vram_summary: str = "unknown"
+    if cards.len() > 0u64 {
+        let card: str = cards[0u64].card
+        let dev: str = cards[0u64].dev_path
+        if gfx803.util.read_trimmed(std.path.join(dev, "mem_info_vram_used")) is .Some(used_s) {
+            if gfx803.util.read_trimmed(std.path.join(dev, "mem_info_vram_total")) is .Some(total_s) {
+                if gfx803.util.parse_u64_opt(used_s) is .Some(used) {
+                    if gfx803.util.parse_u64_opt(total_s) is .Some(total) {
+                        let u_mib: u64 = used / (1024u64 * 1024u64)
+                        let t_mib: u64 = total / (1024u64 * 1024u64)
+                        let free_mib: u64 = if t_mib >= u_mib { t_mib - u_mib } else { 0u64 }
+                        vram_summary = "${gfx803.util.u64_to_str(t_mib)} MiB total (${gfx803.util.u64_to_str(u_mib)} MiB used, ${gfx803.util.u64_to_str(free_mib)} MiB free, ${card})"
+                    }
+                }
+            }
+        }
+    }
+
+    (gpu_summary, vram_summary)
+}

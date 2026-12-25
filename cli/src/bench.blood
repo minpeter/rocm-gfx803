@@ -1,0 +1,696 @@
+namespace gfx803.bench
+
+@derive(std.Eq, std.Show)
+pub struct BenchArgs {
+    pub rootfs: Option<str>,
+    pub image: Option<str>,
+    pub as_json: bool,
+    pub help: bool,
+}
+
+pub fn BenchArgs.default_args() -> BenchArgs {
+    BenchArgs {
+        rootfs: Option<str>.None,
+        image: Option<str>.None,
+        as_json: false,
+        help: false,
+    }
+}
+
+pub fn parse_bench_args(args: Vec<str>) -> BenchArgs fails { gfx803.util.FlagError } {
+    let parsed: BenchArgs = BenchArgs.default_args()
+    let i: u64 = 0u64
+    while i < args.len() {
+        if gfx803.util.parse_runtime_flag(args, i, mut parsed.rootfs, mut parsed.image)? is .Some(step) {
+            i = i + step
+            continue
+        }
+        let arg: str = args[i]
+        if arg == "--json" {
+            parsed.as_json = true
+            i = i + 1u64
+        } else if arg == "-h" || arg == "--help" {
+            parsed.help = true
+            return parsed
+        } else {
+            fail gfx803.util.FlagError { message: "unknown argument: ${arg}" }
+        }
+    }
+    parsed
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub struct GemvBench {
+    pub ms: f64,
+    pub gb_per_s: f64,
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub struct SplitKBench {
+    pub tflops: f64,
+    pub latency_ms: f64,
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub struct FlashAttnBench {
+    pub latency_ms: f64,
+    pub peak_mib: f64,
+    pub tflops: f64,
+}
+
+pub struct BenchResult {
+    pub device: str,
+    pub torch_version: str,
+    pub hip_version: str,
+    pub fp16_tflops: f64,
+    pub fp16_ms: f64,
+    pub fp32_tflops: f64,
+    pub fp32_ms: f64,
+    pub gemv_1x4096_fp16: Option<GemvBench>,
+    pub splitk_256x256x8192_fp16: Option<SplitKBench>,
+    pub flash_attn_4096_causal_fp16: Option<FlashAttnBench>,
+    pub h2d_gbs: f64,
+    pub h2d_ms: f64,
+    pub d2h_gbs: f64,
+    pub d2h_ms: f64,
+    pub topk_us: f64,
+    pub topk_ok: bool,
+}
+
+pub struct BenchParseError {
+    pub message: str,
+}
+
+pub fn parse_bench_output(stdout: str) -> BenchResult fails { BenchParseError } {
+    let device: Option<str> = Option<str>.None
+    let torch_version: Option<str> = Option<str>.None
+    let hip_version: Option<str> = Option<str>.None
+    let fp16_tflops: Option<f64> = Option<f64>.None
+    let fp16_ms: Option<f64> = Option<f64>.None
+    let fp32_tflops: Option<f64> = Option<f64>.None
+    let fp32_ms: Option<f64> = Option<f64>.None
+    let gemv_ms: Option<f64> = Option<f64>.None
+    let gemv_gbs: Option<f64> = Option<f64>.None
+    let splitk_tflops: Option<f64> = Option<f64>.None
+    let splitk_ms: Option<f64> = Option<f64>.None
+    let flash_attn_ms: Option<f64> = Option<f64>.None
+    let flash_attn_peak_mib: Option<f64> = Option<f64>.None
+    let flash_attn_tflops: Option<f64> = Option<f64>.None
+    let h2d_gbs: Option<f64> = Option<f64>.None
+    let h2d_ms: Option<f64> = Option<f64>.None
+    let d2h_gbs: Option<f64> = Option<f64>.None
+    let d2h_ms: Option<f64> = Option<f64>.None
+    let topk_us: Option<f64> = Option<f64>.None
+    let topk_ok: Option<bool> = Option<bool>.None
+
+    let ls: Vec<str> = std.text.lines(stdout)
+    for i in 0u64..ls.len() {
+        let trimmed: str = ls[i].trim()
+        let .Some(rest) = gfx803.util.strip_prefix(trimmed, "GFX803_BENCH:") else {
+            continue
+        }
+        let pair_opt: Option<std.text.Pair> = try {
+            Option<std.text.Pair>.Some(std.text.split_once(rest, "=")?)
+        } catch {
+            std.NotFound {} => Option<std.text.Pair>.None,
+        }
+        let .Some(pair) = pair_opt else {
+            continue
+        }
+        let key: str = pair.before
+        let val: str = pair.after
+        if key == "device" {
+            device = Option<str>.Some(val.clone())
+        } else if key == "torch" {
+            torch_version = Option<str>.Some(val.clone())
+        } else if key == "hip" {
+            hip_version = Option<str>.Some(val.clone())
+        } else if key == "fp16_tflops" {
+            fp16_tflops = gfx803.util.parse_f64_opt(val)
+        } else if key == "fp16_ms" {
+            fp16_ms = gfx803.util.parse_f64_opt(val)
+        } else if key == "fp32_tflops" {
+            fp32_tflops = gfx803.util.parse_f64_opt(val)
+        } else if key == "fp32_ms" {
+            fp32_ms = gfx803.util.parse_f64_opt(val)
+        } else if key == "gemv_ms" {
+            gemv_ms = gfx803.util.parse_f64_opt(val)
+        } else if key == "gemv_gbs" {
+            gemv_gbs = gfx803.util.parse_f64_opt(val)
+        } else if key == "splitk_tflops" {
+            splitk_tflops = gfx803.util.parse_f64_opt(val)
+        } else if key == "splitk_ms" {
+            splitk_ms = gfx803.util.parse_f64_opt(val)
+        } else if key == "flash_attn_ms" {
+            flash_attn_ms = gfx803.util.parse_f64_opt(val)
+        } else if key == "flash_attn_peak_mib" {
+            flash_attn_peak_mib = gfx803.util.parse_f64_opt(val)
+        } else if key == "flash_attn_tflops" {
+            flash_attn_tflops = gfx803.util.parse_f64_opt(val)
+        } else if key == "h2d_gbs" {
+            h2d_gbs = gfx803.util.parse_f64_opt(val)
+        } else if key == "h2d_ms" {
+            h2d_ms = gfx803.util.parse_f64_opt(val)
+        } else if key == "d2h_gbs" {
+            d2h_gbs = gfx803.util.parse_f64_opt(val)
+        } else if key == "d2h_ms" {
+            d2h_ms = gfx803.util.parse_f64_opt(val)
+        } else if key == "topk_us" {
+            topk_us = gfx803.util.parse_f64_opt(val)
+        } else if key == "topk_ok" {
+            topk_ok = Option<bool>.Some(val == "true" || val == "1")
+        }
+    }
+
+    let gemv_1x4096_fp16: Option<GemvBench> = Option<GemvBench>.None
+    if gemv_ms is .Some(ms) {
+        if gemv_gbs is .Some(gb_per_s) {
+            gemv_1x4096_fp16 = Option<GemvBench>.Some(GemvBench { ms, gb_per_s })
+        }
+    }
+    let splitk_256x256x8192_fp16: Option<SplitKBench> = Option<SplitKBench>.None
+    if splitk_tflops is .Some(tflops) {
+        if splitk_ms is .Some(latency_ms) {
+            splitk_256x256x8192_fp16 = Option<SplitKBench>.Some(SplitKBench { tflops, latency_ms })
+        }
+    }
+    let flash_attn_4096_causal_fp16: Option<FlashAttnBench> = Option<FlashAttnBench>.None
+    if flash_attn_ms is .Some(latency_ms) {
+        if flash_attn_peak_mib is .Some(peak_mib) {
+            if flash_attn_tflops is .Some(tflops) {
+                flash_attn_4096_causal_fp16 = Option<FlashAttnBench>.Some(FlashAttnBench {
+                    latency_ms,
+                    peak_mib,
+                    tflops,
+                })
+            }
+        }
+    }
+
+    let .Some(dev_v) = device else {
+        fail BenchParseError { message: "missing device in benchmark output" }
+    }
+    let .Some(fp16_tf) = fp16_tflops else {
+        fail BenchParseError { message: "missing fp16_tflops in benchmark output" }
+    }
+    let .Some(fp16_m) = fp16_ms else {
+        fail BenchParseError { message: "missing fp16_ms in benchmark output" }
+    }
+    let .Some(fp32_tf) = fp32_tflops else {
+        fail BenchParseError { message: "missing fp32_tflops in benchmark output" }
+    }
+    let .Some(fp32_m) = fp32_ms else {
+        fail BenchParseError { message: "missing fp32_ms in benchmark output" }
+    }
+    let .Some(h2d_g) = h2d_gbs else {
+        fail BenchParseError { message: "missing h2d_gbs in benchmark output" }
+    }
+    let .Some(h2d_m) = h2d_ms else {
+        fail BenchParseError { message: "missing h2d_ms in benchmark output" }
+    }
+    let .Some(d2h_g) = d2h_gbs else {
+        fail BenchParseError { message: "missing d2h_gbs in benchmark output" }
+    }
+    let .Some(d2h_m) = d2h_ms else {
+        fail BenchParseError { message: "missing d2h_ms in benchmark output" }
+    }
+    let .Some(tk_u) = topk_us else {
+        fail BenchParseError { message: "missing topk_us in benchmark output" }
+    }
+    let .Some(tk_ok) = topk_ok else {
+        fail BenchParseError { message: "missing topk_ok in benchmark output" }
+    }
+
+    BenchResult {
+        device: dev_v.clone(),
+        torch_version: match torch_version {
+            .Some(v) => v.clone(),
+            .None => "unknown",
+        },
+        hip_version: match hip_version {
+            .Some(v) => v.clone(),
+            .None => "unknown",
+        },
+        fp16_tflops: fp16_tf,
+        fp16_ms: fp16_m,
+        fp32_tflops: fp32_tf,
+        fp32_ms: fp32_m,
+        gemv_1x4096_fp16,
+        splitk_256x256x8192_fp16,
+        flash_attn_4096_causal_fp16,
+        h2d_gbs: h2d_g,
+        h2d_ms: h2d_m,
+        d2h_gbs: d2h_g,
+        d2h_ms: d2h_m,
+        topk_us: tk_u,
+        topk_ok: tk_ok,
+    }
+}
+
+pub fn format_bench_json(res: BenchResult, host_os: str, kernel: str) -> str {
+    let gemv_json: str = match res.gemv_1x4096_fp16 {
+        .Some(g) => "{ \"ms\": ${gfx803.util.fmt_f64_fixed(g.ms, 3u64)}, \"gb_per_s\": ${gfx803.util.fmt_f64_fixed(g.gb_per_s, 2u64)} }",
+        .None => "null",
+    }
+    let splitk_json: str = match res.splitk_256x256x8192_fp16 {
+        .Some(s) => "{ \"tflops\": ${gfx803.util.fmt_f64_fixed(s.tflops, 2u64)}, \"latency_ms\": ${gfx803.util.fmt_f64_fixed(s.latency_ms, 3u64)} }",
+        .None => "null",
+    }
+    let flash_json: str = match res.flash_attn_4096_causal_fp16 {
+        .Some(f) => "{ \"latency_ms\": ${gfx803.util.fmt_f64_fixed(f.latency_ms, 2u64)}, \"peak_mib\": ${gfx803.util.fmt_f64_fixed(f.peak_mib, 1u64)}, \"tflops\": ${gfx803.util.fmt_f64_fixed(f.tflops, 2u64)} }",
+        .None => "null",
+    }
+
+    let out: std.text.Builder = std.text.Builder.with_capacity(1024u64)
+    out.push_str("{\n")
+    out.push_str("  \"schema\": \"minpeter/rocm-gfx803/cli-bench-v2\",\n")
+    out.push_str("  \"cli_version\": \"")
+    out.push_str(gfx803.util.CLI_VERSION)
+    out.push_str("\",\n")
+    out.push_str("  \"host\": {\n")
+    out.push_str("    \"os\": \"")
+    out.push_str(gfx803.util.json_escape(host_os))
+    out.push_str("\",\n")
+    out.push_str("    \"kernel\": \"")
+    out.push_str(gfx803.util.json_escape(kernel))
+    out.push_str("\",\n")
+    out.push_str("    \"arch\": \"")
+    out.push_str(gfx803.util.host_arch())
+    out.push_str("\"\n")
+    out.push_str("  },\n")
+    out.push_str("  \"runtime\": {\n")
+    out.push_str("    \"device\": \"")
+    out.push_str(gfx803.util.json_escape(res.device))
+    out.push_str("\",\n")
+    out.push_str("    \"torch\": \"")
+    out.push_str(gfx803.util.json_escape(res.torch_version))
+    out.push_str("\",\n")
+    out.push_str("    \"hip\": \"")
+    out.push_str(gfx803.util.json_escape(res.hip_version))
+    out.push_str("\"\n")
+    out.push_str("  },\n")
+    out.push_str("  \"benchmarks\": {\n")
+    out.push_str("    \"hgemm_2048_fp16\": { \"tflops\": ")
+    out.push_str(gfx803.util.fmt_f64_fixed(res.fp16_tflops, 2u64))
+    out.push_str(", \"latency_ms\": ")
+    out.push_str(gfx803.util.fmt_f64_fixed(res.fp16_ms, 2u64))
+    out.push_str(" },\n")
+    out.push_str("    \"sgemm_2048_fp32\": { \"tflops\": ")
+    out.push_str(gfx803.util.fmt_f64_fixed(res.fp32_tflops, 2u64))
+    out.push_str(", \"latency_ms\": ")
+    out.push_str(gfx803.util.fmt_f64_fixed(res.fp32_ms, 2u64))
+    out.push_str(" },\n")
+    out.push_str("    \"gemv_1x4096_fp16\": ")
+    out.push_str(gemv_json)
+    out.push_str(",\n")
+    out.push_str("    \"splitk_256x256x8192_fp16\": ")
+    out.push_str(splitk_json)
+    out.push_str(",\n")
+    out.push_str("    \"flash_attn_4096_causal_fp16\": ")
+    out.push_str(flash_json)
+    out.push_str(",\n")
+    out.push_str("    \"h2d_16mb\": { \"gb_per_s\": ")
+    out.push_str(gfx803.util.fmt_f64_fixed(res.h2d_gbs, 2u64))
+    out.push_str(", \"latency_ms\": ")
+    out.push_str(gfx803.util.fmt_f64_fixed(res.h2d_ms, 2u64))
+    out.push_str(" },\n")
+    out.push_str("    \"d2h_16mb\": { \"gb_per_s\": ")
+    out.push_str(gfx803.util.fmt_f64_fixed(res.d2h_gbs, 2u64))
+    out.push_str(", \"latency_ms\": ")
+    out.push_str(gfx803.util.fmt_f64_fixed(res.d2h_ms, 2u64))
+    out.push_str(" },\n")
+    out.push_str("    \"topk_2x4_k2\": { \"latency_us\": ")
+    out.push_str(gfx803.util.fmt_f64_fixed(res.topk_us, 1u64))
+    out.push_str(", \"correct\": ")
+    out.push_bool(res.topk_ok)
+    out.push_str(" }\n")
+    out.push_str("  }\n}")
+    out.finish()
+}
+
+priv struct BenchRow {
+    label: str,
+    result_str: str,
+    lat_str: str,
+    unit: str,
+}
+
+priv fn push_bench_row(mut out: std.text.Builder, row: BenchRow) {
+    out.push_str("\n")
+    out.push_str(gfx803.util.pad_right(row.label, 32u64))
+    out.push_str(" ")
+    out.push_str(gfx803.util.pad_right(row.result_str, 24u64))
+    out.push_str(" ")
+    out.push_str(gfx803.util.pad_left(row.lat_str, 7u64))
+    out.push_str(" ")
+    out.push_str(row.unit)
+}
+
+pub fn format_bench_table(res: BenchResult, kernel: str) -> str {
+    let topk_status: str = if res.topk_ok { "PASS" } else { "FAIL" }
+    let out: std.text.Builder = std.text.Builder.with_capacity(768u64)
+    out.push_str("=== gfx803 bench v")
+    out.push_str(gfx803.util.CLI_VERSION)
+    out.push_str(" (")
+    out.push_str(res.device)
+    out.push_str(" | Linux ")
+    out.push_str(kernel)
+    out.push_str(") ===\nRuntime: torch ")
+    out.push_str(res.torch_version)
+    out.push_str(" | HIP ")
+    out.push_str(res.hip_version)
+    out.push_str("\n\n")
+    out.push_str(gfx803.util.pad_right("Benchmark", 32u64))
+    out.push_str(" ")
+    out.push_str(gfx803.util.pad_right("Result", 24u64))
+    out.push_str(" ")
+    out.push_str(gfx803.util.pad_left("Latency", 10u64))
+    out.push_str("\n")
+    out.push_str(gfx803.util.repeat_str("-", 68u64))
+
+    push_bench_row(
+        mut out,
+        BenchRow {
+            label: "FP16 HGEMM (2048^3)",
+            result_str: "${gfx803.util.fmt_f64_fixed(res.fp16_tflops, 2u64)} TFLOPS",
+            lat_str: gfx803.util.fmt_f64_fixed(res.fp16_ms, 2u64),
+            unit: "ms",
+        },
+    )
+    push_bench_row(
+        mut out,
+        BenchRow {
+            label: "FP32 SGEMM (2048^3)",
+            result_str: "${gfx803.util.fmt_f64_fixed(res.fp32_tflops, 2u64)} TFLOPS",
+            lat_str: gfx803.util.fmt_f64_fixed(res.fp32_ms, 2u64),
+            unit: "ms",
+        },
+    )
+
+    if res.gemv_1x4096_fp16 is .Some(g) {
+        push_bench_row(
+            mut out,
+            BenchRow {
+                label: "FP16 GEMV (1x4096 -> 4096)",
+                result_str: "${gfx803.util.fmt_f64_fixed(g.gb_per_s, 2u64)} GB/s",
+                lat_str: gfx803.util.fmt_f64_fixed(g.ms, 3u64),
+                unit: "ms",
+            },
+        )
+    }
+    if res.splitk_256x256x8192_fp16 is .Some(s) {
+        push_bench_row(
+            mut out,
+            BenchRow {
+                label: "FP16 Split-K (256x256x8192)",
+                result_str: "${gfx803.util.fmt_f64_fixed(s.tflops, 2u64)} TFLOPS",
+                lat_str: gfx803.util.fmt_f64_fixed(s.latency_ms, 3u64),
+                unit: "ms",
+            },
+        )
+    }
+    if res.flash_attn_4096_causal_fp16 is .Some(f) {
+        push_bench_row(
+            mut out,
+            BenchRow {
+                label: "FP16 FlashAttn (L=4096 causal)",
+                result_str: "${gfx803.util.fmt_f64_fixed(f.tflops, 2u64)} TF | ${gfx803.util.fmt_f64_fixed(f.peak_mib, 1u64)} MiB",
+                lat_str: gfx803.util.fmt_f64_fixed(f.latency_ms, 2u64),
+                unit: "ms",
+            },
+        )
+    }
+
+    push_bench_row(
+        mut out,
+        BenchRow {
+            label: "H2D Copy (16 MB)",
+            result_str: "${gfx803.util.fmt_f64_fixed(res.h2d_gbs, 2u64)} GB/s",
+            lat_str: gfx803.util.fmt_f64_fixed(res.h2d_ms, 2u64),
+            unit: "ms",
+        },
+    )
+    push_bench_row(
+        mut out,
+        BenchRow {
+            label: "D2H Copy (16 MB)",
+            result_str: "${gfx803.util.fmt_f64_fixed(res.d2h_gbs, 2u64)} GB/s",
+            lat_str: gfx803.util.fmt_f64_fixed(res.d2h_ms, 2u64),
+            unit: "ms",
+        },
+    )
+    push_bench_row(
+        mut out,
+        BenchRow {
+            label: "torch.topk ([2, 4] k=2)",
+            result_str: topk_status,
+            lat_str: gfx803.util.fmt_f64_fixed(res.topk_us, 1u64),
+            unit: "us",
+        },
+    )
+
+    out.finish()
+}
+
+pub const BENCH_PYTHON_SCRIPT: str = r#"
+import time
+import torch
+import torch.nn.functional as F
+
+assert torch.cuda.is_available(), "CUDA/ROCm device not available"
+dev = torch.device("cuda:0")
+device_name = torch.cuda.get_device_name(0)
+
+def bench_gemm(dtype, n=2048, warmup=4, iters=12):
+    a = torch.randn((n, n), device=dev, dtype=dtype)
+    b = torch.randn((n, n), device=dev, dtype=dtype)
+    for _ in range(warmup):
+        _ = a @ b
+    torch.cuda.synchronize()
+    t0 = time.perf_counter()
+    for _ in range(iters):
+        _ = a @ b
+    torch.cuda.synchronize()
+    dt = (time.perf_counter() - t0) / iters
+    tflops = (2.0 * n * n * n) / (dt * 1e12)
+    return tflops, dt * 1e3
+
+fp16_tflops, fp16_ms = bench_gemm(torch.float16, warmup=5, iters=15)
+fp32_tflops, fp32_ms = bench_gemm(torch.float32, warmup=3, iters=10)
+
+# Tier-0 Wave64 LLM decode GEMV: F.linear([1, 4096], [4096, 4096]) FP16
+gemv_ms = None
+gemv_gbs = None
+try:
+    gx = torch.randn((1, 4096), device=dev, dtype=torch.float16)
+    gw = torch.randn((4096, 4096), device=dev, dtype=torch.float16)
+    with torch.no_grad():
+        for _ in range(10):
+            _ = F.linear(gx, gw)
+        torch.cuda.synchronize()
+        gemv_iters = 50
+        t0 = time.perf_counter()
+        for _ in range(gemv_iters):
+            _ = F.linear(gx, gw)
+        torch.cuda.synchronize()
+        gemv_dt = (time.perf_counter() - t0) / gemv_iters
+    gemv_bytes = (4096 * 4096 + 4096 + 4096) * 2
+    gemv_ms = gemv_dt * 1e3
+    gemv_gbs = (gemv_bytes / gemv_dt) / 1e9
+    del gx, gw
+except Exception:
+    pass
+
+# Deterministic 2-pass Split-K GEMM: [256, 8192] @ [8192, 256] FP16
+splitk_tflops = None
+splitk_ms = None
+try:
+    sa = torch.randn((256, 8192), device=dev, dtype=torch.float16)
+    sb = torch.randn((8192, 256), device=dev, dtype=torch.float16)
+    with torch.no_grad():
+        for _ in range(5):
+            _ = sa @ sb
+        torch.cuda.synchronize()
+        sk_iters = 20
+        t0 = time.perf_counter()
+        for _ in range(sk_iters):
+            _ = sa @ sb
+        torch.cuda.synchronize()
+        sk_dt = (time.perf_counter() - t0) / sk_iters
+    splitk_tflops = (2.0 * 256 * 256 * 8192) / (sk_dt * 1e12)
+    splitk_ms = sk_dt * 1e3
+    del sa, sb
+except Exception:
+    pass
+
+# Native Wave64 FlashAttention-2 via gfx803_ops.install_sdpa(half=True): B=1, H=8, S=4096, D=64 causal FP16
+flash_attn_ms = None
+flash_attn_peak_mib = None
+flash_attn_tflops = None
+try:
+    import gfx803_ops
+    gfx803_ops.install_sdpa(half=True)
+    torch.cuda.empty_cache()
+    B, H, S, D = 1, 8, 4096, 64
+    q = torch.randn((B, H, S, D), device=dev, dtype=torch.float16)
+    k = torch.randn((B, H, S, D), device=dev, dtype=torch.float16)
+    v = torch.randn((B, H, S, D), device=dev, dtype=torch.float16)
+    with torch.no_grad():
+        for _ in range(3):
+            _ = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats(dev)
+        fa_iters = 8
+        t0 = time.perf_counter()
+        for _ in range(fa_iters):
+            _ = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        torch.cuda.synchronize()
+        fa_dt = (time.perf_counter() - t0) / fa_iters
+    flash_attn_ms = fa_dt * 1e3
+    flash_attn_peak_mib = torch.cuda.max_memory_allocated(dev) / (1024.0 * 1024.0)
+    # Causal SDPA FLOPs: 2 * B * H * S^2 * D (half of full 4 * B * H * S^2 * D)
+    flash_attn_tflops = (2.0 * B * H * S * S * D) / (fa_dt * 1e12)
+    del q, k, v
+except Exception:
+    pass
+
+nbytes = 16 * 1024 * 1024
+host_buf = torch.empty(nbytes // 4, dtype=torch.float32, pin_memory=True)
+host_buf.fill_(1.0)
+dev_buf = torch.empty(nbytes // 4, dtype=torch.float32, device=dev)
+
+for _ in range(5):
+    dev_buf.copy_(host_buf)
+torch.cuda.synchronize()
+iters_copy = 25
+t0 = time.perf_counter()
+for _ in range(iters_copy):
+    dev_buf.copy_(host_buf)
+torch.cuda.synchronize()
+h2d_dt = (time.perf_counter() - t0) / iters_copy
+h2d_gbs = (nbytes / h2d_dt) / 1e9
+h2d_ms = h2d_dt * 1e3
+
+for _ in range(5):
+    host_buf.copy_(dev_buf)
+torch.cuda.synchronize()
+t0 = time.perf_counter()
+for _ in range(iters_copy):
+    host_buf.copy_(dev_buf)
+torch.cuda.synchronize()
+d2h_dt = (time.perf_counter() - t0) / iters_copy
+d2h_gbs = (nbytes / d2h_dt) / 1e9
+d2h_ms = d2h_dt * 1e3
+
+x = torch.tensor([[3.0, 1.0, 4.0, 2.0], [9.0, 5.0, 6.0, 8.0]], device=dev)
+vals = None
+for _ in range(10):
+    vals, _ = torch.topk(x, 2)
+torch.cuda.synchronize()
+tk_iters = 100
+t0 = time.perf_counter()
+for _ in range(tk_iters):
+    vals, _ = torch.topk(x, 2)
+torch.cuda.synchronize()
+topk_us = ((time.perf_counter() - t0) / tk_iters) * 1e6
+topk_ok = vals.tolist() == [[4.0, 3.0], [9.0, 8.0]]
+
+print(f"GFX803_BENCH:device={device_name}")
+print(f"GFX803_BENCH:torch={torch.__version__}")
+print(f"GFX803_BENCH:hip={getattr(torch.version, 'hip', None) or 'unknown'}")
+print(f"GFX803_BENCH:fp16_tflops={fp16_tflops:.4f}")
+print(f"GFX803_BENCH:fp16_ms={fp16_ms:.4f}")
+print(f"GFX803_BENCH:fp32_tflops={fp32_tflops:.4f}")
+print(f"GFX803_BENCH:fp32_ms={fp32_ms:.4f}")
+if gemv_ms is not None and gemv_gbs is not None:
+    print(f"GFX803_BENCH:gemv_ms={gemv_ms:.4f}")
+    print(f"GFX803_BENCH:gemv_gbs={gemv_gbs:.4f}")
+if splitk_tflops is not None and splitk_ms is not None:
+    print(f"GFX803_BENCH:splitk_tflops={splitk_tflops:.4f}")
+    print(f"GFX803_BENCH:splitk_ms={splitk_ms:.4f}")
+if flash_attn_ms is not None and flash_attn_peak_mib is not None and flash_attn_tflops is not None:
+    print(f"GFX803_BENCH:flash_attn_ms={flash_attn_ms:.4f}")
+    print(f"GFX803_BENCH:flash_attn_peak_mib={flash_attn_peak_mib:.2f}")
+    print(f"GFX803_BENCH:flash_attn_tflops={flash_attn_tflops:.4f}")
+print(f"GFX803_BENCH:h2d_gbs={h2d_gbs:.4f}")
+print(f"GFX803_BENCH:h2d_ms={h2d_ms:.4f}")
+print(f"GFX803_BENCH:d2h_gbs={d2h_gbs:.4f}")
+print(f"GFX803_BENCH:d2h_ms={d2h_ms:.4f}")
+print(f"GFX803_BENCH:topk_us={topk_us:.2f}")
+print(f"GFX803_BENCH:topk_ok={'true' if topk_ok else 'false'}")
+"#
+
+pub fn run_subcommand_bench(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let parsed: BenchArgs = try {
+        parse_bench_args(args)?
+    } catch {
+        gfx803.util.FlagError { message } => {
+            gfx803.util.eprintln_str("gfx803 bench: ${message}\nUsage: gfx803 bench [--rootfs PATH] [--image IMG | --pytorch215] [--json]")
+            return 2u8
+        },
+    }
+    if parsed.help {
+        gfx803.util.println_stdout("Usage: gfx803 bench [--rootfs PATH] [--image IMG | --pytorch215] [--json]")
+        gfx803.util.println_stdout("Run the Polaris (gfx803) v2 GPU benchmark suite inside ROCm 10.1:")
+        gfx803.util.println_stdout("  - 2048^3 FP16 HGEMM & FP32 SGEMM TFLOPS")
+        gfx803.util.println_stdout("  - 1x4096 -> 4096 FP16 decode GEMV (ms, GB/s)")
+        gfx803.util.println_stdout("  - 256x256x8192 FP16 Split-K GEMM (TFLOPS, ms)")
+        gfx803.util.println_stdout("  - L=4096 causal FP16 FlashAttention-2 (ms, peak MiB, TFLOPS)")
+        gfx803.util.println_stdout("  - 16 MB H2D / D2H PCIe bandwidth (GB/s)")
+        gfx803.util.println_stdout("  - [2, 4] k=2 torch.topk latency & correctness")
+        return 0u8
+    }
+
+    let backend: gfx803.util.ExecutionBackend = try {
+        gfx803.util.probe_execution_backend(parsed.rootfs, parsed.image)?
+    } catch {
+        gfx803.util.BackendError { message } => {
+            gfx803.util.eprintln_str("gfx803 bench: ${message}")
+            return 1u8
+        },
+    }
+
+    let output: std.sys.Output = try {
+        gfx803.util.run_rocm_python_with_backend(backend, BENCH_PYTHON_SCRIPT)?
+    } catch {
+        gfx803.util.BackendError { message } => {
+            gfx803.util.eprintln_str("gfx803 bench: ${message}")
+            return 1u8
+        },
+    }
+
+    if !gfx803.util.exit_is_success(output.status) {
+        let code: u8 = gfx803.util.exit_to_code(output.status)
+        gfx803.util.eprintln_str("gfx803 bench: benchmark failed (exit ${gfx803.util.u64_to_str(code.to_u64())})")
+        let err_t: str = output.stderr.trim()
+        let out_t: str = output.stdout.trim()
+        if !err_t.is_empty() {
+            gfx803.util.eprintln_str(err_t)
+        } else if !out_t.is_empty() {
+            gfx803.util.eprintln_str(out_t)
+        }
+        return code
+    }
+
+    let res: BenchResult = try {
+        parse_bench_output(output.stdout)?
+    } catch {
+        BenchParseError { message } => {
+            gfx803.util.eprintln_str("gfx803 bench: failed to parse benchmark output: ${message}")
+            return 1u8
+        },
+    }
+
+    let kernel: str = match gfx803.util.read_trimmed("/proc/sys/kernel/osrelease") {
+        .Some(k) => k,
+        .None => "unknown",
+    }
+    if parsed.as_json {
+        let os_name: str = gfx803.util.parse_os_pretty_name()
+        gfx803.util.println_stdout(format_bench_json(res, os_name, kernel))
+    } else {
+        gfx803.util.println_stdout(format_bench_table(res, kernel))
+    }
+
+    if res.topk_ok { 0u8 } else { 1u8 }
+}

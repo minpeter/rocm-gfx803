@@ -1,0 +1,347 @@
+namespace gfx803.perf
+
+@derive(std.Eq, std.Show, Copy)
+pub enum PerfAction {
+    Status,
+    High,
+    Auto,
+}
+
+pub fn PerfAction.as_str(a: PerfAction) -> str {
+    match a {
+        PerfAction.Status => "status",
+        PerfAction.High => "high",
+        PerfAction.Auto => "auto",
+    }
+}
+
+@derive(std.Eq, std.Show)
+pub struct PerfArgs {
+    pub action: PerfAction,
+    pub card: Option<str>,
+    pub as_json: bool,
+    pub help: bool,
+}
+
+pub fn PerfArgs.default_args() -> PerfArgs {
+    PerfArgs {
+        action: PerfAction.Status,
+        card: Option<str>.None,
+        as_json: false,
+        help: false,
+    }
+}
+
+pub fn parse_perf_args(args: Vec<str>) -> PerfArgs fails { gfx803.util.FlagError } {
+    let parsed: PerfArgs = PerfArgs.default_args()
+    let action_set: bool = false
+    let i: u64 = 0u64
+    while i < args.len() {
+        let arg: str = args[i]
+        if arg == "status" {
+            if action_set {
+                fail gfx803.util.FlagError {
+                    message: "multiple perf actions specified (choose one of: status, high, auto)",
+                }
+            }
+            parsed.action = PerfAction.Status
+            action_set = true
+            i = i + 1u64
+        } else if arg == "high" {
+            if action_set {
+                fail gfx803.util.FlagError {
+                    message: "multiple perf actions specified (choose one of: status, high, auto)",
+                }
+            }
+            parsed.action = PerfAction.High
+            action_set = true
+            i = i + 1u64
+        } else if arg == "auto" {
+            if action_set {
+                fail gfx803.util.FlagError {
+                    message: "multiple perf actions specified (choose one of: status, high, auto)",
+                }
+            }
+            parsed.action = PerfAction.Auto
+            action_set = true
+            i = i + 1u64
+        } else if arg == "--json" {
+            parsed.as_json = true
+            i = i + 1u64
+        } else if arg == "--card" {
+            if i + 1u64 >= args.len() {
+                fail gfx803.util.FlagError { message: "--card requires a DRM card name (e.g. card0)" }
+            }
+            let val: str = args[i + 1u64]
+            if val.is_empty() {
+                fail gfx803.util.FlagError { message: "--card requires a non-empty card name" }
+            }
+            parsed.card = Option<str>.Some(val.clone())
+            i = i + 2u64
+        } else if gfx803.util.strip_prefix(arg, "--card=") is .Some(val) {
+            if val.is_empty() {
+                fail gfx803.util.FlagError { message: "--card= requires a non-empty card name" }
+            }
+            parsed.card = Option<str>.Some(val)
+            i = i + 1u64
+        } else if arg == "-h" || arg == "--help" {
+            parsed.help = true
+            return parsed
+        } else {
+            fail gfx803.util.FlagError { message: "unknown argument: ${arg}" }
+        }
+    }
+    parsed
+}
+
+@derive(std.Eq, std.Show)
+pub struct GpuPerfProfile {
+    pub card: str,
+    pub device_id: str,
+    pub level: str,
+    pub sclk: gfx803.sysfs.DpmClockInfo,
+    pub mclk: gfx803.sysfs.DpmClockInfo,
+    pub writable: bool,
+}
+
+priv fn format_clock_pair(info: gfx803.sysfs.DpmClockInfo) -> str {
+    match info.active_mhz {
+        .Some(active) => match info.max_mhz {
+            .Some(max_v) => "${gfx803.util.u32_to_str(active)} / ${gfx803.util.u32_to_str(max_v)} MHz",
+            .None => "${gfx803.util.u32_to_str(active)} MHz",
+        },
+        .None => match info.max_mhz {
+            .Some(max_v) => "? / ${gfx803.util.u32_to_str(max_v)} MHz",
+            .None => "unavailable",
+        },
+    }
+}
+
+pub fn format_perf_table(profiles: Vec<GpuPerfProfile>) -> str {
+    let out: std.text.Builder = std.text.Builder.with_capacity(512u64)
+    out.push_str("=== gfx803 perf v")
+    out.push_str(gfx803.util.CLI_VERSION)
+    out.push_str(" ===\n")
+    out.push_str(gfx803.util.pad_right("Card", 8u64))
+    out.push_str(" ")
+    out.push_str(gfx803.util.pad_right("PCI ID", 8u64))
+    out.push_str(" ")
+    out.push_str(gfx803.util.pad_right("DPM Level", 11u64))
+    out.push_str(" ")
+    out.push_str(gfx803.util.pad_right("SCLK (active / max)", 21u64))
+    out.push_str(" ")
+    out.push_str(gfx803.util.pad_right("MCLK (active / max)", 21u64))
+    out.push_str(" Writable\n")
+    out.push_str(gfx803.util.repeat_str("-", 83u64))
+
+    let any_not_high: bool = false
+    for i in 0u64..profiles.len() {
+        let p: GpuPerfProfile = profiles[i]
+        if p.level != "high" {
+            any_not_high = true
+        }
+        let writable_str: str = if p.writable { "yes" } else { "no (root)" }
+        out.push_str("\n")
+        out.push_str(gfx803.util.pad_right(p.card, 8u64))
+        out.push_str(" ")
+        out.push_str(gfx803.util.pad_right(p.device_id, 8u64))
+        out.push_str(" ")
+        out.push_str(gfx803.util.pad_right(p.level, 11u64))
+        out.push_str(" ")
+        out.push_str(gfx803.util.pad_right(format_clock_pair(p.sclk), 21u64))
+        out.push_str(" ")
+        out.push_str(gfx803.util.pad_right(format_clock_pair(p.mclk), 21u64))
+        out.push_str(" ")
+        out.push_str(writable_str)
+    }
+    if any_not_high {
+        out.push_str("\n\nTip: run `sudo gfx803 perf high` before benchmarking to lock peak clocks, and `sudo gfx803 perf auto` afterwards.")
+    }
+    out.finish()
+}
+
+pub fn format_perf_json(profiles: Vec<GpuPerfProfile>) -> str {
+    let out: std.text.Builder = std.text.Builder.with_capacity(512u64)
+    out.push_str("{\n")
+    out.push_str("  \"schema\": \"minpeter/rocm-gfx803/cli-perf-v1\",\n")
+    out.push_str("  \"cli_version\": \"")
+    out.push_str(gfx803.util.CLI_VERSION)
+    out.push_str("\",\n")
+    out.push_str("  \"cards\": [")
+    if profiles.is_empty() {
+        out.push_str("]\n}")
+        return out.finish()
+    }
+    out.push_str("\n")
+    for i in 0u64..profiles.len() {
+        let p: GpuPerfProfile = profiles[i]
+        out.push_str("    {\n")
+        out.push_str("      \"card\": \"")
+        out.push_str(gfx803.util.json_escape(p.card))
+        out.push_str("\",\n")
+        out.push_str("      \"device_id\": \"")
+        out.push_str(gfx803.util.json_escape(p.device_id))
+        out.push_str("\",\n")
+        out.push_str("      \"power_dpm_force_performance_level\": \"")
+        out.push_str(gfx803.util.json_escape(p.level))
+        out.push_str("\",\n")
+        out.push_str("      \"sclk\": { \"active_mhz\": ")
+        out.push_str(gfx803.util.opt_u32_json(p.sclk.active_mhz))
+        out.push_str(", \"min_mhz\": ")
+        out.push_str(gfx803.util.opt_u32_json(p.sclk.min_mhz))
+        out.push_str(", \"max_mhz\": ")
+        out.push_str(gfx803.util.opt_u32_json(p.sclk.max_mhz))
+        out.push_str(", \"states\": ")
+        out.push_u64(p.sclk.states)
+        out.push_str(" },\n")
+        out.push_str("      \"mclk\": { \"active_mhz\": ")
+        out.push_str(gfx803.util.opt_u32_json(p.mclk.active_mhz))
+        out.push_str(", \"min_mhz\": ")
+        out.push_str(gfx803.util.opt_u32_json(p.mclk.min_mhz))
+        out.push_str(", \"max_mhz\": ")
+        out.push_str(gfx803.util.opt_u32_json(p.mclk.max_mhz))
+        out.push_str(", \"states\": ")
+        out.push_u64(p.mclk.states)
+        out.push_str(" },\n")
+        out.push_str("      \"writable\": ")
+        out.push_bool(p.writable)
+        out.push_str("\n    }")
+        if i + 1u64 < profiles.len() {
+            out.push_str(",")
+        }
+        out.push_str("\n")
+    }
+    out.push_str("  ]\n}")
+    out.finish()
+}
+
+pub fn format_perf_permission_error(card: str, path: str, target_level: str) -> str {
+    let out: std.text.Builder = std.text.Builder.with_capacity(384u64)
+    out.push_str("gfx803 perf: permission denied writing '")
+    out.push_str(target_level)
+    out.push_str("' to ")
+    out.push_str(path)
+    out.push_str(" (")
+    out.push_str(card)
+    out.push_str(").\n")
+    out.push_str("Run with sudo:\n")
+    out.push_str("  sudo gfx803 perf ")
+    out.push_str(target_level)
+    out.push_str("\n")
+    out.push_str("Or grant the `render` group persistent write access via /etc/udev/rules.d/99-amdgpu-dpm.rules:\n")
+    out.push_str("  SUBSYSTEM==\"drm\", KERNEL==\"card[0-9]*\", ATTR{device/vendor}==\"0x1002\", ")
+    out.push_str("RUN+=\"/bin/chgrp render /sys%p/device/power_dpm_force_performance_level\", ")
+    out.push_str("RUN+=\"/bin/chmod g+w /sys%p/device/power_dpm_force_performance_level\"")
+    out.finish()
+}
+
+pub fn read_card_perf_profile(card: str, dev: str) -> GpuPerfProfile needs { std.sys.Fs } {
+    let dpm_path: str = std.path.join(dev, "power_dpm_force_performance_level")
+    let device_id: str = match gfx803.util.read_trimmed(std.path.join(dev, "device")) {
+        .Some(s) => s,
+        .None => "unknown",
+    }
+    let level: str = match gfx803.util.read_trimmed(dpm_path) {
+        .Some(s) => s,
+        .None => "unavailable",
+    }
+    let sclk: gfx803.sysfs.DpmClockInfo = match gfx803.util.read_trimmed(std.path.join(dev, "pp_dpm_sclk")) {
+        .Some(s) => gfx803.sysfs.parse_pp_dpm_sclk(s),
+        .None => gfx803.sysfs.DpmClockInfo.empty(),
+    }
+    let mclk: gfx803.sysfs.DpmClockInfo = match gfx803.util.read_trimmed(std.path.join(dev, "pp_dpm_mclk")) {
+        .Some(s) => gfx803.sysfs.parse_pp_dpm_sclk(s),
+        .None => gfx803.sysfs.DpmClockInfo.empty(),
+    }
+    let writable: bool = gfx803.util.is_writable(dpm_path)
+    GpuPerfProfile {
+        card: card.clone(),
+        device_id,
+        level,
+        sclk,
+        mclk,
+        writable,
+    }
+}
+
+pub fn write_dpm_level(card: str, dpm_path: str, target_level: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        gfx803.util.write_direct(dpm_path, "${target_level}\n")?
+        Option<str>.None
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == std.sys.IoKind.Denied {
+                Option<str>.Some(format_perf_permission_error(card, dpm_path, target_level))
+            } else {
+                Option<str>.Some("gfx803 perf: failed to write '${target_level}' to ${dpm_path}: ${kind.message()}")
+            }
+        },
+    }
+}
+
+pub fn run_subcommand_perf(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let parsed: PerfArgs = try {
+        parse_perf_args(args)?
+    } catch {
+        gfx803.util.FlagError { message } => {
+            gfx803.util.eprintln_str("gfx803 perf: ${message}\nUsage: gfx803 perf [status | high | auto] [--card cardN] [--json]")
+            return 2u8
+        },
+    }
+    if parsed.help {
+        gfx803.util.println_stdout("Usage: gfx803 perf [status | high | auto] [--card cardN] [--json]")
+        gfx803.util.println_stdout("Inspect or switch AMD GPU DPM power performance level and SCLK/MCLK clocks:")
+        gfx803.util.println_stdout("  status   Show power_dpm_force_performance_level, active/max SCLK & MCLK (default)")
+        gfx803.util.println_stdout("  high     Lock DPM performance level to 'high' (peak clocks for stable benchmarks)")
+        gfx803.util.println_stdout("  auto     Restore DPM performance level to 'auto' (dynamic power management)")
+        gfx803.util.println_stdout("Options:")
+        gfx803.util.println_stdout("  --card cardN   Target a specific AMD DRM card (default: all 0x1002 cards)")
+        gfx803.util.println_stdout("  --json         Emit machine-readable JSON output")
+        return 0u8
+    }
+
+    let all_cards: Vec<gfx803.sysfs.DrmCardEntry> = gfx803.sysfs.find_amd_drm_cards()
+    let cards: Vec<gfx803.sysfs.DrmCardEntry> = Vec.new()
+    for i in 0u64..all_cards.len() {
+        let keep: bool = match parsed.card {
+            .Some(wanted) => all_cards[i].card == wanted,
+            .None => true,
+        }
+        if keep {
+            cards.push(gfx803.sysfs.DrmCardEntry {
+                card: all_cards[i].card.clone(),
+                dev_path: all_cards[i].dev_path.clone(),
+            })
+        }
+    }
+    if cards.is_empty() {
+        match parsed.card {
+            .Some(wanted) => gfx803.util.eprintln_str("gfx803 perf: AMD DRM card '${wanted}' not found under /sys/class/drm/"),
+            .None => gfx803.util.eprintln_str("gfx803 perf: no AMD (0x1002) DRM card found under /sys/class/drm/"),
+        }
+        return 1u8
+    }
+
+    if parsed.action == PerfAction.High || parsed.action == PerfAction.Auto {
+        let target_level: str = parsed.action.as_str()
+        for i in 0u64..cards.len() {
+            let dpm_path: str = std.path.join(cards[i].dev_path, "power_dpm_force_performance_level")
+            if write_dpm_level(cards[i].card, dpm_path, target_level) is .Some(err_msg) {
+                gfx803.util.eprintln_str(err_msg)
+                return 1u8
+            }
+        }
+    }
+
+    let profiles: Vec<GpuPerfProfile> = Vec.new()
+    for i in 0u64..cards.len() {
+        profiles.push(read_card_perf_profile(cards[i].card, cards[i].dev_path))
+    }
+
+    if parsed.as_json {
+        gfx803.util.println_stdout(format_perf_json(profiles))
+    } else {
+        gfx803.util.println_stdout(format_perf_table(profiles))
+    }
+    0u8
+}
